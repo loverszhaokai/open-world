@@ -57,6 +57,11 @@ test("visual lint rejects external dependencies", () => {
   assert.throws(() => validateVisual('<script src="https://cdn.invalid/chart.js"></script>'), /Bundle/);
   assert.throws(() => validateVisual("x".repeat(2 * 1024 * 1024 + 1)), /2 MiB/);
   assert.doesNotThrow(() => validateVisual('<button onclick="this.textContent=2">1</button>'));
+  for (const html of ['<img src="chart.png">', '<img src=/chart.png>', '<style>p{background:url(./chart.png)}</style>', '<img srcset="chart.png 2x">']) {
+    assert.throws(() => validateVisual(html), /Bundle/);
+  }
+  assert.doesNotThrow(() => validateVisual('<a href="#details">Details</a><img src="data:image/png;base64,AA=="><style>p{background:url(data:image/png;base64,AA==)}</style>'));
+
 });
 test("new report saves full Markdown then uploads, binds saved revision and reads back bytes", async () => {
   const h = harness(null);

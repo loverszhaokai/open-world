@@ -7,8 +7,12 @@ export function validateVisual(html) {
   if (typeof html !== "string" || !html.trim()) throw new Error("Report requires a nonempty HTML visual layer");
   if (Buffer.byteLength(html) > 2 * 1024 * 1024) throw new Error("Visual exceeds 2 MiB");
   // Authoring lint only. The existing opaque-origin sandbox/CSP owns security.
-  if (/(?:src|href)\s*=\s*["']\s*(?:https?:|\/\/)|@import\b|url\(\s*["']?\s*(?:https?:|\/\/)/i.test(html)) {
-    throw new Error("Bundle resources inline; put external source links in Markdown");
+  const resourceUrls = [...html.matchAll(/\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)]
+    .map((match) => match[1] ?? match[2] ?? match[3]);
+  const cssUrls = [...html.matchAll(/url\(\s*["']?\s*([^)'"\s]+)["']?\s*\)/gi)].map((match) => match[1]);
+  if (/\b(?:srcset|poster)\s*=|@import\b/i.test(html) ||
+      [...resourceUrls, ...cssUrls].some((url) => !/^(?:data:|#)/i.test(url.trim()))) {
+    throw new Error("Bundle resources inline or as data URIs; put external source links in Markdown (srcset/poster unsupported)");
   }
 }
 
