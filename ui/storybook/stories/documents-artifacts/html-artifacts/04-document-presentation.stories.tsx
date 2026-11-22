@@ -14,7 +14,7 @@ const meta = {
   beforeEach: ({ parameters }) => {
     const presentation = { documentRevisionId: "revision-2", attachmentId: "visual", attachmentSha256: "a".repeat(64), version: "visual-version", kind: "html" as const };
     const doc = { ...storybookIssueDocuments[0], body: "# Complete report\n\nFull evidence and sources remain readable.\n\n## Sources\n\nCanonical source text.",
-      ...(parameters.defaultReport ? { body: defaultReportMarkdown, title: "双层报告交付验收样本" } : {}),
+      ...(parameters.defaultReport ? { key: "default-report-acceptance", body: defaultReportMarkdown, title: "双层报告交付验收样本" } : {}),
       latestRevisionId: "revision-2", latestRevisionNumber: 2,
       presentation: parameters.stale || parameters.absent ? null : presentation, presentationStale: parameters.stale };
     const history = [2, 1].map((n) => ({ ...doc, id: `revision-${n}`, documentId: doc.id, revisionNumber: n,
