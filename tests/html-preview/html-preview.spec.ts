@@ -123,3 +123,27 @@ test("artifact scripts cannot exfiltrate through frame navigation", async ({ pag
   expect(requests).toEqual([]);
   await expect(inner.locator("body")).toBeVisible();
 });
+
+
+test("new default report is readable and interactive on desktop and phone", async ({ page, context }, testInfo) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("/iframe.html?id=html-artifacts-04-document--default-report&viewMode=story");
+  const diagram = page.frameLocator('iframe[title$="rendered HTML"]').frameLocator('iframe');
+  await expect(diagram.getByRole("heading", { name: "一份报告，两种阅读方式" })).toBeVisible();
+  await expect(page.getByText("验收全文终点：原文没有被视觉摘要替代。", { exact: true })).toBeVisible();
+  await diagram.getByRole("button", { name: "正文更新后", exact: true }).click();
+  await expect(diagram.getByRole("status")).toContainText("需要重新生成");
+  await page.screenshot({ path: testInfo.outputPath("default-report-desktop.png"), fullPage: true });
+  await page.getByTitle("Copy document", { exact: true }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("验收全文终点");
+  await page.setViewportSize({ width: 375, height: 812 });
+  const cards = diagram.locator(".cards");
+  expect(await cards.evaluate(el => getComputedStyle(el).gridTemplateColumns.split(" ").length)).toBe(1);
+  expect(await cards.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  await diagram.getByRole("button", { name: "当前正文", exact: true }).click();
+  await expect(diagram.getByRole("status")).toContainText("可以交付");
+  await page.screenshot({ path: testInfo.outputPath("default-report-mobile.png"), fullPage: true });
+  await page.reload();
+  await expect(diagram.getByRole("heading", { name: "一份报告，两种阅读方式" })).toBeVisible();
+  await expect(page.getByText("验收全文终点：原文没有被视觉摘要替代。", { exact: true })).toBeVisible();
+});

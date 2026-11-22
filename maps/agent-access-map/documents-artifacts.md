@@ -22,7 +22,7 @@ API: `present` — representative operation IDs:
 
 - `GET /api/issues/{id}/documents`.
 - `PUT /api/issues/{id}/documents/{key}`.
-- `PUT /api/issues/{id}/documents/{key}/presentation` — revision/hash/version-fenced bind or unbind; REST plus `scripts/document-presentations/deliver.mjs`. Dedicated native helper not yet added.
+- `PUT /api/issues/{id}/documents/{key}/presentation` — revision/hash/version-fenced bind or unbind; REST plus the bundled `skills/paperclip/scripts/deliver-report.mjs` (repository compatibility entry: `scripts/document-presentations/deliver.mjs`). Report producers default to save/upload/bind/read-back and exact byte verification; drafts remain independently writable. Dedicated native helper not yet added.
 - `POST /api/issues/{id}/documents/{key}/revisions/{revisionId}/restore`.
 
 Agent access: `available` — Native list/read/write documents; other-task bridge; REST /

@@ -1,20 +1,130 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, cp, writeFile, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { deliverReport, validateVisual } from "./deliver.mjs";
-test("dry run has no network side effects and needs explicit revision", async () => {
-  const result = await deliverReport({ issueId: "PEN-134", key: "report", expectedRevisionId: "explicit", html: "<h1>Diagram</h1>" }, { request: () => { throw new Error("network"); } });
-  assert.equal(result.dryRun, true); assert.equal(result.sha256.length, 64);
-  await assert.rejects(deliverReport({ html: "ok" }), /Explicit/);
+
+const env = { PAPERCLIP_API_URL: "http://localhost/api/", PAPERCLIP_API_KEY: "test", PAPERCLIP_RUN_ID: "run" };
+const spec = { issueId: "issue", key: "report", expectedRevisionId: "rev", html: "<h1>Diagram</h1>" };
+const hash = createHash("sha256").update(spec.html).digest("hex");
+const binding = { documentRevisionId: "rev", attachmentId: "attachment", attachmentSha256: hash, version: "v1", kind: "html" };
+const doc = { key: "report", companyId: "company", issueId: "issue", latestRevisionId: "rev", format: "markdown", body: "Complete evidence", title: "Report", presentation: null, presentationStale: false };
+function harness(initial = doc, options = {}) {
+  let current = initial && structuredClone(initial);
+  const calls = [];
+  const request = async (url, init) => {
+    calls.push([init.method ?? "GET", url, init.body]);
+    assert.equal(init.headers["X-Paperclip-Run-Id"], "run");
+    if (url.includes("/content?")) return new Response(options.badBytes ? "tampered" : spec.html, { status: options.missingBytes ? 404 : 200 });
+    if (url.endsWith("/presentation")) {
+      if (options.bindStatus) return new Response(null, { status: options.bindStatus });
+      const payload = JSON.parse(init.body);
+      assert.equal(payload.baseVersion, current.presentation?.version ?? null);
+      current.presentation = { ...binding, documentRevisionId: payload.documentRevisionId };
+      current.presentationStale = false;
+      const receipt = structuredClone(current.presentation);
+      options.afterBind?.(current);
+      return Response.json(receipt);
+    }
+    if (url.endsWith("/attachments")) {
+      if (init.method === "GET") return Response.json(options.existingAttachment ? [{ id: "attachment", sha256: hash, contentType: "text/html" }] : []);
+      assert.ok(init.body instanceof FormData);
+      return Response.json({ id: "attachment", sha256: options.badUpload ? "wrong" : hash });
+    }
+    if (init.method === "PUT") {
+      const payload = JSON.parse(init.body);
+      assert.equal(payload.baseRevisionId, current?.latestRevisionId ?? null);
+      current = { ...doc, ...payload, latestRevisionId: "new-rev", key: options.redirect ? "report-2" : "report" };
+      return Response.json(current);
+    }
+    return current ? Response.json(current) : new Response(null, { status: 404 });
+  };
+  return { request, calls };
+}
+
+test("dry run is offline, requires explicit revision and both layers for new reports", async () => {
+  const request = () => { throw new Error("network"); };
+  assert.equal((await deliverReport(spec, { request })).dryRun, true);
+  for (const bad of [{ ...spec, expectedRevisionId: undefined }, { ...spec, html: "" }, { ...spec, expectedRevisionId: null }, { ...spec, markdown: "" }]) {
+    await assert.rejects(deliverReport(bad, { request }));
+  }
+  assert.equal((await deliverReport({ ...spec, expectedRevisionId: null, title: "New", markdown: "Full body" }, { request })).dryRun, true);
 });
 test("visual lint rejects external dependencies", () => {
   assert.throws(() => validateVisual('<script src="https://cdn.invalid/chart.js"></script>'), /Bundle/);
+  assert.throws(() => validateVisual("x".repeat(2 * 1024 * 1024 + 1)), /2 MiB/);
   assert.doesNotThrow(() => validateVisual('<button onclick="this.textContent=2">1</button>'));
 });
-test("reentrant binding with identical hash does not upload or mutate", async () => {
-  const spec = { issueId: "PEN-134", key: "report", expectedRevisionId: "rev", html: "ok" };
-  const dry = await deliverReport(spec); let calls = 0;
-  const result = await deliverReport(spec, { apply: true, env: { PAPERCLIP_API_URL: "http://localhost/api", PAPERCLIP_API_KEY: "test" }, request: async (_, init) => {
-    calls++; assert.equal(init.method, "GET"); return Response.json({ latestRevisionId: "rev", presentation: { attachmentSha256: dry.sha256 } });
-  } });
-  assert.equal(calls, 1); assert.equal(result.unchanged, true);
+test("new report saves full Markdown then uploads, binds saved revision and reads back bytes", async () => {
+  const h = harness(null);
+  const result = await deliverReport({ ...spec, expectedRevisionId: null, title: "New", markdown: "Full evidence and sources" }, { ...h, env, apply: true });
+  assert.equal(result.verified, true);
+  assert.equal(result.documentRevisionId, "new-rev");
+  assert.deepEqual(h.calls.map(c => c[0]), ["GET", "PUT", "GET", "POST", "PUT", "GET", "GET"]);
+});
+test("body update binds new revision and reuses identical uploaded visual", async () => {
+  const h = harness(doc, { existingAttachment: true });
+  const result = await deliverReport({ ...spec, markdown: "Updated full evidence" }, { ...h, env, apply: true });
+  assert.equal(result.documentRevisionId, "new-rev");
+  assert.equal(h.calls.some(c => c[0] === "POST"), false);
+});
+test("matching binding is still read back and byte-verified without mutation", async () => {
+  const h = harness({ ...doc, presentation: binding });
+  const result = await deliverReport(spec, { ...h, env, apply: true });
+  assert.equal(result.unchanged, true);
+  assert.deepEqual(h.calls.map(c => c[0]), ["GET", "GET", "GET"]);
+});
+test("explicit unbind version is retained in binding CAS", async () => {
+  const h = harness({ ...doc, presentation: { ...binding, attachmentId: null, attachmentSha256: null, version: "unbind-v2" } });
+  assert.equal((await deliverReport(spec, { ...h, env, apply: true })).verified, true);
+});
+for (const [name, change] of Object.entries({
+  missing: d => { d.presentation = null; },
+  stale: d => { d.presentationStale = true; },
+  revision: d => { d.latestRevisionId = "raced"; },
+  hash: d => { d.presentation.attachmentSha256 = "wrong"; },
+  version: d => { d.presentation.version = "raced"; },
+  attachment: d => { d.presentation.attachmentId = "other"; },
+  body: d => { d.body = "truncated"; },
+})) test(`read-back rejects ${name} mismatch`, async () => {
+  const h = harness(doc, { afterBind: change });
+  await assert.rejects(deliverReport(spec, { ...h, env, apply: true }), /incomplete|differs/);
+});
+for (const failure of ["badBytes", "missingBytes", "badUpload"]) test(`rejects ${failure}`, async () => {
+  const h = harness(doc, { [failure]: true });
+  await assert.rejects(deliverReport(spec, { ...h, env, apply: true }), /incomplete|mismatch/);
+});
+for (const status of [403, 409, 500]) test(`binding ${status} stops without retry or success`, async () => {
+  const h = harness(doc, { bindStatus: status });
+  await assert.rejects(deliverReport(spec, { ...h, env, apply: true }), new RegExp(String(status)));
+  assert.equal(h.calls.filter(c => c[1].endsWith("/presentation")).length, 1);
+});
+test("stale manifest and locked document fail before writes; creation cannot overwrite", async () => {
+  for (const [initial, input] of [[{ ...doc, latestRevisionId: "other" }, spec], [{ ...doc, lockedAt: "now" }, spec], [doc, { ...spec, expectedRevisionId: null, title: "New", markdown: "Full" }]]) {
+    const h = harness(initial);
+    await assert.rejects(deliverReport(input, { ...h, env, apply: true }));
+    assert.deepEqual(h.calls.map(c => c[0]), ["GET"]);
+  }
+});
+test("locked write redirection cannot bind a different report", async () => {
+  const h = harness(doc, { redirect: true });
+  await assert.rejects(deliverReport({ ...spec, markdown: "Changed" }, { ...h, env, apply: true }), /redirected/);
+  assert.equal(h.calls.length, 2);
+});
+test("copied runtime skill runs from an unrelated cwd with no repository dependencies", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "report-skill-"));
+  try {
+    await cp(new URL("../../skills/paperclip", import.meta.url), join(dir, "skill"), { recursive: true });
+    await writeFile(join(dir, "report.html"), spec.html);
+    await writeFile(join(dir, "report.md"), "Full report");
+    await writeFile(join(dir, "manifest.json"), JSON.stringify([{ ...spec, expectedRevisionId: null, title: "New", htmlPath: "report.html", markdownPath: "report.md" }]));
+    const output = execFileSync(process.execPath, [join(dir, "skill/scripts/deliver-report.mjs"), join(dir, "manifest.json")], { cwd: tmpdir(), encoding: "utf8" });
+    assert.equal(JSON.parse(output).sha256, hash);
+    const guide = await readFile(join(dir, "skill/references/issue-documents.md"), "utf8");
+    assert.doesNotMatch(guide, /Optional revision-bound|\.\.\/\.\.\/\.\.\//);
+    assert.match(await readFile(join(dir, "skill/SKILL.md"), "utf8"), /Report artifacts default to two layers/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });

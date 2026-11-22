@@ -1,3 +1,5 @@
+import defaultReportHtml from "../../../../../scripts/document-presentations/fixtures/default-report.html?raw";
+import defaultReportMarkdown from "../../../../../scripts/document-presentations/fixtures/default-report.md?raw";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { IssueDocumentsSection } from "@/components/IssueDocumentsSection";
 import { storybookIssues, storybookIssueDocuments } from "../../../fixtures/paperclipData";
@@ -12,6 +14,7 @@ const meta = {
   beforeEach: ({ parameters }) => {
     const presentation = { documentRevisionId: "revision-2", attachmentId: "visual", attachmentSha256: "a".repeat(64), version: "visual-version", kind: "html" as const };
     const doc = { ...storybookIssueDocuments[0], body: "# Complete report\n\nFull evidence and sources remain readable.\n\n## Sources\n\nCanonical source text.",
+      ...(parameters.defaultReport ? { body: defaultReportMarkdown, title: "双层报告交付验收样本" } : {}),
       latestRevisionId: "revision-2", latestRevisionNumber: 2,
       presentation: parameters.stale || parameters.absent ? null : presentation, presentationStale: parameters.stale };
     const history = [2, 1].map((n) => ({ ...doc, id: `revision-${n}`, documentId: doc.id, revisionNumber: n,
@@ -22,7 +25,7 @@ const meta = {
       { path: `/api/issues/${doc.issueId}/documents/${doc.key}`, read: () => doc },
       { path: `/api/issues/${doc.issueId}/documents/${doc.key}/revisions`, read: () => history },
       { path: "/api/attachments/visual/content", read: () => parameters.failed
-        ? Response.json({ error: "Missing visual" }, { status: 404 }) : new Response(html) },
+        ? Response.json({ error: "Missing visual" }, { status: 404 }) : new Response(parameters.defaultReport ? defaultReportHtml : html) },
     ]).cleanup;
   },
 } satisfies Meta<typeof IssueDocumentsSection>;
@@ -32,3 +35,5 @@ export const Current: Story = {};
 export const Stale: Story = { parameters: { stale: true } };
 export const Missing: Story = { parameters: { failed: true } };
 export const WithoutDiagram: Story = { parameters: { absent: true } };
+
+export const DefaultReport: Story = { parameters: { defaultReport: true } };
