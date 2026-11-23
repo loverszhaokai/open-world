@@ -5,6 +5,14 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   resolve: {
     alias: [
+      // Server recovery tests import the excluded Daytona plugin source directly.
+      // Its published SDK dependency is injected at prepack, so resolve source here.
+      {
+        find: /^@paperclipai\/plugin-sdk$/,
+        replacement: fileURLToPath(
+          new URL("../packages/plugins/sdk/src/index.ts", import.meta.url),
+        ),
+      },
       {
         find: /^@paperclipai\/paperclip-runner\/live$/,
         replacement: fileURLToPath(
