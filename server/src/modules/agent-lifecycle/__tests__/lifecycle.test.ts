@@ -26,6 +26,12 @@ import { transition } from "../domain/policy.js";
 import type { LifecycleAgent } from "../application/ports.js";
 import { budgetService } from "../../../services/budgets.js";
 
+// Pin a Paperclip Runner-capable host so runner selection does not depend on the test machine's glibc.
+vi.mock("../../../lib/agent-runner-platform.js", () => ({
+  localAgentRunnerTarget: () => ({ driver: "local", platform: "linux", architecture: "x64", libc: "glibc", glibcVersion: "2.39" }),
+  localPaperclipRunnerSupported: () => true,
+}));
+
 const createLifecycleStore = (db: Db) => createStore(db, createAgentLifecycleEffects());
 
 const support = await getEmbeddedPostgresTestSupport();
