@@ -486,7 +486,7 @@ async function attachListMetrics(
         lastActivityAt: sql<Date | string | null>`max(${issues.updatedAt})`,
       })
       .from(issues)
-      .where(and(eq(issues.companyId, companyId), inArray(issues.projectId, projectIds), isNull(issues.conversationAgentId)))
+      .where(and(eq(issues.companyId, companyId), inArray(issues.projectId, projectIds), isNull(issues.conversationAgentId), isNull(issues.hiddenAt)))
       .groupBy(issues.projectId),
     db
       .select({

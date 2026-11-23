@@ -15,7 +15,7 @@ describe("project list task activity rollup (PEN-162)", () => {
     await temp?.cleanup();
   });
 
-  it("counts in-progress/in-review/blocked tasks and takes the latest task updatedAt, leaving project status untouched", async () => {
+  it("counts visible in-progress/in-review/blocked tasks and takes the latest task updatedAt, leaving project status untouched", async () => {
     const [company] = await db.insert(companies).values({ name: "Activity", issuePrefix: `A${randomUUID().slice(0, 7)}` }).returning();
     const svc = projectService(db);
     const busy = await svc.create(company.id, { name: "Busy" });
@@ -29,6 +29,9 @@ describe("project list task activity rollup (PEN-162)", () => {
       { companyId: company.id, projectId: busy.id, title: "d", status: "blocked", updatedAt: at("2026-11-19T00:00:00Z") },
       { companyId: company.id, projectId: busy.id, title: "e", status: "done", updatedAt: at("2026-11-18T00:00:00Z") },
       { companyId: company.id, projectId: idle.id, title: "f", status: "done", updatedAt: at("2026-10-01T00:00:00Z") },
+      // Hidden tasks are excluded from the list, so they must not count or bump activity.
+      { companyId: company.id, projectId: busy.id, title: "hidden", status: "in_progress", updatedAt: at("2026-11-23T00:00:00Z"), hiddenAt: at("2026-11-23T00:00:00Z") },
+      { companyId: company.id, projectId: idle.id, title: "hidden2", status: "blocked", updatedAt: at("2026-11-23T00:00:00Z"), hiddenAt: at("2026-11-23T00:00:00Z") },
     ]);
 
     const rows = await svc.list(company.id);

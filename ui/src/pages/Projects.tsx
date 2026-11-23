@@ -27,7 +27,7 @@ import { Lock } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { projectAncestorPath, projectHierarchyRows } from "../lib/project-hierarchy";
-import { projectDisplayStatus } from "../lib/project-activity";
+import { projectDisplayStatus, projectSubtreeActivityTimes } from "../lib/project-activity";
 import { timeAgo } from "../lib/timeAgo";
 import { issueStatusText } from "../lib/status-colors";
 
@@ -36,15 +36,15 @@ function compareProjectNames(left: Project, right: Project) {
   return nameDiff !== 0 ? nameDiff : left.id.localeCompare(right.id);
 }
 
-function projectTime(value: Date | string | null | undefined): number | null {
+function projectTime(value: Date | string | number | null | undefined): number | null {
   if (!value) return null;
   const time = new Date(value).getTime();
   return Number.isFinite(time) ? time : null;
 }
 
 function compareOptionalTime(
-  left: Date | string | null | undefined,
-  right: Date | string | null | undefined,
+  left: Date | string | number | null | undefined,
+  right: Date | string | number | null | undefined,
   sortDir: ProjectSortDir,
 ) {
   const leftTime = projectTime(left);
@@ -56,6 +56,7 @@ function compareOptionalTime(
 }
 
 function sortProjects(projects: Project[], sortField: ProjectSortField, sortDir: ProjectSortDir) {
+  const subtreeActivity = sortField === "activity" ? projectSubtreeActivityTimes(projects) : null;
   return [...projects].sort((left, right) => {
     let comparison = 0;
     if (sortField === "name") {
@@ -63,7 +64,7 @@ function sortProjects(projects: Project[], sortField: ProjectSortField, sortDir:
       return sortDir === "asc" ? comparison : -comparison;
     }
 
-    if (sortField === "activity") comparison = compareOptionalTime(left.lastActivityAt, right.lastActivityAt, sortDir);
+    if (subtreeActivity) comparison = compareOptionalTime(subtreeActivity.get(left.id), subtreeActivity.get(right.id), sortDir);
     else if (sortField === "updated") comparison = compareOptionalTime(left.updatedAt, right.updatedAt, sortDir);
     else if (sortField === "created") comparison = compareOptionalTime(left.createdAt, right.createdAt, sortDir);
     else comparison = compareOptionalTime(left.targetDate, right.targetDate, sortDir);
