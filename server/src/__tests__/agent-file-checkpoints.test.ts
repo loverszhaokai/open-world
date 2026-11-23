@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { captureAgentFiles } from "../services/scripts/agent-file-checkpoint.mjs";
+import { captureAgentFiles, RACY_WINDOW_MS } from "../services/scripts/agent-file-checkpoint.mjs";
 import { captureAgentFileCheckpoint, validateAgentFileCheckpoint } from "../services/agent-file-checkpoints.js";
 
 describe("incremental managed file checkpoints", () => {
@@ -10,10 +10,13 @@ describe("incremental managed file checkpoints", () => {
   beforeEach(async () => { root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "agent-checkpoint-"))); await fs.mkdir(path.join(root, "live")); });
   afterEach(async () => { vi.restoreAllMocks(); await fs.rm(root, { recursive: true, force: true }); });
   const live = () => path.join(root, "live");
+  // Only files older than the racy window may be served from the hash cache.
+  const agePastRacyWindow = () => new Promise(resolve => setTimeout(resolve, RACY_WINDOW_MS + 50));
   it("does not read or copy a large unchanged binary when only a note changes", async () => {
     const image = Buffer.alloc(64 * 1024 * 1024, 0x93);
     await fs.writeFile(path.join(live(), "image.bin"), image);
     await fs.writeFile(path.join(live(), "note.txt"), "one");
+    await agePastRacyWindow();
     const first = await captureAgentFiles(live());
     await fs.writeFile(path.join(live(), "note.txt"), "two");
     const delta = await captureAgentFileCheckpoint({ runId: "fixture", localRoot: live(), executionRoot: live(), previous: first.manifest });
@@ -29,6 +32,7 @@ describe("incremental managed file checkpoints", () => {
   it("records deletions and empty directories without resending unchanged data", async () => {
     await fs.writeFile(path.join(live(), "deleted"), "gone");
     await fs.writeFile(path.join(live(), "kept"), "keep");
+    await agePastRacyWindow();
     const first = await captureAgentFiles(live());
     await fs.rm(path.join(live(), "deleted"));
     await fs.mkdir(path.join(live(), "empty"));
@@ -128,5 +132,31 @@ describe("incremental managed file checkpoints", () => {
     expect(second.stats.copiedFiles).toBe(1);
     expect(await fs.readFile(path.join(root, "first", "files", "note"), "utf8")).toBe("one");
     expect(await fs.readFile(path.join(root, "second", "files", "note"), "utf8")).toBe("two");
+  });
+  it("never trusts the cached hash of a file changed within the racy window of a capture", async () => {
+    const file = path.join(live(), "note");
+    await fs.writeFile(file, "one");
+    // A future mtime stays inside the racy window however slowly the capture runs.
+    const future = new Date(Date.now() + 60_000);
+    await fs.utimes(file, future, future);
+    const first = await captureAgentFiles(live());
+    expect(first.manifest.entries[0]![1].stamp).toMatch(/^racy:/);
+    // A same-size write in the same timestamp tick leaves the fingerprint
+    // unchanged. Re-recording the first capture over the new fingerprint models it.
+    await fs.writeFile(file, "two");
+    const fingerprint = (await captureAgentFiles(live())).manifest.entries[0]![1].stamp!.replace(/^racy:/, "");
+    const previous = { version: 1, entries: [["note", { ...first.manifest.entries[0]![1], stamp: `racy:${fingerprint}` }]] as typeof first.manifest.entries };
+    const next = await captureAgentFiles(live(), previous, path.join(root, "delta"));
+    expect(next.stats.hashedBytes).toBe(3);
+    expect(next.stats.copiedFiles).toBe(1);
+    expect(await fs.readFile(path.join(root, "delta", "files", "note"), "utf8")).toBe("two");
+  });
+  it("serves a file older than the racy window from the hash cache", async () => {
+    await fs.writeFile(path.join(live(), "note"), "one");
+    await agePastRacyWindow();
+    const first = await captureAgentFiles(live());
+    expect(first.manifest.entries[0]![1].stamp).not.toMatch(/^racy:/);
+    const next = await captureAgentFiles(live(), first.manifest);
+    expect(next.stats.hashedBytes).toBe(0);
   });
 });
