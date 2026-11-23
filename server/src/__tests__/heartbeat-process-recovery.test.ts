@@ -4965,31 +4965,22 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       })
       .where(eq(heartbeatRuns.id, runId));
     await heartbeatService(db).drainRunningRunsForShutdown("SIGTERM");
+    // A graceful shutdown is not the run's failure (PEN-182): it is resumed
+    // in the separate server_shutdown_resume lane instead of stranding the
+    // issue for the board. The failure budget is carried, not reset, so a
+    // later real failure of the resumed run still gets no further retry.
+    const runs = await selectRecoveryRunsByAgent(agentId);
+    expect(runs).toHaveLength(2);
+    const resumed = runs.find((run) => run.id !== runId);
+    expect(resumed).toMatchObject({
+      status: "scheduled_retry", retryOfRunId: runId,
+      scheduledRetryReason: "server_shutdown_resume", scheduledRetryAttempt: 1,
+    });
+    expect(resumed!.contextSnapshot).toMatchObject({ executionRetryAccounting: { failureRetries: 2 } });
     const reconciled = await heartbeatService(db).reconcileStrandedAssignedIssues();
-    // The budget stays spent across the restart: no successor run is
-    // queued, by the process-loss retry or by the sweeper.
-    expect(
-      await selectRecoveryRunsByAgent(agentId),
-    ).toHaveLength(1);
-    // A spent budget is no longer left to sit: the sweeper escalates the
-    // issue to a board-owned recovery action instead of skipping it on
-    // every tick with no live path. The action spawns no run of its own.
-    expect(reconciled.escalated).toBe(1);
-    const recoveryActions = await selectRecoveryActionsForIssue(issueId);
-    expect(recoveryActions).toHaveLength(1);
-    expect(recoveryActions[0]).toMatchObject({ status: "active", ownerType: "board", ownerAgentId: null });
-    const escalatedIssue = await db
-      .select({ status: issues.status })
-      .from(issues)
-      .where(eq(issues.id, issueId))
-      .then((rows) => rows[0] ?? null);
-    expect(escalatedIssue?.status).toBe("blocked");
-    // And the escalation is idempotent across further sweeps.
-    const again = await heartbeatService(db).reconcileStrandedAssignedIssues();
-    expect(again.escalated).toBe(0);
-    expect(
-      await selectRecoveryRunsByAgent(agentId),
-    ).toHaveLength(1);
+    expect(reconciled.escalated).toBe(0);
+    expect(await selectRecoveryActionsForIssue(issueId)).toEqual([]);
+    expect(await selectRecoveryRunsByAgent(agentId)).toHaveLength(2);
   });
 
   it("releases active environment leases when an orphaned run is reaped", async () => {
