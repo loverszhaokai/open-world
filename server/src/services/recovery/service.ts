@@ -556,6 +556,70 @@ export type AdapterFailureRecoveryClassification =
   | { kind: "configuration_incomplete" }
   | null;
 
+const PROVIDER_QUOTA_RESET_MONTHS = [
+  "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+];
+
+/**
+ * Dated reset wording, e.g. Claude's "resets Nov 27, 3am (UTC)" weekly limit
+ * and Codex's "try again at Nov 25th, 2026 5:03 AM". The clock-only parser
+ * below cannot read these, which left weekly limits on the hourly default.
+ */
+export function parseProviderQuotaDatedReset(error: string, now: Date): Date | null {
+  const match = error.match(
+    /(?:try again at|resets?(?:\s+at)?)\s+([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:(\d{4}),?\s+)?(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s*m\.?(?:\s*\(([^)]+)\)|\s+([A-Z]{2,5})\b)?/i,
+  );
+  if (!match) return null;
+  const month = PROVIDER_QUOTA_RESET_MONTHS.indexOf(match[1]!.slice(0, 3).toLowerCase());
+  const day = Number.parseInt(match[2]!, 10);
+  const hour12 = Number.parseInt(match[4]!, 10);
+  const minute = Number.parseInt(match[5] ?? "0", 10);
+  if (month < 0 || day < 1 || day > 31 || hour12 < 1 || hour12 > 12 || minute > 59) return null;
+  const hour = (hour12 % 12) + (match[6]!.toLowerCase() === "p" ? 12 : 0);
+  // A trailing word that is not a time zone ("5:03 AM to …") falls back to UTC.
+  const timeZoneHint = (match[7] ?? match[8])?.trim();
+  let timeZone = "UTC";
+  if (timeZoneHint) {
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: timeZoneHint });
+      timeZone = timeZoneHint;
+    } catch {
+      timeZone = "UTC";
+    }
+  }
+  const explicitYear = match[3] ? Number.parseInt(match[3], 10) : null;
+
+  const toUtc = (year: number) => {
+    const target = Date.UTC(year, month, day, hour, minute);
+    let candidate = new Date(target);
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const parts = Object.fromEntries(
+        new Intl.DateTimeFormat("en-US", {
+          timeZone, hourCycle: "h23", year: "numeric", month: "2-digit",
+          day: "2-digit", hour: "2-digit", minute: "2-digit",
+        }).formatToParts(candidate).map((part) => [part.type, part.value]),
+      );
+      const actual = Date.UTC(Number(parts.year), Number(parts.month) - 1,
+        Number(parts.day), Number(parts.hour), Number(parts.minute));
+      if (actual === target) break;
+      candidate = new Date(candidate.getTime() + (target - actual));
+    }
+    return candidate;
+  };
+
+  try {
+    if (explicitYear !== null) return toUtc(explicitYear);
+    // Without a year the reset is the next occurrence; allow a day of clock
+    // skew before rolling a just-passed date over to next year.
+    const thisYear = toUtc(now.getUTCFullYear());
+    return thisYear.getTime() >= now.getTime() - 24 * 60 * 60 * 1000
+      ? thisYear
+      : toUtc(now.getUTCFullYear() + 1);
+  } catch {
+    return null;
+  }
+}
+
 function parseProviderQuotaClockReset(error: string, now: Date) {
   const match = error.match(
     /(?:try again at|resets?(?:\s+at)?)\s+(\d{1,2})(?::(\d{2}))?\s*(?:([ap])\.?\s*m\.?)?(?:\s*\(([^)]+)\)|\s+([A-Z]{2,5}))?/i,
@@ -685,6 +749,15 @@ export function classifyAdapterFailureForRecovery(
     return {
       kind: "provider_quota",
       retryAt: parsedPersistedRetryAt,
+      parsedResetTime: true,
+    };
+  }
+
+  const parsedDatedReset = parseProviderQuotaDatedReset(error, now);
+  if (parsedDatedReset && parsedDatedReset > now) {
+    return {
+      kind: "provider_quota",
+      retryAt: parsedDatedReset,
       parsedResetTime: true,
     };
   }
