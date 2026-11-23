@@ -27,6 +27,9 @@ import { Lock } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { projectAncestorPath, projectHierarchyRows } from "../lib/project-hierarchy";
+import { projectDisplayStatus } from "../lib/project-activity";
+import { timeAgo } from "../lib/timeAgo";
+import { issueStatusText } from "../lib/status-colors";
 
 function compareProjectNames(left: Project, right: Project) {
   const nameDiff = left.name.localeCompare(right.name, undefined, { sensitivity: "base" });
@@ -60,7 +63,8 @@ function sortProjects(projects: Project[], sortField: ProjectSortField, sortDir:
       return sortDir === "asc" ? comparison : -comparison;
     }
 
-    if (sortField === "updated") comparison = compareOptionalTime(left.updatedAt, right.updatedAt, sortDir);
+    if (sortField === "activity") comparison = compareOptionalTime(left.lastActivityAt, right.lastActivityAt, sortDir);
+    else if (sortField === "updated") comparison = compareOptionalTime(left.updatedAt, right.updatedAt, sortDir);
     else if (sortField === "created") comparison = compareOptionalTime(left.createdAt, right.createdAt, sortDir);
     else comparison = compareOptionalTime(left.targetDate, right.targetDate, sortDir);
 
@@ -69,13 +73,32 @@ function sortProjects(projects: Project[], sortField: ProjectSortField, sortDir:
   });
 }
 
+/** In-progress / in-review / blocked task counts; zero counts are omitted to keep idle rows quiet. */
+function ProjectActivityCounts({ project }: { project: Project }) {
+  const counts = [
+    { status: "in_progress", label: "in progress", value: project.inProgressCount ?? 0 },
+    { status: "in_review", label: "in review", value: project.inReviewCount ?? 0 },
+    { status: "blocked", label: "blocked", value: project.blockedCount ?? 0 },
+  ].filter(count => count.value > 0);
+  if (counts.length === 0) return null;
+  return (
+    <span className="flex items-center gap-2 text-xs tabular-nums" data-testid="project-activity-counts">
+      {counts.map(count => (
+        <span key={count.status} className={issueStatusText[count.status]} title={`${formatNumber(count.value)} task${count.value === 1 ? "" : "s"} ${count.label}`}>
+          {formatNumber(count.value)} {count.label}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 export function Projects() {
   const { selectedCompanyId } = useCompany();
   const { openNewProject } = useDialogActions();
   const { setBreadcrumbs } = useBreadcrumbs();
   const [query, setQuery] = useState("");
-  const [sortField, setSortField] = useState<ProjectSortField>("name");
-  const [sortDir, setSortDir] = useState<ProjectSortDir>("asc");
+  const [sortField, setSortField] = useState<ProjectSortField>("activity");
+  const [sortDir, setSortDir] = useState<ProjectSortDir>("desc");
   const [collapsed, setCollapsed] = useState(new Set<string>());
 
   useEffect(() => {
@@ -203,6 +226,15 @@ export function Projects() {
                           >
                             {formatNumber(project.taskCount ?? 0)} task{(project.taskCount ?? 0) === 1 ? "" : "s"}
                           </span>
+                          <ProjectActivityCounts project={project} />
+                          {project.lastActivityAt && (
+                            <span
+                              className="hidden text-xs text-muted-foreground tabular-nums sm:inline"
+                              title={`Last task activity ${new Date(project.lastActivityAt).toLocaleString()}`}
+                            >
+                              {timeAgo(project.lastActivityAt)}
+                            </span>
+                          )}
                           {project.budget && (
                             <span className="hidden text-xs text-muted-foreground tabular-nums sm:inline">
                               {formatProjectBudget(project.budget)}
@@ -213,7 +245,7 @@ export function Projects() {
                               {formatDate(project.targetDate)}
                             </span>
                           )}
-                          <StatusBadge status={project.status} />
+                          <StatusBadge status={projectDisplayStatus(project)} />
                           <MembershipAction
                             state={state}
                             pending={joinLeavePending}

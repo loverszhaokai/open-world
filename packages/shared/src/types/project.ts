@@ -148,6 +148,16 @@ export interface Project {
    */
   taskCount?: number;
   /**
+   * Task activity rolled up from the project's issues (PEN-162). Populated by
+   * the projects list endpoint; omitted on single-project payloads. Derived
+   * at read time — `status` stays the stored project status.
+   */
+  inProgressCount?: number;
+  inReviewCount?: number;
+  blockedCount?: number;
+  /** Latest `updatedAt` across the project's issues; null when it has none. */
+  lastActivityAt?: Date | null;
+  /**
    * Active budget for the project, when set. Populated by the projects list
    * endpoint (IA Phase 4 — PAP-60); omitted on single-project payloads.
    */
