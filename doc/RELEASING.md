@@ -51,7 +51,9 @@ Important constraints:
 
 Every stable release has four separate surfaces:
 
-1. **Verification** — the exact git SHA passes typecheck, tests, and build
+1. **Verification** — the exact git SHA passes typecheck and build, and its
+   full test suite adds no failures over the merge base (see
+   [`RELEASE-GATE.md`](RELEASE-GATE.md))
 2. **npm** — `paperclipai` and public workspace packages are published
 3. **GitHub** — the stable release gets a git tag and GitHub Release
 4. **Website / announcements** — the stable changelog is published externally and announced
