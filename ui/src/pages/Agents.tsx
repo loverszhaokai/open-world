@@ -16,6 +16,7 @@ import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useSidebar } from "../context/SidebarContext";
 import { useStreamlinedUiEnabled } from "../hooks/useStreamlinedUiEnabled";
 import { queryKeys } from "../lib/queryKeys";
+import { agentStatusLabel } from "../lib/status-colors";
 import { isPlatformManagedEnvironment } from "../lib/managed-sandbox-environment";
 import { AgentStatusBadge, AgentStatusCapsule } from "../components/StatusBadge";
 import { EntityRow } from "../components/EntityRow";
@@ -393,6 +394,10 @@ export function Agents({ initialView = "list" }: { initialView?: AgentsView } = 
         trailing={
           <div className="flex items-center gap-3">
             {agentChat.enabled && <Button variant="ghost" size="sm" onClick={event => { event.preventDefault(); event.stopPropagation(); navigate(`/chats/${agentRouteRef(agent)}`); }}>Chat</Button>}
+            {/* Phones drop the badge column, so keep a dot for running / error at a glance. */}
+            <span data-agent-status-dot className="flex sm:hidden" role="img" aria-label={agentStatusLabel(agent.status)} title={agentStatusLabel(agent.status)}>
+              <AgentStatusCapsule status={agent.status} />
+            </span>
             <div className="hidden sm:flex items-center gap-3">
               {liveRunByAgent.has(agent.id) && (
                 <LiveRunIndicator

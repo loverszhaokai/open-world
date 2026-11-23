@@ -250,6 +250,24 @@ export const agentStatusVar: Record<string, string> = {
 };
 export const agentStatusVarDefault = "--status-agent-idle";
 
+/**
+ * The four agent states a status dot can tell apart, in legend order. Shared by
+ * the org chart legend and the roster's mobile dot so both read the same hues
+ * from {@link agentStatusVar}.
+ */
+export const agentStatusLegend: ReadonlyArray<{ status: string; label: string }> = [
+  { status: "running", label: "Running" },
+  { status: "idle", label: "Idle" },
+  { status: "paused", label: "Paused" },
+  { status: "error", label: "Error" },
+];
+
+/** Human label for an agent status dot (`active` reads as idle). */
+export function agentStatusLabel(status: string): string {
+  const key = status === "active" ? "idle" : status;
+  return agentStatusLegend.find((entry) => entry.status === key)?.label ?? key.replace(/_/g, " ");
+}
+
 /** Task/issue status → base-hue CSS var (drives both the chip and the icon). */
 export const taskStatusVar: Record<string, string> = {
   idle: "--status-task-backlog",
