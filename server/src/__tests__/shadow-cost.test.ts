@@ -33,6 +33,12 @@ describe("computeShadowCost", () => {
     expect(computeShadowCost({ ...base, billingType: "metered_api", costStatus: "unpriced", costCents: "0" }).shadowCostSource).toBe("rate_card");
   });
 
+  it("does not trust an adapter zero that has tokens behind it", () => {
+    expect(computeShadowCost({ ...base, adapterCostUsd: "0.000000000" })).toMatchObject({ shadowCostCents: "2500.0000000", shadowCostSource: "rate_card" });
+    expect(computeShadowCost({ ...base, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, adapterCostUsd: 0 }))
+      .toEqual({ shadowCostCents: "0.0000000", shadowCostSource: "adapter_reported", shadowPricingVersion: "adapter" });
+  });
+
   it("leaves unknown models unpriced instead of guessing", () => {
     expect(computeShadowCost({ ...base, model: "mystery" })).toMatchObject({ shadowCostCents: null, shadowCostSource: "unpriced" });
   });
@@ -50,11 +56,21 @@ describe("computeShadowCost", () => {
 });
 
 describe("shadow cost stays out of budget enforcement", () => {
-  it("is never referenced by budget, reservation or approval code", () => {
-    const dir = join(import.meta.dirname, "../services");
-    const gated = readdirSync(dir).filter(name => /^(budget|approval)/.test(name) && name.endsWith(".ts"));
-    expect(gated.length).toBeGreaterThan(3);
-    for (const name of gated) expect(readFileSync(join(dir, name), "utf8"), name).not.toMatch(/shadow/i);
+  it("is referenced only by cost reporting, never by budget, quota or approval code", () => {
+    const root = join(import.meta.dirname, "..");
+    const sources = (dir: string): string[] => readdirSync(join(root, dir), { withFileTypes: true }).flatMap(entry =>
+      entry.isDirectory() ? (entry.name === "__tests__" ? [] : sources(join(dir, entry.name)))
+        : entry.name.endsWith(".ts") ? [join(dir, entry.name)] : []);
+    const all = sources(".");
+    const referencing = all.filter(file => /shadowCost|shadowSpend|shadow-pricing/.test(readFileSync(join(root, file), "utf8")));
+    expect(referencing.sort()).toEqual(["routes/costs.ts", "routes/openapi.ts", "services/costs.ts", "services/shadow-pricing.ts"]);
+    // costs.ts serves both reporting and budget totals; its budget helpers stay shadow-free.
+    const costs = readFileSync(join(root, "services/costs.ts"), "utf8");
+    for (const helper of ["getMonthlySpendTotal", "updateMonthlySpendProjections"]) {
+      const start = costs.indexOf(`function ${helper}(`);
+      expect(start, helper).toBeGreaterThan(-1);
+      expect(costs.slice(start, costs.indexOf("\n}", start)), helper).not.toMatch(/shadow/i);
+    }
   });
 });
 
@@ -108,6 +124,28 @@ const support = await getEmbeddedPostgresTestSupport();
     expect(row.spentMonthlyCents).toBe(0);
     const summary = await costService(db).summary(companyId, { allTime: true });
     expect(summary).toMatchObject({ spendCents: 0, spendCentsExact: "0.0000000", shadowSpendCents: 500, shadowSpendCentsExact: "500.0000000", utilizationPercent: 0 });
+  });
+
+  it("prices a multi-attempt subscription run from tokens, not its recorded zero total", async () => {
+    const { companyId, agent } = await company();
+    const agentId = await agent("Retried agent");
+    const runId = randomUUID(), sourceId = randomUUID();
+    await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, invocationSource: "on_demand", status: "running",
+      costAccountingPending: true, usageJson: { accountingReceiptSourceId: sourceId, accountingReceiptSequence: 0, accountingReceiptReady: false, ledgerScope: {} } });
+    // The recorder's multi-attempt total: subscription attempts are summed as an explicit zero.
+    await persistUsageReceipt(db, { schema: "paperclip/accounting-receipt/v1", id: randomUUID(), companyId, runId, sourceId, sequence: 1,
+      receivedAt: new Date().toISOString(), adapterType: "process", receipt: { complete: true, usageBasis: "per_run", provider: "openai",
+        biller: "chatgpt", model: "gpt-6-astra", billingType: "subscription_included", costStatus: "reported", costUsd: 0, costUsdExact: "0.000000000",
+        cacheAdjustedCostUsd: null, pricingProvenance: { source: "unknown", version: "per-attempt/v1", evidence: "Sum of attempted-run receipts." },
+        usage: { inputTokens: 1_000_000, cachedInputTokens: 0, outputTokens: 0 } } });
+    await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() }).where(eq(heartbeatRuns.id, runId));
+    expect(await accountRunCost(db, runId)).toBe(true);
+
+    const read = () => db.select({ costCents: sql<string>`${costEvents.costCents}::text`, shadow: sql<string>`${costEvents.shadowCostCents}::text`,
+      source: costEvents.shadowCostSource }).from(costEvents).where(eq(costEvents.heartbeatRunId, runId));
+    expect(await read()).toEqual([{ costCents: "0.0000000", shadow: "1000.0000000", source: "rate_card" }]);
+    expect(await backfillShadowCosts(db, { companyId, apply: true })).toMatchObject({ scanned: 1, changed: 0 });
+    expect((await costService(db).summary(companyId, { allTime: true })).shadowUnpricedEventCount).toBe(0);
   });
 
   it("ranks agents by shadow spend and backfills deterministically without touching costCents", async () => {

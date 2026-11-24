@@ -59,12 +59,15 @@ export type ShadowCostInput = {
   adapterCostUsd?: MoneyInput | null;
 };
 
-/** Precedence: adapter-reported cost, then a priced non-subscription ledger
+/** Precedence: adapter-reported cost (unless it is zero despite tokens), then a priced non-subscription ledger
  * amount, then tokens x the rate card in force at occurredAt (cached input at
  * its own rate). Unknown models stay unpriced rather than guessed. */
 export function computeShadowCost(input: ShadowCostInput, cards: readonly ShadowRateCard[] = SHADOW_RATE_CARDS): ShadowCost {
   const adapter = usdUnits(input.adapterCostUsd);
-  if (adapter !== null) return { shadowCostCents: unitsToCents(adapter), shadowCostSource: "adapter_reported", shadowPricingVersion: "adapter" };
+  // A zero beside real tokens is not a price: multi-attempt subscription runs
+  // record their total as an explicit 0, so fall through to the rate card.
+  const hasTokens = input.inputTokens > 0 || input.cachedInputTokens > 0 || input.outputTokens > 0;
+  if (adapter !== null && (adapter > 0n || !hasTokens)) return { shadowCostCents: unitsToCents(adapter), shadowCostSource: "adapter_reported", shadowPricingVersion: "adapter" };
   const ledger = normalizeCents(input.costCents);
   if (!input.billingType.startsWith("subscription") && input.costStatus !== "unpriced" && ledger !== "0.0000000") {
     return { shadowCostCents: ledger, shadowCostSource: "ledger", shadowPricingVersion: "ledger" };
