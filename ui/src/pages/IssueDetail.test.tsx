@@ -3157,6 +3157,30 @@ describe("IssueDetail", () => {
     });
   });
 
+  it("labels an unresolved assignee agent by name fallback instead of a UUID prefix", async () => {
+    const missingAgentId = "9f3c2a1b-0000-4000-8000-000000000000";
+    mockIssuesApi.get.mockResolvedValue(
+      createIssue({ assigneeAgentId: missingAgentId, createdByUserId: null }),
+    );
+    mockAgentsApi.list.mockResolvedValue([]);
+
+    await act(async () => {
+      renderIssueView();
+    });
+    await flushReact();
+    await flushReact();
+
+    await waitForAssertion(() => {
+      const assigneeAvatar = container.querySelector(
+        '[data-testid="issue-assignee-avatar"]',
+      );
+      expect(assigneeAvatar?.getAttribute("aria-label")).toBe(
+        "Assignee: Unknown agent",
+      );
+      expect(container.innerHTML).not.toContain(missingAgentId.slice(0, 8));
+    });
+  });
+
   it("attributes an agent-created issue to the transitive responsible user with a via affordance", async () => {
     mockIssuesApi.get.mockResolvedValue(
       createIssue({

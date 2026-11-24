@@ -1439,6 +1439,17 @@ describe("FailedRunInboxRow", () => {
     act(() => root.unmount());
   });
 
+  it("shows only the title when the linked task has no identifier", () => {
+    const root = createRoot(container);
+    const issue = createIssue({ id: "9f3c2a1b-0000-4000-8000-000000000000", identifier: null, title: "Untitled draft" });
+    act(() => root.render(<FailedRunInboxRow run={createFailedRun({ issueId: issue.id })}
+      issueById={new Map([[issue.id, issue]])} agentName="Worker" issueLinkState={null}
+      onDismiss={() => {}} onRetry={() => {}} isRetrying={false} />));
+    expect(container.textContent).toContain("Untitled draft");
+    expect(container.textContent).not.toContain("9f3c2a1b");
+    act(() => root.unmount());
+  });
+
   it("suppresses accent hover styling when selected", () => {
     const root = createRoot(container);
     const run = createFailedRun();
