@@ -2,7 +2,7 @@ import express from "express";
 import request from "supertest";
 import { type SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockAgentService = vi.hoisted(() => ({
   getById: vi.fn(),
@@ -278,6 +278,16 @@ async function requestApp(
 }
 
 describe("agent live run routes", () => {
+  // Load the agent route graph once in setup so the first test's timeout covers
+  // its own request, not the one-time module transform (see vitest.config.ts).
+  // Each test still resets modules and imports the routes afresh.
+  beforeAll(async () => {
+    registerModuleMocks();
+    await vi.importActual("../routes/agents.js");
+    await vi.importActual("../middleware/index.js");
+    vi.resetModules();
+  });
+
   it.each([
     ["", 200], ["?limit=10&agentId=agent-1&summary=true", 10],
     ["?limit=99999", 1000], ["?limit=invalid", 200], ["?limit=-10", 1],

@@ -1,7 +1,7 @@
 import express from "express";
 import request from "supertest";
 import { getTableName } from "drizzle-orm";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { HttpError } from "../errors.js";
 
 vi.mock("../services/fast-responses.js", () => ({
@@ -376,6 +376,12 @@ function createScheduledRetry() {
 }
 
 describe("issue comment reopen routes", () => {
+  // Load the issue route graph once in setup so the first test's timeout covers
+  // its own request, not the one-time module transform (see vitest.config.ts).
+  beforeAll(async () => {
+    await Promise.all([import("../routes/issues.js"), import("../middleware/index.js")]);
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     mockIssueService.getById.mockReset();

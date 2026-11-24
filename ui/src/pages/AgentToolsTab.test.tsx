@@ -8,7 +8,7 @@ import type {
   ToolPolicy,
   ToolProfileEffectiveSummary,
 } from "@paperclipai/shared";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 
 const mockToolsApi = vi.hoisted(() => ({
@@ -104,6 +104,12 @@ function makePolicy(overrides: Partial<ToolPolicy>): ToolPolicy {
 describe("AgentToolsTab", () => {
   let container: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
+
+  // Load the tab's module graph once in setup so the first test's timeout
+  // covers its own assertions, not the one-time module transform.
+  beforeAll(async () => {
+    await import("./AgentToolsTab");
+  });
 
   beforeEach(() => {
     container = document.createElement("div");
