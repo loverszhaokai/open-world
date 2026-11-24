@@ -15,6 +15,7 @@ import { queryKeys } from "../lib/queryKeys";
 import {
   ATTENTION_AGING_DAYS,
   attentionIsAging,
+  attentionItemMatchesInteractionKind,
   buildAttentionFilterOptions,
   defaultAttentionFilterState,
   filterAttentionItems,
@@ -32,6 +33,7 @@ import {
   saveAttentionSortOrder,
   saveCollapsedAttentionGroupKeys,
   sortAttentionItems,
+  sortAttentionItemsByBlockedWork,
   type AttentionDateRangeId,
   type AttentionFilterState,
   type AttentionGroup,
@@ -42,6 +44,7 @@ import { hasBlockingShortcutDialog, resolveAttentionQueueKeyAction } from "../li
 import { PageSkeleton } from "../components/PageSkeleton";
 import { AttentionQueueRow } from "../components/AttentionQueueRow";
 import { DecisionsToolbar } from "../components/DecisionsToolbar";
+import { DecisionSummaryBar, pendingInteractionKindLabel } from "../components/DecisionSummaryBar";
 import { Curtain, AgingItemRow } from "../components/DecisionShelf";
 import { DecisionQueueRail } from "../components/DecisionQueueRail";
 import { DecisionDateChips, type AttentionCustomRange } from "../components/DecisionDateChips";
@@ -99,6 +102,9 @@ export function WhatNeedsMe() {
   const [selectionFromKeyboard, setSelectionFromKeyboard] = useState(false);
   const [autoExpandDone, setAutoExpandDone] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  // Summary-bar kind chip (PEN-224): narrows the desk to one pending-interaction
+  // kind, ordered by the downstream work each row holds up.
+  const [summaryKind, setSummaryKind] = useState<string | null>(null);
 
   // Toolbar preferences (persisted to localStorage, Inbox pattern).
   const [groupBy, setGroupBy] = useState<AttentionGroupBy>(() => loadAttentionGroupBy());
@@ -144,6 +150,7 @@ export function WhatNeedsMe() {
   useEffect(() => {
     setFilters(loadAttentionFilters(selectedCompanyId));
     setCollapsedGroupKeys(loadCollapsedAttentionGroupKeys(selectedCompanyId));
+    setSummaryKind(null);
   }, [selectedCompanyId]);
 
   const {
@@ -255,13 +262,25 @@ export function WhatNeedsMe() {
   // carries an explicit, due decide-by. Any explicit
   // group-by keeps the Inbox-style activity grouping.
   const groups = useMemo<AttentionGroup[]>(() => {
+    if (summaryKind) {
+      // Aging rows stay in: the chip count is company-wide, so the narrowed
+      // list should not silently drop the longest waits.
+      const ofKind = activeItems.filter((item) => attentionItemMatchesInteractionKind(item, summaryKind));
+      const items = sortAttentionItemsByBlockedWork(filterAttentionItems(ofKind, filters, searchQuery));
+      return items.length > 0
+        ? [{ key: `summary:${summaryKind}`, label: `${pendingInteractionKindLabel(summaryKind)} · by blocking`, items }]
+        : [];
+    }
     const filtered = filterAttentionItems(deskItems, filters, searchQuery);
     if (groupBy === "none") {
+      if (sortOrder === "blocking") {
+        return [{ key: "desk:blocking", label: null, items: sortAttentionItemsByBlockedWork(filtered) }];
+      }
       return buildDeskShelves(filtered, now);
     }
     const sorted = sortAttentionItems(filtered, sortOrder);
     return groupAttentionItems(sorted, groupBy);
-  }, [deskItems, filters, searchQuery, sortOrder, groupBy, now]);
+  }, [activeItems, deskItems, filters, searchQuery, sortOrder, groupBy, now, summaryKind]);
 
   const visibleCount = useMemo(() => groups.reduce((sum, group) => sum + group.items.length, 0), [groups]);
   const keyboardItems = useMemo(
@@ -536,6 +555,10 @@ export function WhatNeedsMe() {
         />
       </div>
 
+      {feed?.summary && (
+        <DecisionSummaryBar summary={feed.summary} activeKind={summaryKind} onKindChange={setSummaryKind} />
+      )}
+
       {/* Queue quicklinks + date-range chips (§4.1–§4.2). The rail self-hides
           when the company has no queues; the chips filter the desk server-side. */}
       <div className="space-y-2">
@@ -557,7 +580,7 @@ export function WhatNeedsMe() {
       ) : (
         <div className="space-y-4">
           {visibleCount === 0 ? (
-            <CaughtUpNote filtered={deskItems.length > 0} />
+            <CaughtUpNote filtered={deskItems.length > 0 || summaryKind !== null} />
           ) : (
             <>
               {groups.map((group) => {

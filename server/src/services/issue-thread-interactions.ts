@@ -23,6 +23,7 @@ import {
   ne,
   or,
   sql,
+  type SQL,
 } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
@@ -87,6 +88,7 @@ import {
   legacyIssueThreadInteractionResolverPolicyAlias,
   normalizeIssueThreadInteractionResolverPolicy,
   rejectIssueThreadInteractionSchema,
+  roundWaitingHours,
   requestCheckboxConfirmationPayloadSchema,
   requestCheckboxConfirmationResultSchema,
   requestConfirmationPayloadSchema,
@@ -98,6 +100,7 @@ import {
   suggestTasksResultSchema,
   submitIssueThreadInteractionVerdictsSchema,
   withdrawIssueThreadInteractionSchema,
+  type PendingInteractionSummary,
 } from "@paperclipai/shared";
 import { z } from "zod";
 import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
@@ -1949,6 +1952,19 @@ async function expireStaleRequestConfirmationTarget(
   return expired;
 }
 
+/**
+ * Company pending-interaction predicate shared by the PEN-183 list and its SQL
+ * summary. A pending row on a closed issue reads as expired per-issue, so it is
+ * excluded. Expects `issues` joined on the interaction's issue.
+ */
+function pendingForCompanyConditions(companyId: string): SQL[] {
+  return [
+    eq(issueThreadInteractions.companyId, companyId),
+    eq(issueThreadInteractions.status, "pending"),
+    sql`${issues.status} NOT IN ('done', 'cancelled')`,
+  ];
+}
+
 export function issueThreadInteractionService(
   db: Db,
   opts: IssueThreadInteractionServiceOptions = {},
@@ -3084,11 +3100,7 @@ export function issueThreadInteractionService(
       companyId: string,
       filters: { kind?: string } = {},
     ) => {
-      const conditions = [
-        eq(issueThreadInteractions.companyId, companyId),
-        eq(issueThreadInteractions.status, "pending"),
-        sql`${issues.status} NOT IN ('done', 'cancelled')`,
-      ];
+      const conditions = pendingForCompanyConditions(companyId);
       if (filters.kind) conditions.push(eq(issueThreadInteractions.kind, filters.kind));
       return db
         .select({
@@ -3122,6 +3134,48 @@ export function issueThreadInteractionService(
           asc(issueThreadInteractions.createdAt),
           asc(issueThreadInteractions.id),
         );
+    },
+
+    /**
+     * SQL aggregate over the `listPendingForCompany` predicate: counts by kind
+     * and wait bucket plus the oldest wait, without loading the rows.
+     * `readCondition` is the caller's SQL issue-read pushdown on `issues`.
+     */
+    summarizePendingForCompany: async (
+      companyId: string,
+      options: { readCondition?: SQL<boolean>; now?: number } = {},
+    ): Promise<PendingInteractionSummary> => {
+      const now = new Date(options.now ?? Date.now());
+      const ageHours = sql`extract(epoch from (${now.toISOString()}::timestamptz - ${issueThreadInteractions.createdAt})) / 3600`;
+      const rows = await db
+        .select({
+          kind: issueThreadInteractions.kind,
+          count: sql<number>`count(*)::int`,
+          lt24h: sql<number>`count(*) filter (where ${ageHours} < 24)::int`,
+          gt72h: sql<number>`count(*) filter (where ${ageHours} > 72)::int`,
+          oldestCreatedAt: sql<string | null>`min(${issueThreadInteractions.createdAt})`,
+        })
+        .from(issueThreadInteractions)
+        .innerJoin(issues, eq(issues.id, issueThreadInteractions.issueId))
+        .where(and(...pendingForCompanyConditions(companyId), options.readCondition ?? sql<boolean>`true`))
+        .groupBy(issueThreadInteractions.kind);
+      const summary: PendingInteractionSummary = {
+        total: 0,
+        byKind: {},
+        byAgeBucket: { lt24h: 0, h24to72: 0, gt72h: 0 },
+        oldestAgeHours: null,
+      };
+      let oldest = Number.POSITIVE_INFINITY;
+      for (const row of rows) {
+        summary.total += row.count;
+        summary.byKind[row.kind] = row.count;
+        summary.byAgeBucket.lt24h += row.lt24h;
+        summary.byAgeBucket.gt72h += row.gt72h;
+        summary.byAgeBucket.h24to72 += row.count - row.lt24h - row.gt72h;
+        if (row.oldestCreatedAt) oldest = Math.min(oldest, new Date(row.oldestCreatedAt).getTime());
+      }
+      if (Number.isFinite(oldest)) summary.oldestAgeHours = roundWaitingHours(now.getTime() - oldest);
+      return summary;
     },
 
     getById: async (interactionId: string) => {

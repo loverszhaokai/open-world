@@ -181,8 +181,16 @@ export type {
   AttentionSubjectKind,
   AttentionTriageAttribution,
   AttentionWorkspaceRef,
+  PendingInteractionAgeBucket,
+  PendingInteractionSummary,
 } from "./types/attention.js";
-export { ATTENTION_SOURCE_KINDS } from "./types/attention.js";
+export {
+  ATTENTION_SOURCE_KINDS,
+  PENDING_INTERACTION_AGE_BUCKETS,
+  pendingInteractionAgeBucket,
+  roundWaitingHours,
+  summarizePendingInteractions,
+} from "./types/attention.js";
 export { questionSetToAskUserQuestionsPayload } from "./question-set.js";
 export type {
   DecisionQueue,

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
 import express from "express";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -7,10 +8,15 @@ import {
   companies,
   companyMemberships,
   createDb,
+  decisionQueueItems,
+  decisionQueues,
+  decisionRetention,
+  issueRelations,
   issueThreadInteractions,
   issues,
 } from "@paperclipai/db";
 import { errorHandler } from "../middleware/index.js";
+import { attentionRoutes } from "../routes/attention.js";
 import { issueRoutes } from "../routes/issues.js";
 import {
   getEmbeddedPostgresTestSupport,
@@ -37,6 +43,10 @@ describeEmbeddedPostgres("GET /companies/:companyId/interactions (routes + postg
 
   afterEach(async () => {
     const cleanups = [
+      () => db.delete(decisionRetention),
+      () => db.delete(decisionQueueItems),
+      () => db.delete(decisionQueues),
+      () => db.delete(issueRelations),
       () => db.delete(issueThreadInteractions),
       () => db.delete(issues),
       () => db.delete(companyMemberships),
@@ -59,6 +69,7 @@ describeEmbeddedPostgres("GET /companies/:companyId/interactions (routes + postg
       next();
     });
     testApp.use("/api", issueRoutes(db, {} as any, {}));
+    testApp.use("/api", attentionRoutes(db));
     testApp.use(errorHandler);
     return testApp;
   }
@@ -307,5 +318,67 @@ describeEmbeddedPostgres("GET /companies/:companyId/interactions (routes + postg
     expect(res.status).toBe(401);
     expect(res.body.items).toBeUndefined();
     expect(res.body.total).toBeUndefined();
+  });
+
+  it("attention summary equals the company queue at the same moment (PEN-224)", async () => {
+    const { companyId, agentId, userId } = await seedCompany("PIH");
+    const open = await seedIssue(companyId, "PIH");
+    const blocked = await seedIssue(companyId, "PIH", "blocked");
+    const closed = await seedIssue(companyId, "PIH", "done");
+    await seedInteraction({ companyId, issueId: open, agentId, hoursAgo: 2 });
+    await seedInteraction({ companyId, issueId: open, hoursAgo: 30 });
+    await seedInteraction({ companyId, issueId: blocked, kind: "ask_user_questions", hoursAgo: 50 });
+    await seedInteraction({ companyId, issueId: blocked, kind: "ask_user_questions", hoursAgo: 117 });
+    await seedInteraction({ companyId, issueId: open, status: "accepted", hoursAgo: 90 });
+    await seedInteraction({ companyId, issueId: closed, hoursAgo: 200 });
+
+    const boardApp = app(boardActor(companyId, userId));
+    const [queue, attention] = await Promise.all([
+      request(boardApp).get(`/api/companies/${companyId}/interactions?status=pending`),
+      request(boardApp).get(`/api/companies/${companyId}/attention?all=true&includeDismissed=true`),
+    ]);
+    expect(queue.status, JSON.stringify(queue.body)).toBe(200);
+    expect(attention.status, JSON.stringify(attention.body)).toBe(200);
+
+    expect(queue.body.summary).toMatchObject({
+      total: 4,
+      byKind: { request_confirmation: 2, ask_user_questions: 2 },
+      byAgeBucket: { lt24h: 1, h24to72: 2, gt72h: 1 },
+    });
+    expect(queue.body.summary.oldestAgeHours).toBeGreaterThanOrEqual(116.9);
+    const { oldestAgeHours: queueOldest, ...queueCounts } = queue.body.summary;
+    const { oldestAgeHours: attentionOldest, ...attentionCounts } = attention.body.summary;
+    expect(attentionCounts).toEqual(queueCounts);
+    expect(Math.abs(attentionOldest - queueOldest)).toBeLessThanOrEqual(0.1);
+
+    const agentRes = await request(app(agentActor(companyId, agentId)))
+      .get(`/api/companies/${companyId}/interactions`);
+    expect(agentRes.body.summary.total).toBe(agentRes.body.total);
+  });
+
+  it("attention rows carry how much downstream work the decision holds up (PEN-224)", async () => {
+    const { companyId, userId } = await seedCompany("PII");
+    const waiting = await seedIssue(companyId, "PII");
+    const quiet = await seedIssue(companyId, "PII");
+    const dependent = await seedIssue(companyId, "PII", "blocked");
+    const dependentChild = await seedIssue(companyId, "PII", "todo");
+    const doneDependent = await seedIssue(companyId, "PII", "done");
+    await db.update(issues).set({ parentId: dependent }).where(eq(issues.id, dependentChild));
+    await db.insert(issueRelations).values([
+      { companyId, issueId: waiting, relatedIssueId: dependent, type: "blocks" },
+      { companyId, issueId: waiting, relatedIssueId: doneDependent, type: "blocks" },
+    ]);
+    const holding = await seedInteraction({ companyId, issueId: waiting, hoursAgo: 4 });
+    const free = await seedInteraction({ companyId, issueId: quiet, hoursAgo: 3 });
+
+    const res = await request(app(boardActor(companyId, userId)))
+      .get(`/api/companies/${companyId}/attention?all=true&includeDismissed=true`);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const bySubject = new Map(
+      (res.body.items as Array<{ subject: { id: string }; blockedWorkCount?: number }>)
+        .map((item) => [item.subject.id, item.blockedWorkCount]),
+    );
+    expect(bySubject.get(holding)).toBe(2);
+    expect(bySubject.get(free)).toBe(0);
   });
 });

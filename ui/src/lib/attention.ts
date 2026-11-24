@@ -518,7 +518,7 @@ export function resolveAttentionDateRange(
 // ---------------------------------------------------------------------------
 
 export type AttentionGroupBy = "none" | "date" | "type" | "project" | "severity";
-export type AttentionSortOrder = "newest" | "oldest";
+export type AttentionSortOrder = "newest" | "oldest" | "blocking";
 
 /** Ordered list used to render the group-by picker (label + value). */
 export const ATTENTION_GROUP_BY_OPTIONS: ReadonlyArray<[AttentionGroupBy, string]> = [
@@ -532,6 +532,7 @@ export const ATTENTION_GROUP_BY_OPTIONS: ReadonlyArray<[AttentionGroupBy, string
 export const ATTENTION_SORT_OPTIONS: ReadonlyArray<[AttentionSortOrder, string]> = [
   ["newest", "Newest first"],
   ["oldest", "Oldest first"],
+  ["blocking", "Most blocking"],
 ];
 
 /**
@@ -600,7 +601,7 @@ export function saveAttentionGroupBy(groupBy: AttentionGroupBy) {
 export function loadAttentionSortOrder(): AttentionSortOrder {
   try {
     const raw = localStorage.getItem(ATTENTION_SORT_KEY);
-    return raw === "oldest" ? "oldest" : "newest";
+    return raw === "oldest" || raw === "blocking" ? raw : "newest";
   } catch {
     return "newest";
   }
@@ -710,12 +711,32 @@ function attentionActivityTimestamp(item: AttentionItem): number {
  * server's escalation order.
  */
 export function sortAttentionItems(items: AttentionItem[], order: AttentionSortOrder): AttentionItem[] {
+  if (order === "blocking") return sortAttentionItemsByBlockedWork(items);
   const sign = order === "oldest" ? -1 : 1;
   return [...items].sort((a, b) => {
     const diff = attentionActivityTimestamp(b) - attentionActivityTimestamp(a);
     if (diff !== 0) return sign * diff;
     return a.rank - b.rank;
   });
+}
+
+/**
+ * "Who is this holding up": most downstream work first, then the longest wait
+ * (oldest arrival), then the server rank.
+ */
+export function sortAttentionItemsByBlockedWork(items: AttentionItem[]): AttentionItem[] {
+  return [...items].sort((a, b) => {
+    const weight = (b.blockedWorkCount ?? 0) - (a.blockedWorkCount ?? 0);
+    if (weight !== 0) return weight;
+    const wait = attentionArrivalTimestamp(a) - attentionArrivalTimestamp(b);
+    if (wait !== 0) return wait;
+    return a.rank - b.rank;
+  });
+}
+
+/** Feed rows that belong to one pending-interaction kind from the summary bar. */
+export function attentionItemMatchesInteractionKind(item: AttentionItem, kind: string): boolean {
+  return item.sourceKind === "issue_thread_interaction" && item.subject.metadata?.kind === kind;
 }
 
 export function attentionItemMatchesFilters(item: AttentionItem, filters: AttentionFilterState): boolean {

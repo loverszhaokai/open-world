@@ -53,8 +53,16 @@ export type {
   AttentionSubjectKind,
   AttentionTriageAttribution,
   AttentionWorkspaceRef,
+  PendingInteractionAgeBucket,
+  PendingInteractionSummary,
 } from "./attention.js";
-export { ATTENTION_SOURCE_KINDS } from "./attention.js";
+export {
+  ATTENTION_SOURCE_KINDS,
+  PENDING_INTERACTION_AGE_BUCKETS,
+  pendingInteractionAgeBucket,
+  roundWaitingHours,
+  summarizePendingInteractions,
+} from "./attention.js";
 export type {
   DecisionQueue,
   DecisionQueueItem,

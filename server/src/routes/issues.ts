@@ -1,5 +1,5 @@
 import { documentPresentationService } from "../services/document-presentations.js";
-import { setDocumentPresentationSchema } from "@paperclipai/shared";
+import { roundWaitingHours, setDocumentPresentationSchema, summarizePendingInteractions } from "@paperclipai/shared";
 import { taskInterruptionPresentation, taskInterruptionPresentations } from "../services/task-interruption-presentation.js";
 import { parseObject } from "../adapters/utils.js";
 import { prepareRestrictedWorkspaceRetry } from "../services/restricted-workspace-retry.js";
@@ -16831,7 +16831,7 @@ export function issueRoutes(
         summary: row.summary,
         createdAt: row.createdAt,
         dismissedAt: row.dismissedAt,
-        waitingHours: Math.round(((nowMs - row.createdAt.getTime()) / 3_600_000) * 10) / 10,
+        waitingHours: roundWaitingHours(nowMs - row.createdAt.getTime()),
         createdBy: row.createdByAgentId
           ? { type: "agent" as const, agentId: row.createdByAgentId, name: row.createdByAgentName }
           : row.createdByUserId
@@ -16844,7 +16844,7 @@ export function issueRoutes(
           status: row.issue.status,
         },
       }));
-    res.json({ total: items.length, items });
+    res.json({ total: items.length, summary: summarizePendingInteractions(items, nowMs), items });
   });
 
   router.get("/issues/:id/interactions", async (req, res) => {

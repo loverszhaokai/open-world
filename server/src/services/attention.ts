@@ -61,6 +61,7 @@ import { isProspectiveBlockedTransition } from "./routable-blocked.js";
 import { issueReadSqlCondition, type AuthorizationActor } from "./authorization.js";
 import { evaluateAgentInvokability, type AgentOrgRow } from "./agent-invokability.js";
 import { canonicalizeStoredResolverPolicy } from "./issue-thread-interaction-resolution.js";
+import { issueThreadInteractionService } from "./issue-thread-interactions.js";
 import { decisionQueueService } from "./decision-queues.js";
 import {
   decisionRetentionService,
@@ -1081,6 +1082,22 @@ async function blockedWorkCountMap(db: Db, companyId: string, blockerIssueIds: s
  * blockerAttention, and otherwise nothing — a null lets the row fall back to
  * its `whyNow` line, which is honest about not knowing the blocker.
  */
+/** Issue-linked decision rows: "how much work is stuck behind this answer". */
+async function withBlockedWorkCounts(db: Db, companyId: string, items: AttentionItem[]) {
+  const issueIdOf = (item: AttentionItem) => {
+    if (item.sourceKind !== "issue_thread_interaction" && item.sourceKind !== "approval") return null;
+    const issueId = item.subject.metadata?.issueId;
+    return typeof issueId === "string" && issueId.length > 0 ? issueId : null;
+  };
+  const rootIds = items.map(issueIdOf).filter((value): value is string => value !== null);
+  if (rootIds.length === 0) return items;
+  const counts = await blockedWorkCountMap(db, companyId, rootIds);
+  return items.map((item) => {
+    const issueId = issueIdOf(item);
+    return issueId ? { ...item, blockedWorkCount: counts.get(issueId) ?? 0 } : item;
+  });
+}
+
 function resolveBlockingIssue(
   issue: { id: string; identifier: string | null },
   fromRelation: BlockingIssueSummary | undefined,
@@ -1112,12 +1129,13 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
       const readCondition = options.actor
         ? await issueReadSqlCondition(db, options.actor)
         : sql<boolean>`true`;
-      const [prefix, dismissals] = await Promise.all([
+      const now = serviceOptions.now?.() ?? Date.now();
+      const [prefix, dismissals, summary] = await Promise.all([
         companyPrefix(db, companyId),
         dismissalByKey(db, companyId, options.userId),
+        issueThreadInteractionService(db).summarizePendingForCompany(companyId, { readCondition, now }),
       ]);
       const includeDismissed = options.includeDismissed === true;
-      const now = serviceOptions.now?.() ?? Date.now();
       const collected: AttentionItem[] = [];
 
       const add = (item: AttentionItem) => {
@@ -1926,7 +1944,11 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
 
       const collectedItems = [...deduped.values()].sort(compareAttentionItems);
       await decisionQueueService(db).materializeSeededQueues(companyId, collectedItems);
-      const enrichedItems = await enrichAttentionItems(db, companyId, collectedItems, now);
+      const enrichedItems = await withBlockedWorkCounts(
+        db,
+        companyId,
+        await enrichAttentionItems(db, companyId, collectedItems, now),
+      );
 
       const activitySince = parseActivityBoundary(options.activitySince, "activitySince");
       const activityUntil = parseActivityBoundary(options.activityUntil, "activityUntil");
@@ -2029,6 +2051,7 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
         deskBadgeCount: rankedItems.filter((item) => isNewToday(item, now) || isDecideNow(item, now)).length,
         nextCursor,
         countsBySourceKind,
+        summary,
         items,
       };
     },
