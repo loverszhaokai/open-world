@@ -723,7 +723,9 @@ export function createHeartbeatScheduling(
           // immediate retries that hit the same quota. The monitor's wait is
           // what makes this attempt worthwhile, so it always gets one more
           // attempt, due now, instead of reporting exhaustion and re-arming
-          // without ever starting a run.
+          // without ever starting a run. Due now also means not re-applying
+          // the source run's retryNotBefore: the monitor already waited for
+          // it, and a manual check-now must not be pushed back to it.
           const scheduled = await scheduleBoundedRetryForRun(
             sourceRun,
             targetAgent,
@@ -733,6 +735,7 @@ export function createHeartbeatScheduling(
               maxAttempts:
                 executionRetryAttemptCount(sourceRun, quotaRetryReason) + 1,
               delayMs: 0,
+              ignoreRetryNotBefore: true,
               ...(isProviderQuotaReviewMonitor
                 ? {
                     wakeReason:
