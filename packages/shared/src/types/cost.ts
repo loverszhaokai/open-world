@@ -39,6 +39,12 @@ export interface CostSummary {
   companyId: string;
   spendCents: number;
   spendCentsExact?: string;
+  /** Display-only equivalent API cost, including subscription-funded work.
+   * Never used for budgets, hard stops or approvals; spendCents is the ledger. */
+  shadowSpendCents?: number;
+  shadowSpendCentsExact?: string;
+  /** Events with no adapter cost and no rate-card price. */
+  shadowUnpricedEventCount?: number;
   budgetCents: number;
   utilizationPercent: number;
 }
@@ -119,6 +125,10 @@ export interface CostByAgent {
   estimatedEventCount: number;
   costCents: number;
   costCentsExact?: string;
+  /** Display only; see CostSummary.shadowSpendCents. */
+  shadowSpendCents?: number;
+  shadowSpendCentsExact?: string;
+  shadowUnpricedEventCount?: number;
   inputTokens: number;
   cachedInputTokens: number;
   outputTokens: number;

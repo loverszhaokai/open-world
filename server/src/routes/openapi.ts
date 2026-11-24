@@ -5809,7 +5809,9 @@ for (const segment of costSummaryPaths) {
     request: {
       params: z.object({ companyId: z.string() }),
       ...(!["window-spend", "quota-windows"].includes(segment) ? {
-        query: segment === "finance-events" ? costReportQuerySchema.extend({ limit: z.coerce.number().int().min(1).max(500).optional() }) : costReportQuerySchema,
+        query: segment === "finance-events" ? costReportQuerySchema.extend({ limit: z.coerce.number().int().min(1).max(500).optional() })
+          : segment === "by-agent" ? costReportQuerySchema.extend({ sort: z.enum(["spend", "shadowSpend"]).optional().describe("Defaults to ledger spend. shadowSpend ranks by display-only equivalent API cost.") })
+          : costReportQuerySchema,
       } : {}),
     },
     responses: { 200: r.ok(), 401: r.unauthorized },

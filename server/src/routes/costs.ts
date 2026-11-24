@@ -56,6 +56,13 @@ export function parseCostDateRange(query: Record<string, unknown>) {
   return (from || to) ? { from, to } : undefined;
 }
 
+/** `shadowSpend` ranks by display-only equivalent API cost ("who uses the most quota"). */
+export function parseCostAgentSort(query: Record<string, unknown>) {
+  if (query.sort === undefined || query.sort === "spend") return "spend" as const;
+  if (query.sort === "shadowSpend") return "shadowSpend" as const;
+  throw badRequest("invalid 'sort'");
+}
+
 export function parseCostLimit(query: Record<string, unknown>) {
   const raw = query.limit;
   if (raw == null || raw === "") return 100;
@@ -252,7 +259,7 @@ export function costRoutes(
     assertCompanyAccess(req, companyId);
     if (!(await assertCompanyCostReadAllowed(req, res, companyId))) return;
     const range = parseCostDateRange(req.query);
-    const rows = await costs.byAgent(companyId, range);
+    const rows = await costs.byAgent(companyId, range, { sort: parseCostAgentSort(req.query) });
     res.json(rows);
   });
 

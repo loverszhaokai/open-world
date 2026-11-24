@@ -11,6 +11,7 @@ import { withAccountingReadSnapshot, withAccountingTransaction } from "./account
 import { visibleIssueCondition } from "./issue-visibility.js";
 
 import { resolveCostDateRange, type CostDateRange } from "./cost-date-range.js";
+import { computeShadowCost } from "./shadow-pricing.js";
 export type { CostDateRange } from "./cost-date-range.js";
 
 const METERED_BILLING_TYPE = "metered_api";
@@ -26,7 +27,7 @@ export const ordinaryInputTokens = sql<number>`case
     then greatest(0, ${costEvents.inputTokens} - ${costEvents.cachedInputTokens})
   else ${costEvents.inputTokens} end`;
 
-function sumAsNumber(column: typeof costEvents.costCents | typeof costEvents.inputTokens | typeof costEvents.cachedInputTokens | typeof costEvents.outputTokens | ReturnType<typeof sql>) {
+function sumAsNumber(column: typeof costEvents.costCents | typeof costEvents.shadowCostCents | typeof costEvents.inputTokens | typeof costEvents.cachedInputTokens | typeof costEvents.outputTokens | ReturnType<typeof sql>) {
   return sql<number>`coalesce(sum(${column}), 0)::double precision`;
 }
 
@@ -83,7 +84,7 @@ export async function getMonthlySpendTotal(
 }
 
 export async function createCostEventInTransaction(db: Db, companyId: string, data: Omit<typeof costEvents.$inferInsert, "companyId" | "receiptHash" | "costCents"> & { costCents: MoneyInput }, publications: ActivityPublication[] = [], actor?: Pick<LogActivityInput, "actorType" | "actorId" | "agentId">,
-  options: { deferBudgetEvaluation?: boolean } = {}) {
+  options: { deferBudgetEvaluation?: boolean; adapterCostUsd?: MoneyInput | null } = {}) {
   const parsed = ((data.usageKind === "decision" || data.usageKind === "fast_response" || data.usageKind === "prompt_injection") ? createServiceCostEventSchema : createCostEventSchema).safeParse({ ...data, occurredAt: data.occurredAt.toISOString() });
   if (!parsed.success) throw unprocessable("Invalid cost receipt", parsed.error.flatten());
   const values = {
@@ -137,7 +138,10 @@ export async function createCostEventInTransaction(db: Db, companyId: string, da
   }
   // Server-derived attribution stays outside the immutable receipt fingerprint;
   // replaying a receipt must not depend on later account metadata changes.
-  const [event] = await db.insert(costEvents).values({ ...values, subscriptionId, costCents: sql`${values.costCents}::numeric`, reportedCostCents: values.costCents, id: data.id, companyId, receiptHash }).returning();
+  // The display-only shadow cost is derived too, and never feeds budgets.
+  const shadow = computeShadowCost({ ...values, costStatus: values.costStatus ?? "reported", adapterCostUsd: options.adapterCostUsd });
+  const [event] = await db.insert(costEvents).values({ ...values, subscriptionId, costCents: sql`${values.costCents}::numeric`, reportedCostCents: values.costCents, id: data.id, companyId, receiptHash,
+    ...shadow, shadowCostCents: shadow.shadowCostCents === null ? null : sql`${shadow.shadowCostCents}::numeric` }).returning();
   await updateMonthlySpendProjections(db, companyId, event.agentId, values.costCents, event.occurredAt);
   // Separately reported charges linked to an already-accounted run contribute
   // to lifetime totals too. Before acknowledgement, accountRunCost includes
@@ -187,7 +191,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
       if (range?.from) conditions.push(gte(costEvents.occurredAt, range.from));
       if (range?.to) conditions.push(lte(costEvents.occurredAt, range.to));
 
-      const [{ total, totalExact, eventCount, unpricedEventCount, estimatedEventCount, unknownBillingEventCount }] = await db
+      const [{ total, totalExact, shadowTotal, shadowTotalExact, shadowUnpricedEventCount, eventCount, unpricedEventCount, estimatedEventCount, unknownBillingEventCount }] = await db
         .select({
           eventCount: sql<number>`count(*)::int`,
           estimatedEventCount: sql<number>`count(*) filter (where ${costEvents.costStatus} = 'estimated')::int`,
@@ -195,6 +199,9 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
           unpricedEventCount: sql<number>`count(*) filter (where ${costEvents.costStatus} = 'unpriced' and ${costEvents.billingType} <> 'subscription_included')::int`,
           total: sumAsNumber(costEvents.costCents),
           totalExact: sql<string>`coalesce(sum(${costEvents.costCents}), 0)::text`,
+          shadowTotal: sumAsNumber(costEvents.shadowCostCents),
+          shadowTotalExact: sql<string>`coalesce(sum(${costEvents.shadowCostCents}), 0)::text`,
+          shadowUnpricedEventCount: sql<number>`count(*) filter (where ${costEvents.shadowCostCents} is null)::int`,
         })
         .from(costEvents)
         .where(and(...conditions));
@@ -221,6 +228,10 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         pricingComplete: unpricedEventCount === 0 && pendingRunCount === 0,
         spendCents,
         spendCentsExact: normalizeCents(totalExact),
+        // Display only: equivalent API price, including quota-funded work.
+        shadowSpendCents: Number(shadowTotal),
+        shadowSpendCentsExact: normalizeCents(shadowTotalExact),
+        shadowUnpricedEventCount,
         budgetCents: company.budgetMonthlyCents,
         utilizationPercent: Number(utilization.toFixed(2)),
       };
@@ -440,7 +451,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
       return { activeUserCount, rows };
     }),
 
-    byAgent: async (companyId: string, range?: CostDateRange) => {
+    byAgent: async (companyId: string, range?: CostDateRange, options: { sort?: "spend" | "shadowSpend" } = {}) => {
       range = resolveCostDateRange(range);
       const conditions: ReturnType<typeof eq>[] = [eq(costEvents.companyId, companyId)];
       if (range?.from) conditions.push(gte(costEvents.occurredAt, range.from));
@@ -456,6 +467,9 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
           estimatedEventCount: sql<number>`count(*) filter (where ${costEvents.costStatus} = 'estimated')::int`,
           costCents: sumAsNumber(costEvents.costCents),
           costCentsExact: sql<string>`coalesce(sum(${costEvents.costCents}), 0)::text`,
+          shadowSpendCents: sumAsNumber(costEvents.shadowCostCents),
+          shadowSpendCentsExact: sql<string>`coalesce(sum(${costEvents.shadowCostCents}), 0)::text`,
+          shadowUnpricedEventCount: sql<number>`count(*) filter (where ${costEvents.shadowCostCents} is null)::int`,
           inputTokens: sumAsNumber(ordinaryInputTokens),
           cachedInputTokens: sumAsNumber(costEvents.cachedInputTokens),
           outputTokens: sumAsNumber(costEvents.outputTokens),
@@ -474,10 +488,10 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         .leftJoin(agents, eq(costEvents.agentId, agents.id))
         .where(and(...conditions))
         .groupBy(costEvents.agentId, agents.name, agents.appearance, agents.status)
-        .orderBy(desc(sumAsNumber(costEvents.costCents)));
+        .orderBy(desc(sumAsNumber(options.sort === "shadowSpend" ? costEvents.shadowCostCents : costEvents.costCents)), costEvents.agentId);
       return rows.map(row => {
         const appearance = row.agentId ? resolveAgentAppearance(row.agentAppearance, row.agentId) : null;
-        return { ...row, agentAppearance: appearance, avatarUrl: appearance ? agentAvatarUrl(appearance, 512) : undefined };
+        return { ...row, shadowSpendCentsExact: normalizeCents(row.shadowSpendCentsExact), agentAppearance: appearance, avatarUrl: appearance ? agentAvatarUrl(appearance, 512) : undefined };
       });
     },
 
