@@ -7263,12 +7263,12 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                 "leading-normal",
               )}
             />
-            {!proposedTaskHeader ? (
+            {!proposedTaskHeader && issue.identifier ? (
               <span
                 data-slot="task-title-identifier"
                 className="hidden shrink-0 font-mono text-sm text-muted-foreground md:inline"
               >
-                {issue.identifier ?? issue.id.slice(0, 8)}
+                {issue.identifier}
               </span>
             ) : null}
           </div>
@@ -7285,17 +7285,19 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         {proposedTaskHeader ? (
           <div className="flex shrink-0 items-center gap-2">
             {issueStatusControl}
-            <span data-slot="task-title-identifier" className="font-mono text-sm text-muted-foreground">
-              {issue.identifier ?? issue.id.slice(0, 8)}
-            </span>
+            {issue.identifier ? (
+              <span data-slot="task-title-identifier" className="font-mono text-sm text-muted-foreground">
+                {issue.identifier}
+              </span>
+            ) : null}
           </div>
         ) : null}
         {streamlinedTaskDetailEnabled && !proposedTaskHeader ? (
           <div className="md:hidden">{issueStatusControl}</div>
         ) : null}
-        {streamlinedTaskDetailEnabled && !proposedTaskHeader ? (
+        {streamlinedTaskDetailEnabled && !proposedTaskHeader && issue.identifier ? (
           <span className="shrink-0 font-mono text-sm text-muted-foreground md:hidden">
-            {issue.identifier ?? issue.id.slice(0, 8)}
+            {issue.identifier}
           </span>
         ) : null}
         {!streamlinedTaskDetailEnabled ? issueStatusControl : null}
@@ -7306,9 +7308,9 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
             onChange={(priority) => updateIssue.mutate({ priority })}
           />
         )}
-        {!streamlinedTaskDetailEnabled ? (
+        {!streamlinedTaskDetailEnabled && issue.identifier ? (
           <span className="shrink-0 font-mono text-sm text-muted-foreground">
-            {issue.identifier ?? issue.id.slice(0, 8)}
+            {issue.identifier}
           </span>
         ) : null}
         {hasLiveRuns && (
@@ -7402,7 +7404,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
             <span className="truncate">
               {resolvedProject?.name ??
                 issue.project?.name ??
-                issue.projectId.slice(0, 8)}
+                "Project"}
             </span>
           </Link>
         ) : (
