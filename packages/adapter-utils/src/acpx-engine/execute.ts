@@ -5946,8 +5946,9 @@ export function createAcpxEngineExecutor(deps: AcpxEngineExecutorOptions = {}) {
       `[paperclip] ACPX resume session "${staleSessionId}" could not be loaded at turn start (no agent event or tool call was observed); retrying once in this run with a fresh session.\n`,
     );
     // A distinct attempt id keeps the rejected attempt's receipt alongside the
-    // retry's instead of being overwritten by it.
-    const retryAttemptId = `acpx-fresh-session-retry:${randomUUID()}`;
+    // retry's instead of being overwritten by it. It must be a bare UUID: the
+    // server's usage-receipt schema rejects anything else and fails the run.
+    const retryAttemptId = randomUUID();
     const retried = await executeAttempt({
       ...ctx,
       runtime: { ...ctx.runtime, sessionId: null, sessionParams: null, sessionDisplayId: null },

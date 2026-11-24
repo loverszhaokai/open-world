@@ -1049,7 +1049,8 @@ describe("composed ACPX run fault matrix", () => {
       // The rejected attempt's receipt is kept apart from the retry's.
       expect(receipts).toHaveLength(2);
       expect(receipts[0]?.attemptId).toBeUndefined();
-      expect(String(receipts[1]?.attemptId)).toMatch(/^acpx-fresh-session-retry:/);
+      // Bare UUID: server/src/services/usage-receipts.ts validates z.string().uuid().
+      expect(String(receipts[1]?.attemptId)).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     });
 
     it("does not retry when the agent already reported a tool call", async () => {
