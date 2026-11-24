@@ -1071,18 +1071,10 @@ async function blockedWorkCountMap(db: Db, companyId: string, blockerIssueIds: s
 }
 
 /**
- * The task that blocks `issue` — never `issue` itself.
- *
- * Both blocker_attention call sites used to fall back to the blocked task's own
- * identity when no `blocks` relation was loaded, so every such row reported
- * "PAP-23 — Blocked by PAP-23". The UI renders that as a real dependency, which
- * tells an operator nothing and reads as a bug.
- *
- * Order: the loaded `blocks` relation, then an identifier sampled by
- * blockerAttention, and otherwise nothing — a null lets the row fall back to
- * its `whyNow` line, which is honest about not knowing the blocker.
+ * Issue-linked decision rows: "how much work is stuck behind this answer".
+ * Runs on the returned page only, so each request pays one bounded BFS. The
+ * count is not filtered by the caller's issue-read access (number only).
  */
-/** Issue-linked decision rows: "how much work is stuck behind this answer". */
 async function withBlockedWorkCounts(db: Db, companyId: string, items: AttentionItem[]) {
   const issueIdOf = (item: AttentionItem) => {
     if (item.sourceKind !== "issue_thread_interaction" && item.sourceKind !== "approval") return null;
@@ -1098,6 +1090,18 @@ async function withBlockedWorkCounts(db: Db, companyId: string, items: Attention
   });
 }
 
+/**
+ * The task that blocks `issue` — never `issue` itself.
+ *
+ * Both blocker_attention call sites used to fall back to the blocked task's own
+ * identity when no `blocks` relation was loaded, so every such row reported
+ * "PAP-23 — Blocked by PAP-23". The UI renders that as a real dependency, which
+ * tells an operator nothing and reads as a bug.
+ *
+ * Order: the loaded `blocks` relation, then an identifier sampled by
+ * blockerAttention, and otherwise nothing — a null lets the row fall back to
+ * its `whyNow` line, which is honest about not knowing the blocker.
+ */
 function resolveBlockingIssue(
   issue: { id: string; identifier: string | null },
   fromRelation: BlockingIssueSummary | undefined,
@@ -1944,11 +1948,7 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
 
       const collectedItems = [...deduped.values()].sort(compareAttentionItems);
       await decisionQueueService(db).materializeSeededQueues(companyId, collectedItems);
-      const enrichedItems = await withBlockedWorkCounts(
-        db,
-        companyId,
-        await enrichAttentionItems(db, companyId, collectedItems, now),
-      );
+      const enrichedItems = await enrichAttentionItems(db, companyId, collectedItems, now);
 
       const activitySince = parseActivityBoundary(options.activitySince, "activitySince");
       const activityUntil = parseActivityBoundary(options.activityUntil, "activityUntil");
@@ -2000,6 +2000,7 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
         const hasNextPage = pageStart + items.length < rankedItems.length;
         nextCursor = hasNextPage && items.length > 0 ? encodeCursor(sort, items[items.length - 1]!) : null;
       }
+      items = await withBlockedWorkCounts(db, companyId, items);
 
       if (options.userId) {
         const trainable: Array<{ sourceKind: "approval" | "interaction"; sourceId: string }> = [];

@@ -356,6 +356,33 @@ describeEmbeddedPostgres("GET /companies/:companyId/interactions (routes + postg
     expect(agentRes.body.summary.total).toBe(agentRes.body.total);
   });
 
+  it("attention summary and the company queue agree for a caller who cannot read every issue (PEN-224)", async () => {
+    const { companyId, userId } = await seedCompany("PIJ");
+    const readable = await seedIssue(companyId, "PIJ");
+    const hidden = await seedIssue(companyId, "PIJ");
+    await db.update(issues)
+      .set({ visibility: "private", createdByUserId: "someone-else" })
+      .where(eq(issues.id, hidden));
+    await seedInteraction({ companyId, issueId: readable, hoursAgo: 5 });
+    await seedInteraction({ companyId, issueId: hidden, hoursAgo: 80 });
+    await seedInteraction({ companyId, issueId: hidden, kind: "ask_user_questions", hoursAgo: 30 });
+
+    const boardApp = app(boardActor(companyId, userId));
+    const [queue, attention] = await Promise.all([
+      request(boardApp).get(`/api/companies/${companyId}/interactions?status=pending`),
+      request(boardApp).get(`/api/companies/${companyId}/attention?all=true&includeDismissed=true`),
+    ]);
+    expect(queue.status, JSON.stringify(queue.body)).toBe(200);
+    expect(attention.status, JSON.stringify(attention.body)).toBe(200);
+    expect(queue.body.total).toBe(1);
+    expect(queue.body.summary.total).toBe(1);
+    const { oldestAgeHours: queueOldest, ...queueCounts } = queue.body.summary;
+    const { oldestAgeHours: attentionOldest, ...attentionCounts } = attention.body.summary;
+    expect(attentionCounts).toEqual(queueCounts);
+    expect(attentionCounts).toMatchObject({ byKind: { request_confirmation: 1 }, byAgeBucket: { gt72h: 0 } });
+    expect(Math.abs(attentionOldest - queueOldest)).toBeLessThanOrEqual(0.1);
+  });
+
   it("attention rows carry how much downstream work the decision holds up (PEN-224)", async () => {
     const { companyId, userId } = await seedCompany("PII");
     const waiting = await seedIssue(companyId, "PII");

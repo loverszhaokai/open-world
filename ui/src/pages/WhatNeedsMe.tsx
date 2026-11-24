@@ -267,8 +267,12 @@ export function WhatNeedsMe() {
       // list should not silently drop the longest waits.
       const ofKind = activeItems.filter((item) => attentionItemMatchesInteractionKind(item, summaryKind));
       const items = sortAttentionItemsByBlockedWork(filterAttentionItems(ofKind, filters, searchQuery));
+      // The chip counts company-wide; dismissals, filters and search can hide
+      // some rows, so say so instead of letting the two numbers disagree.
+      const chipCount = feed?.summary?.byKind[summaryKind] ?? items.length;
+      const shown = items.length === chipCount ? "" : ` · showing ${items.length} / ${chipCount}`;
       return items.length > 0
-        ? [{ key: `summary:${summaryKind}`, label: `${pendingInteractionKindLabel(summaryKind)} · by blocking`, items }]
+        ? [{ key: `summary:${summaryKind}`, label: `${pendingInteractionKindLabel(summaryKind)} · by blocking${shown}`, items }]
         : [];
     }
     const filtered = filterAttentionItems(deskItems, filters, searchQuery);
@@ -280,7 +284,7 @@ export function WhatNeedsMe() {
     }
     const sorted = sortAttentionItems(filtered, sortOrder);
     return groupAttentionItems(sorted, groupBy);
-  }, [activeItems, deskItems, filters, searchQuery, sortOrder, groupBy, now, summaryKind]);
+  }, [activeItems, deskItems, feed?.summary, filters, searchQuery, sortOrder, groupBy, now, summaryKind]);
 
   const visibleCount = useMemo(() => groups.reduce((sum, group) => sum + group.items.length, 0), [groups]);
   const keyboardItems = useMemo(
