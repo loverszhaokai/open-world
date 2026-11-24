@@ -924,6 +924,11 @@ export interface Issue {
   completedAt: Date | null;
   cancelledAt: Date | null;
   hiddenAt: Date | null;
+  /** Explicit board-user acceptance (✅), separate from agent-reported done. */
+  acceptedAt?: Date | null;
+  acceptedByUserId?: string | null;
+  /** When the requesting board user marked this issue as seen (已看完). */
+  mySeenAt?: Date | null;
   sourceTrust?: SourceTrustMetadata | null;
   labelIds?: string[];
   labels?: IssueLabel[];

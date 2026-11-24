@@ -89,6 +89,7 @@ import {
   issueQuestionResponseDeliveries,
   issueWorkProducts,
   issueReadStates,
+  issueUserStates,
   issueThreadInteractions,
   toolActionRequests,
   toolActionDeliveries,
@@ -1851,6 +1852,8 @@ export interface IssueFilters {
   touchedByUserId?: string;
   inboxArchivedByUserId?: string;
   unreadForUserId?: string;
+  /** Hide issues this user marked as seen (已看完) with no newer activity. */
+  hideSeenForUserId?: string;
   projectId?: string;
   workspaceId?: string;
   executionWorkspaceId?: string;
@@ -2886,6 +2889,8 @@ const ISSUE_LOCAL_INBOX_ACTIVITY_ACTIONS = [
   "issue.read_unmarked",
   "issue.inbox_archived",
   "issue.inbox_unarchived",
+  "issue.seen_marked",
+  "issue.seen_unmarked",
 ] as const;
 
 function issueLatestCommentAtExpr(companyId: string) {
@@ -2949,6 +2954,43 @@ function unreadForUserCondition(companyId: string, userId: string) {
           )
           AND ${issueComments.createdAt} > ${myLastTouchAt}
       ) OR ${pendingUserRequestCondition(companyId, userId, myLastRequestReadAt)})
+    )
+  `;
+}
+
+/**
+ * Hides issues the user explicitly marked as seen (已看完), until someone else
+ * comments or the status changes after that mark.
+ */
+function notSeenByUserCondition(companyId: string, userId: string) {
+  return sql<boolean>`
+    NOT EXISTS (
+      SELECT 1
+      FROM ${issueUserStates}
+      WHERE ${issueUserStates.issueId} = ${issues.id}
+        AND ${issueUserStates.companyId} = ${companyId}
+        AND ${issueUserStates.userId} = ${userId}
+        AND ${issueUserStates.seenAt} IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1
+          FROM ${issueComments}
+          WHERE ${issueComments.issueId} = ${issues.id}
+            AND ${issueComments.companyId} = ${companyId}
+            AND ${issueComments.createdAt} > ${issueUserStates.seenAt}
+            AND ${issueComments.deletedAt} IS NULL
+            AND ${issueComments.authorUserId} IS DISTINCT FROM ${userId}
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM ${activityLog}
+          WHERE ${activityLog.companyId} = ${companyId}
+            AND ${activityLog.entityType} = 'issue'
+            AND ${activityLog.entityId} = ${issues.id}::text
+            AND ${activityLog.action} = 'issue.updated'
+            AND ${activityLog.createdAt} > ${issueUserStates.seenAt}
+            AND ${activityLog.details}->>'status' IS NOT NULL
+            AND NOT (${activityLog.actorType} = 'user' AND ${activityLog.actorId} = ${userId})
+        )
     )
   `;
 }
@@ -4975,6 +5017,8 @@ const issueListSelect = {
   completedAt: issues.completedAt,
   cancelledAt: issues.cancelledAt,
   hiddenAt: issues.hiddenAt,
+  acceptedAt: issues.acceptedAt,
+  acceptedByUserId: issues.acceptedByUserId,
   createdAt: issues.createdAt,
   updatedAt: issues.updatedAt,
 };
@@ -6338,6 +6382,8 @@ async function blockedInboxIssueConditions(
     );
   if (unreadForUserId)
     conditions.push(unreadForUserCondition(companyId, unreadForUserId));
+  if (filters?.hideSeenForUserId)
+    conditions.push(notSeenByUserCondition(companyId, filters.hideSeenForUserId));
   if (filters?.projectId)
     conditions.push(eq(issues.projectId, filters.projectId));
   if (filters?.workspaceId) {
@@ -8119,6 +8165,11 @@ export function issueService(db: Db) {
       if (unreadForUserId) {
         conditions.push(unreadForUserCondition(companyId, unreadForUserId));
       }
+      if (filters?.hideSeenForUserId) {
+        conditions.push(
+          notSeenByUserCondition(companyId, filters.hideSeenForUserId),
+        );
+      }
       if (filters?.projectId)
         conditions.push(eq(issues.projectId, filters.projectId));
       if (filters?.workspaceId) {
@@ -8495,6 +8546,63 @@ export function issueService(db: Db) {
         )
         .returning();
       return deleted.length > 0;
+    },
+
+    getUserState: async (companyId: string, issueId: string, userId: string) => {
+      const [row] = await db
+        .select()
+        .from(issueUserStates)
+        .where(
+          and(
+            eq(issueUserStates.companyId, companyId),
+            eq(issueUserStates.issueId, issueId),
+            eq(issueUserStates.userId, userId),
+          ),
+        );
+      return row ?? null;
+    },
+
+    setSeen: async (
+      companyId: string,
+      issueId: string,
+      userId: string,
+      seenAt: Date | null,
+    ) => {
+      const now = new Date();
+      const [row] = await db
+        .insert(issueUserStates)
+        .values({ companyId, issueId, userId, seenAt, updatedAt: now })
+        .onConflictDoUpdate({
+          target: [
+            issueUserStates.companyId,
+            issueUserStates.issueId,
+            issueUserStates.userId,
+          ],
+          set: { seenAt, updatedAt: now },
+        })
+        .returning();
+      return row;
+    },
+
+    /** Board-user acceptance only; callers must have checked the actor. */
+    setAcceptance: async (
+      issueId: string,
+      acceptance: { acceptedAt: Date; acceptedByUserId: string } | null,
+    ) => {
+      const [row] = await db
+        .update(issues)
+        .set({
+          acceptedAt: acceptance?.acceptedAt ?? null,
+          acceptedByUserId: acceptance?.acceptedByUserId ?? null,
+          updatedAt: new Date(),
+        })
+        .where(eq(issues.id, issueId))
+        .returning({
+          id: issues.id,
+          acceptedAt: issues.acceptedAt,
+          acceptedByUserId: issues.acceptedByUserId,
+        });
+      return row ?? null;
     },
 
     archiveInbox,
@@ -11109,6 +11217,15 @@ export function issueService(db: Db) {
       applyStatusSideEffects(issueData.status, patch);
       if (issueData.status && issueData.status !== "done") {
         patch.completedAt = null;
+      }
+      // Acceptance belongs to a delivered result; leaving done/in_review voids it.
+      if (
+        issueData.status &&
+        issueData.status !== "done" &&
+        issueData.status !== "in_review"
+      ) {
+        patch.acceptedAt = null;
+        patch.acceptedByUserId = null;
       }
       if (issueData.status && issueData.status !== "cancelled") {
         patch.cancelledAt = null;

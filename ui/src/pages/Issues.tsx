@@ -171,9 +171,19 @@ function OrganizationIssues({
   const { selectedCompanyId } = useCompany();
   const { setBreadcrumbs } = useBreadcrumbs();
   const location = useLocation();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const fetchNextPageInFlightRef = useRef(false);
+  // PEN-247: hide issues the board user explicitly marked 已看完.
+  const hideSeen = searchParams.get("hideSeen") === "1";
+  const toggleHideSeen = useCallback(() => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (next.get("hideSeen") === "1") next.delete("hideSeen");
+      else next.set("hideSeen", "1");
+      return next;
+    }, { replace: true });
+  }, [setSearchParams]);
 
   const urlSearch = searchParams.get("q") ?? "";
   const [searchOverride, setSearchOverride] = useState<{ search: string; locationSearch: string } | null>(null);
@@ -260,6 +270,8 @@ function OrganizationIssues({
       "compact",
       "with-routine-executions",
       showAgentCreatedTasks,
+      "hide-seen",
+      hideSeen,
       "infinite",
       issuePageSize,
     ],
@@ -268,6 +280,7 @@ function OrganizationIssues({
       workspaceId: workspaceIdFilter,
       includeRoutineExecutions: true,
       includeAgentCreatedTasks: showAgentCreatedTasks,
+      hideSeen,
       limit: issuePageSize,
       offset: pageParam,
       sortField: "updated",
@@ -327,7 +340,20 @@ function OrganizationIssues({
       initialAssignees={searchParams.get("assignee") ? [searchParams.get("assignee")!] : undefined}
       initialWorkspaces={initialWorkspaces.length > 0 ? initialWorkspaces : undefined}
       initialStatuses={initialStatuses}
-      toolbarContext={toolbarContext}
+      toolbarContext={(
+        <div className="flex min-w-0 items-center gap-2">
+          {toolbarContext}
+          <Button
+            size="sm"
+            variant={hideSeen ? "secondary" : "ghost"}
+            aria-pressed={hideSeen}
+            onClick={toggleHideSeen}
+            title="隐藏我标记「已看完」且之后没有新评论的单"
+          >
+            {hideSeen ? "显示已看完" : "隐藏已看完"}
+          </Button>
+        </div>
+      )}
       initialSearch={syncedSearch}
       onSearchChange={handleSearchChange}
       enableAgentCreatedVisibilityFilter

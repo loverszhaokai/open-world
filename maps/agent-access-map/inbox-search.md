@@ -71,8 +71,12 @@ API: `present` — representative operation IDs:
 
 - `POST /api/issues/{id}/inbox-archive`.
 - `DELETE /api/issues/{id}/inbox-archive`.
+- `POST /api/issues/{id}/seen`, `DELETE /api/issues/{id}/seen`.
+- `POST /api/issues/{id}/accept`, `DELETE /api/issues/{id}/accept`.
 
 Agent access: `partial` — REST / native call_api; existing garden-inbox workflow.
+Seen and accept are board-user only: agent keys get 403, including `acceptedAt`
+or `acceptedByUserId` sent through `PATCH /api/issues/{id}`.
 
 Policy: Own agent context; responsible-user inbox policy and explicit opt-in/grants for
 cross-user archive; decision policy separately.
@@ -86,7 +90,9 @@ Assert the relevant denied actor, owner, company or mode from Policy. Review the
 remaining operations before qualifying the whole capability.
 
 Gaps: Archive has an agent-aware responsible-user policy. Personal read/unread/dismissal
-does not have equivalent agent semantics everywhere.
+does not have equivalent agent semantics everywhere. Seen (`hideSeen=1` on the issue
+list) and acceptance have no agent semantics by design: an agent must not mark
+its own work as accepted.
 
 ## `decisions`
 
