@@ -3429,6 +3429,92 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     expect(retries).toHaveLength(0);
   });
 
+  // A SIGKILL leaves a fresh row whose lease belongs to the dead boot. The
+  // stale-lock sweeper runs later in the same tick and would otherwise end it
+  // as orphaned_running_run with no continuation.
+  it("reaps a crashed boot's run on the periodic sweep before the staleness threshold and retries at once", async () => {
+    const { companyId, runId, issueId } = await seedRunFixture({
+      adapterType: "claude_local", agentStatus: "idle", runtimeMode: "legacy", processPid: 999_999_999,
+    });
+    await db.update(heartbeatRuns).set({
+      controllerBootId: randomUUID(),
+      controllerLeaseExpiresAt: sql`clock_timestamp() - interval '1 second'`,
+      updatedAt: new Date(),
+    }).where(eq(heartbeatRuns.id, runId));
+
+    const before = Date.now();
+    const result = await heartbeatService(db).reapOrphanedRuns({ staleThresholdMs: 5 * 60 * 1000 });
+
+    expect(result).toEqual({ reaped: 1, runIds: [runId] });
+    expect(await heartbeatService(db).getRun(runId)).toMatchObject({ status: "failed", errorCode: "process_lost" });
+    const [retry] = await db.select().from(heartbeatRuns).where(and(
+      eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.retryOfRunId, runId),
+    ));
+    expect(retry).toMatchObject({ status: "scheduled_retry" });
+    expect(retry!.scheduledRetryAt!.getTime()).toBeLessThanOrEqual(before + 1_000);
+    expect(await selectRecoveryActionsForIssue(issueId)).toEqual([]);
+  });
+
+  it("still waits out the staleness threshold for a fresh run with no crashed controller", async () => {
+    const { runId } = await seedRunFixture({
+      adapterType: "claude_local", agentStatus: "idle", runtimeMode: "legacy", processPid: 999_999_999,
+    });
+    await db.update(heartbeatRuns).set({ updatedAt: new Date() }).where(eq(heartbeatRuns.id, runId));
+
+    const result = await heartbeatService(db).reapOrphanedRuns({ staleThresholdMs: 5 * 60 * 1000 });
+
+    expect(result).toEqual({ reaped: 0, runIds: [] });
+    expect(await heartbeatService(db).getRun(runId)).toMatchObject({ status: "running" });
+  });
+
+  // Rows the stale-lock sweeper already ended before the reaper fix (PEN-186)
+  // must continue, not cycle through a board hold that is folded and recreated.
+  it("continues a conversation run the stale-lock sweeper ended without a board hold", async () => {
+    const { companyId, runId, issueId } = await seedRunFixture({
+      adapterType: "claude_local", agentStatus: "idle", runtimeMode: "legacy",
+      runStatus: "interrupted", runErrorCode: "orphaned_running_run",
+      runError: "run terminalized by recovery backstop: process and sandbox gone while heartbeat_runs.status stayed live",
+    });
+    await db.update(issues).set({ checkoutRunId: null, executionRunId: null }).where(eq(issues.id, issueId));
+    await db.update(heartbeatRuns).set({ finishedAt: new Date() }).where(eq(heartbeatRuns.id, runId));
+
+    const heartbeat = heartbeatService(db);
+    await heartbeat.reconcileStrandedAssignedIssues();
+    await heartbeat.reconcileStrandedAssignedIssues();
+
+    expect((await selectRecoveryActionsForIssue(issueId))
+      .filter(action => action.cause === "legacy_execution_requires_reconciliation")).toEqual([]);
+    const successors = await db.select().from(heartbeatRuns).where(and(
+      eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.retryOfRunId, runId),
+    ));
+    expect(successors).toHaveLength(1);
+  });
+
+  // A user comment cancels a parked disposition repair retry. It never started,
+  // so it must not open a no-replay hold that defers the comment's own wake.
+  it("records a cancelled parked retry as never started", async () => {
+    const { companyId, agentId, runId: sourceRunId, issueId } = await seedRunFixture({
+      adapterType: "claude_local", agentStatus: "idle", runtimeMode: "legacy", runStatus: "failed",
+    });
+    await db.update(issues).set({ checkoutRunId: null, executionRunId: null }).where(eq(issues.id, issueId));
+    const retryId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: retryId, companyId, agentId, invocationSource: "automation", triggerDetail: "system",
+      status: "scheduled_retry", runtimeMode: "legacy", retryOfRunId: sourceRunId,
+      scheduledRetryAt: new Date(Date.now() + 60_000), scheduledRetryAttempt: 2,
+      scheduledRetryReason: "issue_disposition_repair", contextSnapshot: { issueId },
+    });
+
+    await heartbeatService(db).cancelRun(retryId);
+
+    expect(await heartbeatService(db).getRun(retryId)).toMatchObject({
+      status: "cancelled",
+      resultJson: { executionRecovery: { kind: "bootstrap", providerWorkStarted: false } },
+    });
+    expect((await selectRecoveryActionsForIssue(issueId))
+      .filter(action => action.cause === "legacy_execution_requires_reconciliation")).toEqual([]);
+  });
+
   // A hard restart can kill the server after it claimed a legacy run but before
   // the adapter dispatch renewal, leaving an expired lease from another boot.
   async function seedRestartOrphanedLegacySetup(executionStage: "preparing" | "dispatching") {

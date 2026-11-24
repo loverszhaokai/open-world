@@ -405,6 +405,7 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
     run: typeof heartbeatRuns.$inferSelect,
     agent: typeof agents.$inferSelect,
     now: Date,
+    opts?: { controllerCrashed?: boolean },
   ) {
     // Completion deliveries own their durable bounded retry and reply identity.
     // A second process-loss retry would compete for the same outbox input.
@@ -423,7 +424,9 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
           maxAttempts: SERVER_SHUTDOWN_RESUME_MAX_ATTEMPTS,
           delayMs: SERVER_SHUTDOWN_RESUME_DELAY_MS,
         }
-      : { now });
+      // A crashed controller already waited out its lease; this is not a
+      // provider failure that needs backoff, so the same tick promotes it.
+      : { now, ...(opts?.controllerCrashed ? { delayMs: 0 } : {}) });
     return scheduled.outcome === "scheduled" ? scheduled.run : null;
   }
 
@@ -2298,8 +2301,16 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
       if (locallyTracked) continue;
       if (await hasLiveLegacyController(db, run)) continue;
 
+      // An expired lease held by another boot already proves its controller
+      // stopped renewing (a hard crash). Reap it now instead of after the
+      // staleness threshold: the stale-lock sweeper runs later in the same
+      // tick and would otherwise terminalize it with no continuation.
+      const controllerOfDeadBoot =
+        run.runtimeMode !== "native" &&
+        !!run.controllerBootId &&
+        run.controllerBootId !== legacyControllerBootId;
       // Apply staleness threshold to avoid false positives
-      if (staleThresholdMs > 0) {
+      if (staleThresholdMs > 0 && !controllerOfDeadBoot) {
         const refTime = run.updatedAt ? new Date(run.updatedAt).getTime() : 0;
         if (now.getTime() - refTime < staleThresholdMs) continue;
       }
@@ -2456,6 +2467,7 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
             finalizedRun,
             retryAgent,
             now,
+            { controllerCrashed: controllerOfDeadBoot },
           );
         }
       } else if (retryAgent) {
