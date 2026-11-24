@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Clock, X } from "lucide-react";
-import type { Issue, IssueWorkProduct } from "@paperclipai/shared";
+import { PROVIDER_QUOTA_MONITOR_SERVICE_NAME, type Issue, type IssueWorkProduct } from "@paperclipai/shared";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -103,6 +103,16 @@ export function buildMonitorSurfaceCopy(
       stripMeta: [`Next check ${eta} · ${absolute}`],
       tone: derived.state === "overdue" ? "warning" : "info",
       pullRequestReview: true,
+    };
+  }
+  if (derived.source === "monitor" && derived.serviceName === PROVIDER_QUOTA_MONITOR_SERVICE_NAME) {
+    const resumesLead = derived.state === "scheduled" || derived.state === "retrying" ? `resumes ${eta}` : eta;
+    return {
+      bannerTitle: `Waiting for AI quota — ${resumesLead}`,
+      stripTitle: `Waiting for AI quota — ${resumesLead}`,
+      bannerMeta: [`Expected back ${absolute} (your time)`, "This task resumes here automatically; no new task is needed."],
+      stripMeta: [`Expected back ${absolute}`],
+      tone: derived.state === "overdue" ? "warning" : "info",
     };
   }
   if (derived.source === "scheduled-retry" && scheduledRetryReason === "ai_connection_pool_wait") {

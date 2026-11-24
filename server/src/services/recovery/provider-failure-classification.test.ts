@@ -5,6 +5,7 @@ import {
   PROVIDER_QUOTA_RECOVERY_DEFAULT_BACKOFF_MS,
   classifyAdapterFailureForRecovery,
   classifyContinuationFailure,
+  parseProviderQuotaDatedReset,
 } from "./service.js";
 import { legacyExecutionNeedsReconciliation } from "../legacy-execution-recovery.js";
 import { isConfigurationIncompleteFailedRun } from "../../modules/wake-queue/domain/values.js";
@@ -145,6 +146,42 @@ describe("classifyAdapterFailureForRecovery", () => {
       retryAt: new Date("2026-08-29T02:30:00.000Z"),
       parsedResetTime: true,
     });
+  });
+
+  it("parses the dated weekly-limit reset instead of retrying hourly", () => {
+    // Recorded verbatim on a PEN run (2026-11-23).
+    const now = new Date("2026-11-23T21:04:30.000Z");
+    expect(classifyAdapterFailureForRecovery({
+      errorCode: "provider_quota",
+      error: "ACP agent reported a terminal limit failure.\nYou've hit your weekly limit · resets Nov 27, 3am (UTC)",
+      resultJson: { errorFamily: "provider_quota" },
+    }, now)).toEqual({
+      kind: "provider_quota",
+      retryAt: new Date("2026-11-27T03:00:00.000Z"),
+      parsedResetTime: true,
+    });
+  });
+
+  it("parses Codex's dated 'try again at' reset with an explicit year", () => {
+    const now = new Date("2026-11-23T21:04:30.000Z");
+    expect(classifyAdapterFailureForRecovery({
+      errorCode: "provider_quota",
+      error: "You’ve hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at Nov 25th, 2026 5:03 AM.",
+      resultJson: null,
+    }, now)).toEqual({
+      kind: "provider_quota",
+      retryAt: new Date("2026-11-25T05:03:00.000Z"),
+      parsedResetTime: true,
+    });
+  });
+
+  it("rolls a year-less dated reset into next year and honours its time zone", () => {
+    expect(parseProviderQuotaDatedReset(
+      "You've hit your weekly limit · resets Jan 2, 9:30pm (America/Chicago)",
+      new Date("2026-12-30T12:00:00.000Z"),
+    )).toEqual(new Date("2027-01-03T03:30:00.000Z"));
+    expect(parseProviderQuotaDatedReset("resets at 3pm (UTC)", new Date())).toBeNull();
+    expect(parseProviderQuotaDatedReset("resets tomorrow 3am", new Date())).toBeNull();
   });
 
   it.each([

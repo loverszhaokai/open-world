@@ -86,6 +86,11 @@ import type { environmentRuntimeService, ProviderResourceDisposition } from "../
 import type { agentInstructionWorkingCopyService } from "../agent-instruction-working-copies.js";
 import type { createHeartbeatRunState } from "./run-state.js";
 import type { HeartbeatRetryDependencies, createHeartbeatRetries } from "./retries.js";
+import {
+  SERVER_SHUTDOWN_RESUME_DELAY_MS,
+  SERVER_SHUTDOWN_RESUME_MAX_ATTEMPTS,
+  SERVER_SHUTDOWN_RESUME_RETRY_REASON,
+} from "./retries.js";
 import type { CancelRunOptions } from "./run-control.js";
 
 type HeartbeatRun = typeof heartbeatRuns.$inferSelect;
@@ -410,7 +415,15 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
     // transient retries; process loss must not open a second retry budget.
     if (run.runtimeMode === "native" || await legacyExecutionNeedsReconciliationWithEvidence(db, run))
       return null;
-    const scheduled = await scheduleBoundedRetryForRun(run, agent, { now });
+    const scheduled = await scheduleBoundedRetryForRun(run, agent, run.errorCode === "server_shutdown_interrupted"
+      ? {
+          now,
+          retryReason: SERVER_SHUTDOWN_RESUME_RETRY_REASON,
+          wakeReason: SERVER_SHUTDOWN_RESUME_RETRY_REASON,
+          maxAttempts: SERVER_SHUTDOWN_RESUME_MAX_ATTEMPTS,
+          delayMs: SERVER_SHUTDOWN_RESUME_DELAY_MS,
+        }
+      : { now });
     return scheduled.outcome === "scheduled" ? scheduled.run : null;
   }
 

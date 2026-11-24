@@ -34,6 +34,7 @@ import {
   gte,
 } from "drizzle-orm";
 import { RECOVERY_ORIGIN_KINDS } from "../recovery/index.js";
+import { executionRetryAttemptCount } from "../execution-recovery-attempt.js";
 import { visibleIssueCondition } from "../issue-visibility.js";
 import { REVIEW_PATH_RECOVERY_INSTRUCTION } from "../recovery/review-path-recovery.js";
 import { withRecoveryContext } from "../recovery/status-only-context.js";
@@ -715,23 +716,37 @@ export function createHeartbeatScheduling(
           const targetAgent = await getAgent(targetAgentId);
           if (!targetAgent)
             throw conflict("The quota recovery agent is unavailable.");
+          const quotaRetryReason = isProviderQuotaReviewMonitor
+            ? EXECUTION_REVIEW_PARTICIPANT_RECOVERY_RETRY_REASON
+            : "transient_failure";
+          // The source run usually spent the whole transient budget on
+          // immediate retries that hit the same quota. The monitor's wait is
+          // what makes this attempt worthwhile, so it always gets one more
+          // attempt, due now, instead of reporting exhaustion and re-arming
+          // without ever starting a run.
           const scheduled = await scheduleBoundedRetryForRun(
             sourceRun,
             targetAgent,
             {
               now: input.now,
+              retryReason: quotaRetryReason,
+              maxAttempts:
+                executionRetryAttemptCount(sourceRun, quotaRetryReason) + 1,
+              delayMs: 0,
               ...(isProviderQuotaReviewMonitor
                 ? {
-                    retryReason:
-                      EXECUTION_REVIEW_PARTICIPANT_RECOVERY_RETRY_REASON,
                     wakeReason:
                       EXECUTION_REVIEW_PARTICIPANT_RECOVERY_WAKE_REASON,
                   }
                 : {}),
             },
           );
-          if (scheduled.outcome === "not_scheduled")
-            throw conflict(scheduled.reason);
+          if (scheduled.outcome !== "scheduled")
+            throw conflict(
+              scheduled.outcome === "not_scheduled"
+                ? scheduled.reason
+                : "The quota recovery retry budget is exhausted.",
+            );
         }
       } else {
         let executionDeferredCause: string | null = null;

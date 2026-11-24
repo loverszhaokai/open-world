@@ -4729,6 +4729,64 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     },
   );
 
+  async function expectShutdownResumesOriginalIssue(priorReason: string, priorAttempt: number, expectedAttempt: number) {
+    // Shape of PEN-171/172/174/180 (2026-11-23 01:06): back-to-back restarts
+    // interrupted runs whose transient budget was already spent, and no
+    // retry was queued, so the work stopped until someone noticed.
+    const { agentId, runId, issueId } = await seedRunFixture({
+      agentStatus: "running",
+      contextSnapshot: { executionRetryAccounting: { version: 1, failureRetries: 2, maxTurnContinuations: 0 } },
+    });
+    await db.update(heartbeatRuns).set({
+      scopeKind: "issue", issueId,
+      scheduledRetryReason: priorReason, scheduledRetryAttempt: priorAttempt,
+      resultJson: { conversationContinuation: "continue_conversation_v1" },
+    }).where(eq(heartbeatRuns.id, runId));
+    const shutdownAt = new Date("2026-11-23T01:06:01.000Z");
+    const issueCountBefore = (await db.select({ id: issues.id }).from(issues)).length;
+
+    const drain = await heartbeatService(db).drainRunningRunsForShutdown("SIGTERM", shutdownAt, [runId]);
+
+    expect(drain.interruptedRunIds).toEqual([runId]);
+    expect(drain.retryRunIds).toHaveLength(1);
+    const [retry] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, runId));
+    expect(retry).toMatchObject({
+      id: drain.retryRunIds[0], agentId, issueId, status: "scheduled_retry",
+      scheduledRetryReason: "server_shutdown_resume", scheduledRetryAttempt: expectedAttempt,
+    });
+    expect(retry!.scheduledRetryAt!.getTime() - shutdownAt.getTime()).toBeLessThanOrEqual(10 * 60 * 1000);
+    // A shutdown is not the run's failure: the failure budget is carried, not spent.
+    expect(retry!.contextSnapshot).toMatchObject({ issueId, executionRetryAccounting: { failureRetries: 2 } });
+    expect((await db.select({ id: issues.id }).from(issues)).length).toBe(issueCountBefore);
+    expect(await selectRecoveryActionsForIssue(issueId)).toEqual([]);
+
+    // The restarted server promotes the due resume on the same issue.
+    expect(await heartbeatService(db).promoteDueScheduledRetries(retry!.scheduledRetryAt!))
+      .toMatchObject({ promoted: 1 });
+  }
+
+  it("resumes the original issue after shutdown even when transient retries were spent", async () => {
+    await expectShutdownResumesOriginalIssue("transient_failure", 2, 1);
+  });
+
+  it("keeps counting consecutive shutdown resumes", async () => {
+    await expectShutdownResumesOriginalIssue("server_shutdown_resume", 3, 4);
+  });
+
+  it("stops resuming a run that keeps getting interrupted by server shutdowns", async () => {
+    const { runId, issueId } = await seedRunFixture({ agentStatus: "running" });
+    await db.update(heartbeatRuns).set({
+      scopeKind: "issue", issueId,
+      scheduledRetryReason: "server_shutdown_resume", scheduledRetryAttempt: 5,
+      resultJson: { conversationContinuation: "continue_conversation_v1" },
+    }).where(eq(heartbeatRuns.id, runId));
+
+    const drain = await heartbeatService(db).drainRunningRunsForShutdown("SIGTERM", new Date(), [runId]);
+
+    expect(drain.interruptedRunIds).toEqual([runId]);
+    expect(drain.retryRunIds).toEqual([]);
+  });
+
   it("terminalizes an unsupported legacy session on shutdown without speculative replay", async () => {
     const { agentId, runId, issueId, wakeupRequestId } = await seedRunFixture({
       adapterType: "process",
@@ -4907,31 +4965,22 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       })
       .where(eq(heartbeatRuns.id, runId));
     await heartbeatService(db).drainRunningRunsForShutdown("SIGTERM");
+    // A graceful shutdown is not the run's failure (PEN-182): it is resumed
+    // in the separate server_shutdown_resume lane instead of stranding the
+    // issue for the board. The failure budget is carried, not reset, so a
+    // later real failure of the resumed run still gets no further retry.
+    const runs = await selectRecoveryRunsByAgent(agentId);
+    expect(runs).toHaveLength(2);
+    const resumed = runs.find((run) => run.id !== runId);
+    expect(resumed).toMatchObject({
+      status: "scheduled_retry", retryOfRunId: runId,
+      scheduledRetryReason: "server_shutdown_resume", scheduledRetryAttempt: 1,
+    });
+    expect(resumed!.contextSnapshot).toMatchObject({ executionRetryAccounting: { failureRetries: 2 } });
     const reconciled = await heartbeatService(db).reconcileStrandedAssignedIssues();
-    // The budget stays spent across the restart: no successor run is
-    // queued, by the process-loss retry or by the sweeper.
-    expect(
-      await selectRecoveryRunsByAgent(agentId),
-    ).toHaveLength(1);
-    // A spent budget is no longer left to sit: the sweeper escalates the
-    // issue to a board-owned recovery action instead of skipping it on
-    // every tick with no live path. The action spawns no run of its own.
-    expect(reconciled.escalated).toBe(1);
-    const recoveryActions = await selectRecoveryActionsForIssue(issueId);
-    expect(recoveryActions).toHaveLength(1);
-    expect(recoveryActions[0]).toMatchObject({ status: "active", ownerType: "board", ownerAgentId: null });
-    const escalatedIssue = await db
-      .select({ status: issues.status })
-      .from(issues)
-      .where(eq(issues.id, issueId))
-      .then((rows) => rows[0] ?? null);
-    expect(escalatedIssue?.status).toBe("blocked");
-    // And the escalation is idempotent across further sweeps.
-    const again = await heartbeatService(db).reconcileStrandedAssignedIssues();
-    expect(again.escalated).toBe(0);
-    expect(
-      await selectRecoveryRunsByAgent(agentId),
-    ).toHaveLength(1);
+    expect(reconciled.escalated).toBe(0);
+    expect(await selectRecoveryActionsForIssue(issueId)).toEqual([]);
+    expect(await selectRecoveryRunsByAgent(agentId)).toHaveLength(2);
   });
 
   it("releases active environment leases when an orphaned run is reaped", async () => {

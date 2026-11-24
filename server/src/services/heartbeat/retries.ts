@@ -138,6 +138,16 @@ const MAX_TURN_CONTINUATION_LIVE_RUN_STATUSES = [
 
 export const WORKSPACE_BUSY_RETRY_WAKE_REASON = "workspace_busy_retry";
 
+// A graceful server shutdown is not the run's failure: resuming it must not
+// spend the transient-failure budget. Its own lane counts consecutive
+// shutdown resumes only, so a run that keeps restarting the server (for
+// example by writing into a watched checkout) still stops after a few.
+export const SERVER_SHUTDOWN_RESUME_RETRY_REASON = "server_shutdown_resume";
+
+export const SERVER_SHUTDOWN_RESUME_MAX_ATTEMPTS = 5;
+
+export const SERVER_SHUTDOWN_RESUME_DELAY_MS = 30_000;
+
 export const WORKSPACE_BUSY_ERROR_CODE = "workspace_busy";
 
 export const WORKSPACE_BUSY_RETRY_BASE_DELAY_MS = 60 * 1000;
@@ -628,7 +638,8 @@ export function createHeartbeatRetries(db: Db, dependencies: HeartbeatRetryDepen
         retryOfRunId: run.id,
         wakeReason,
         retryReason,
-        ...(retryReason === WORKSPACE_BUSY_RETRY_REASON
+        ...(retryReason === WORKSPACE_BUSY_RETRY_REASON ||
+        retryReason === SERVER_SHUTDOWN_RESUME_RETRY_REASON
           ? {
               failureRetriesBeforeWorkspaceWait:
                 executionFailureRetryCount(run),
@@ -979,7 +990,7 @@ export function createHeartbeatRetries(db: Db, dependencies: HeartbeatRetryDepen
 
         const scheduledRunId = randomUUID();
         if (contextSnapshot.explicitUserContinuation) {
-          const continuation = issueId && retryReason === "transient_failure" ? await admitExplicitContinuationRetry({
+          const continuation = issueId && (retryReason === "transient_failure" || retryReason === SERVER_SHUTDOWN_RESUME_RETRY_REASON) ? await admitExplicitContinuationRetry({
             db: tx as unknown as Db, companyId: run.companyId, issueId, agentId: run.agentId,
             parentRunId: run.id, successorRunId: scheduledRunId, now,
           }) : null;
