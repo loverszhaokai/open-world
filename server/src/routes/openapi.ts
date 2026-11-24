@@ -6116,6 +6116,22 @@ registry.registerPath({
   responses: { 200: r.ok(), 401: r.unauthorized },
 });
 
+registry.registerPath({
+  method: "get",
+  path: "/api/companies/{companyId}/accepted-signals",
+  tags: ["dashboard"],
+  summary: "Get record-only accepted signal for user-created issues",
+  request: {
+    params: z.object({ companyId: z.string() }),
+    query: z.object({
+      creatorUserId: z.string().optional(),
+      doneSince: z.string().optional(),
+      doneUntil: z.string().optional(),
+    }),
+  },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized },
+});
+
 // ─── Sidebar ─────────────────────────────────────────────────────────────────
 
 registry.registerPath({
