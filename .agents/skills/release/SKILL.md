@@ -118,6 +118,8 @@ pnpm test:run
 pnpm build
 ```
 
+`typecheck` and `build` must pass. `test:run` is judged by the "no new failures" rule in [`doc/RELEASE-GATE.md`](../../../doc/RELEASE-GATE.md): run the same full suite on the merge base (current production commit), and the candidate's failing test IDs must be a subset of the baseline's, with no new unhandled errors or unloadable test files. Any new failure blocks the release; there is no waiver. Attach both failure lists and their (empty) difference to the release report.
+
 If the GitHub release workflow will run the publish, it can rerun this gate. Still report local status if you checked it.
 
 For PRs that touch release logic, the repo also runs a canary release dry-run in CI. That is a release-specific guard, not a substitute for the standard gate.
