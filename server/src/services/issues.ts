@@ -11227,6 +11227,17 @@ export function issueService(db: Db) {
         patch.acceptedAt = null;
         patch.acceptedByUserId = null;
       }
+      // A fresh delivery (entering done/in_review from any other status) also
+      // voids a stale acceptance left behind by paths that bypass this update
+      // (e.g. direct status writes); in_review -> done keeps it.
+      if (
+        (issueData.status === "done" || issueData.status === "in_review") &&
+        existing.status !== "done" &&
+        existing.status !== "in_review"
+      ) {
+        patch.acceptedAt = null;
+        patch.acceptedByUserId = null;
+      }
       if (issueData.status && issueData.status !== "cancelled") {
         patch.cancelledAt = null;
       }

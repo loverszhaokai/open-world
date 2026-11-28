@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   activityLog,
@@ -250,6 +250,31 @@ describeEmbeddedPostgres("issue acceptance and seen routes (PEN-247)", { timeout
     expect(row.acceptedByUserId).toBeNull();
   });
 
+  it("voids a stale acceptance when a status write bypassed update and the issue is re-delivered", async () => {
+    const s = await seed("in_review");
+    const { issueService } = await import("../services/issues.js");
+    const svc = issueService(db);
+    await svc.setAcceptance(s.issueId, { acceptedAt: new Date(), acceptedByUserId: s.userId });
+    // Direct status write, like resumeExternalConversation (in_review -> todo).
+    await db.update(issues).set({ status: "todo" }).where(eq(issues.id, s.issueId));
+    expect((await issueRow(s.issueId)).acceptedAt).not.toBeNull();
+
+    await svc.update(s.issueId, { status: "done" });
+    const row = await issueRow(s.issueId);
+    expect(row.status).toBe("done");
+    expect(row.acceptedAt).toBeNull();
+    expect(row.acceptedByUserId).toBeNull();
+  });
+
+  it("keeps acceptance across in_review -> done", async () => {
+    const s = await seed("in_review");
+    const { issueService } = await import("../services/issues.js");
+    const svc = issueService(db);
+    await svc.setAcceptance(s.issueId, { acceptedAt: new Date(), acceptedByUserId: s.userId });
+    await svc.update(s.issueId, { status: "done" });
+    expect((await issueRow(s.issueId)).acceptedByUserId).toBe(s.userId);
+  });
+
   it("hides seen issues with hideSeen=1 until someone else comments", async () => {
     const s = await seed("in_review");
     const app = await createApp(db, boardActor(s));
@@ -330,6 +355,44 @@ describeEmbeddedPostgres("issue acceptance and seen routes (PEN-247)", { timeout
     expect(
       await db.select().from(activityLog).where(eq(activityLog.action, "issue.accepted_follow_up_created")),
     ).toHaveLength(1);
+  });
+
+  it("falls back to reopening when the follow-up child cannot be created", async () => {
+    const s = await seed();
+    const app = await createApp(db, boardActor(s));
+    await request(app).post(`/api/issues/${s.issueId}/accept`).send({}).expect(200);
+
+    // Make the child insert fail at the database.
+    await db.execute(sql`
+      create or replace function pen247_reject_child() returns trigger as $$
+      begin raise exception 'child insert rejected'; end; $$ language plpgsql`);
+    await db.execute(sql`
+      create trigger pen247_reject_child before insert on issues
+      for each row when (new.parent_id is not null) execute function pen247_reject_child()`);
+    try {
+      const res = await request(app)
+        .post(`/api/issues/${s.issueId}/comments`)
+        .send({ body: "Also add D7 retention" });
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+      expect(res.body.acceptedFollowUpIssue).toBeUndefined();
+
+      const parent = await issueRow(s.issueId);
+      expect(parent.status).toBe("todo");
+      expect(parent.acceptedAt).toBeNull();
+      const reopens = await db
+        .select()
+        .from(activityLog)
+        .where(and(eq(activityLog.entityId, s.issueId), eq(activityLog.action, "issue.updated")));
+      expect(
+        reopens.filter((row) => (row.details as Record<string, unknown> | null)?.acceptedFollowUpFailed === true),
+      ).toHaveLength(1);
+      await expect
+        .poll(async () => (await db.select().from(agentWakeupRequests)).length, { timeout: 10_000 })
+        .toBeGreaterThan(0);
+    } finally {
+      await db.execute(sql`drop trigger if exists pen247_reject_child on issues`);
+      await db.execute(sql`drop function if exists pen247_reject_child()`);
+    }
   });
 
   it("still reopens a done issue that was not accepted", async () => {

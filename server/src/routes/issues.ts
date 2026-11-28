@@ -19245,6 +19245,43 @@ export function issueRoutes(
           );
           return null;
         });
+        // Don't let the board's feedback drop silently: fall back to the
+        // ordinary reopen so the assignee is still woken on this issue.
+        if (!acceptedFollowUpIssue) {
+          const reopenedIssue = await svc
+            .update(currentIssue.id, { status: "todo" })
+            .catch((err) => {
+              logger.warn(
+                { err, issueId: currentIssue.id },
+                "failed to reopen accepted issue after follow-up creation failed",
+              );
+              return null;
+            });
+          if (reopenedIssue) {
+            reopened = true;
+            reopenFromStatus = "done";
+            currentIssue = reopenedIssue;
+            await logActivity(db, {
+              companyId: currentIssue.companyId,
+              actorType: actor.actorType,
+              actorId: actor.actorId,
+              agentId: actor.agentId,
+              runId: actor.runId,
+              agentApiKeyId: actor.agentApiKeyId,
+              action: "issue.updated",
+              entityType: "issue",
+              entityId: currentIssue.id,
+              details: {
+                status: "todo",
+                reopened: true,
+                reopenedFrom: "done",
+                acceptedFollowUpFailed: true,
+                source: "comment",
+                identifier: currentIssue.identifier,
+              },
+            });
+          }
+        }
       }
 
       const expiredInteractions = await issueThreadInteractionService(
