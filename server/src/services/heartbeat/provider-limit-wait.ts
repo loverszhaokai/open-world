@@ -176,6 +176,7 @@ export interface ProviderLimitWaitDependencies {
   isEnabled: () => Promise<boolean>;
   setRunStatusIfRunning: (runId: string, status: "cancelled", patch: {
     error: string; errorCode: string; finishedAt: Date; resultJson: Record<string, unknown>;
+    contextSnapshot: Record<string, unknown>;
   }) => Promise<{ updated: boolean; run?: HeartbeatRun | null }>;
   setWakeupStatus: (wakeupRequestId: string | null | undefined, status: "cancelled", patch: { finishedAt: Date; error: string }) => Promise<unknown>;
   appendRunEvent: (run: HeartbeatRun, event: {
@@ -199,13 +200,15 @@ export function createProviderLimitWait(db: Db, deps: ProviderLimitWaitDependenc
    * An agent whose provider account recently reported an exhausted allowance
    * would fail new work the same way. Before any workspace or provider work,
    * hold the wake until the reported reset and retry it then. A run a person
-   * triggered, a recovering run, a conversation turn, and pool routing (which
-   * selects another account) still start, so a person can always test it.
+   * triggered, a native run resuming its admitted lease, a conversation turn,
+   * and pool routing (which selects another account) still start, so a person
+   * can always test it. Legacy recovery retries (transient_failure_retry) hold
+   * like any automated wake: they would fail on the same allowance.
    */
   async function deferRunForProviderLimit(
     run: HeartbeatRun,
     agent: Agent,
-    options: { resumingAdmittedRun: boolean; conversation: boolean },
+    options: { resumingAdmittedRun: boolean; conversation: boolean; issueAssigneeAgentId: string | null },
   ): Promise<boolean> {
     if (options.resumingAdmittedRun || options.conversation) return false;
     if (parseObject(parseObject(agent.runtimeConfig).aiConnection).mode === "router") return false;
@@ -228,7 +231,14 @@ export function createProviderLimitWait(db: Db, deps: ProviderLimitWaitDependenc
         limit.resetReported ? "" : " (no reset time was reported, so Paperclip tests the account again then)"
       }. Paperclip will start this work then.`
       : `The provider usage limit reset has passed and run ${limit.probeRunId} is testing the account. Paperclip will start this work by ${retryAtIso}.`;
+    // As in the pool wait: a non-assignee wake holds no execution lock, and its
+    // retry is only kept when the snapshot says it was deferred as a non-assignee.
+    const contextSnapshot = {
+      ...parseObject(run.contextSnapshot),
+      aiConnectionBusyDeferredWhileAssignee: options.issueAssigneeAgentId === agent.id,
+    };
     const cancelled = await setRunStatusIfRunning(run.id, "cancelled", {
+      contextSnapshot,
       error: message, errorCode: "provider_limit_wait", finishedAt: now,
       resultJson: {
         executionRecovery: { kind: "ai_connection_wait", providerWorkStarted: false },
@@ -245,7 +255,7 @@ export function createProviderLimitWait(db: Db, deps: ProviderLimitWaitDependenc
       },
     });
     if (!cancelled.updated) return true;
-    const deferred = cancelled.run ?? run;
+    const deferred = cancelled.run ?? { ...run, contextSnapshot };
     // The cancellation is committed. From here the wake must either gain its
     // retry or release its task lock; diagnostics never decide that.
     let scheduled = false;

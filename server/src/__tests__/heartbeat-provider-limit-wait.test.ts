@@ -149,11 +149,12 @@ describeEmbeddedPostgres("heartbeat provider usage limit wait (shared account)",
 
   async function wake(agentId: string, issueId: string, opts: {
     source?: "automation" | "on_demand" | "assignment"; actor?: "user" | "system"; contextSnapshot?: Record<string, unknown>;
+    reason?: string;
   } = {}) {
     const run = await heartbeat.wakeup(agentId, {
       source: opts.source ?? "automation",
       triggerDetail: opts.source === "on_demand" ? "manual" : "system",
-      reason: "issue_assigned",
+      reason: opts.reason ?? "issue_assigned",
       payload: { issueId },
       contextSnapshot: { issueId, ...opts.contextSnapshot },
       ...(opts.actor ? { requestedByActorType: opts.actor, requestedByActorId: opts.actor === "user" ? "u" : null } : {}),
@@ -198,6 +199,29 @@ describeEmbeddedPostgres("heartbeat provider usage limit wait (shared account)",
     expect(dispatched.has(retry!.id)).toBe(true);
     const [resumed] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, retry!.id));
     expect(resumed!.status).toBe("succeeded");
+  }, 60_000);
+
+  it("keeps a held wake for an agent that is not the issue's assignee", async () => {
+    const f = await seed();
+    const limit = weeklyLimit(3, 120);
+    const source = await insertLimit(f, f.b, limit);
+    // Issue is B's; A is woken by another agent's comment on it.
+    const issueId = await f.issueFor(f.b);
+    const [comment] = await db.insert(issueComments).values({ companyId: f.companyId, issueId, authorAgentId: f.c, body: "@A please look" }).returning();
+    const held = await wake(f.a, issueId, { reason: "issue_commented", contextSnapshot: { wakeCommentId: comment!.id } });
+
+    expect(held).toMatchObject({ errorCode: "provider_limit_wait", contextSnapshot: { aiConnectionBusyDeferredWhileAssignee: false } });
+    const retry = (await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, f.a)))
+      .find(run => run.status === "scheduled_retry");
+    expect(retry).toMatchObject({ scheduledRetryReason: "ai_connection_pool_wait" });
+
+    // Once the reset passes the retry runs instead of being dropped.
+    await db.update(heartbeatRuns).set({ resultJson: { providerQuotaRetryNotBefore: new Date(Date.now() - 60_000).toISOString() } })
+      .where(eq(heartbeatRuns.id, source.id));
+    expect((await heartbeat.promoteDueScheduledRetries(new Date(retry!.scheduledRetryAt!.getTime() + 1))).runIds).toContain(retry!.id);
+    await heartbeat.resumeQueuedRuns();
+    await heartbeat.drainActiveRunExecutions();
+    expect(dispatched.has(retry!.id)).toBe(true);
   }, 60_000);
 
   it("starts runs a person triggered: on demand, a user's wake, and a user's comment", async () => {
@@ -290,7 +314,7 @@ describeEmbeddedPostgres("heartbeat provider usage limit wait (shared account)",
       finalizeAgentStatus: vi.fn(async () => undefined),
     };
     const { deferRunForProviderLimit } = createProviderLimitWait(db, deps as never);
-    await expect(deferRunForProviderLimit(run, agent!, { resumingAdmittedRun: false, conversation: false })).resolves.toBe(true);
+    await expect(deferRunForProviderLimit(run, agent!, { resumingAdmittedRun: false, conversation: false, issueAssigneeAgentId: f.b })).resolves.toBe(true);
     expect(deps.scheduleBoundedRetryForRun).toHaveBeenCalledTimes(2);
     expect(deps.releaseIssueExecutionAndPromote).toHaveBeenCalledOnce();
     expect(deps.finalizeAgentStatus).toHaveBeenCalledOnce();
@@ -298,11 +322,11 @@ describeEmbeddedPostgres("heartbeat provider usage limit wait (shared account)",
     // A scheduled retry keeps the task lock for its successor.
     deps.scheduleBoundedRetryForRun.mockReset().mockResolvedValue({ outcome: "scheduled" } as never);
     deps.releaseIssueExecutionAndPromote.mockClear();
-    await expect(deferRunForProviderLimit(run, agent!, { resumingAdmittedRun: false, conversation: false })).resolves.toBe(true);
+    await expect(deferRunForProviderLimit(run, agent!, { resumingAdmittedRun: false, conversation: false, issueAssigneeAgentId: f.b })).resolves.toBe(true);
     expect(deps.releaseIssueExecutionAndPromote).not.toHaveBeenCalled();
 
     // Recovering runs and conversation turns are never held.
-    await expect(deferRunForProviderLimit(run, agent!, { resumingAdmittedRun: true, conversation: false })).resolves.toBe(false);
-    await expect(deferRunForProviderLimit(run, agent!, { resumingAdmittedRun: false, conversation: true })).resolves.toBe(false);
+    await expect(deferRunForProviderLimit(run, agent!, { resumingAdmittedRun: true, conversation: false, issueAssigneeAgentId: f.b })).resolves.toBe(false);
+    await expect(deferRunForProviderLimit(run, agent!, { resumingAdmittedRun: false, conversation: true, issueAssigneeAgentId: f.b })).resolves.toBe(false);
   }, 60_000);
 });

@@ -1966,8 +1966,8 @@ export function heartbeatService(
       const dispatchIssueId = readNonEmptyString(parseObject(run.contextSnapshot).issueId);
       const resumingAdmittedConversationTurn = !!runOptions.nativeLeaseOwner
         && typeof run.contextSnapshot?.conversationSessionGeneration === "number";
-      const dispatchIsConversation = !!dispatchIssueId
-        && isConversation(await getIssueExecutionContext(run.companyId, dispatchIssueId));
+      const dispatchIssueContext = dispatchIssueId ? await getIssueExecutionContext(run.companyId, dispatchIssueId) : null;
+      const dispatchIsConversation = !!dispatchIssueContext && isConversation(dispatchIssueContext);
       if (dispatchIsConversation
         && !resumingAdmittedConversationTurn && !(await instanceSettings.getExperimental()).enableAgentChat) {
         await setRunStatus(run.id, "cancelled", { finishedAt: new Date(), error: "Agent Chat is disabled", errorCode: "agent_chat_disabled" });
@@ -1979,6 +1979,7 @@ export function heartbeatService(
       if (await deferRunForProviderLimit(run, agent, {
         resumingAdmittedRun: !!runOptions.nativeLeaseOwner,
         conversation: dispatchIsConversation,
+        issueAssigneeAgentId: dispatchIssueContext?.assigneeAgentId ?? null,
       })) return;
       run = await prepareChatCompletionTurn(db, run);
       const preparedConversation = await prepareConversationTurn(db, run);
