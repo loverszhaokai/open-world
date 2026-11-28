@@ -688,7 +688,7 @@ function ActorIdentity({
   const id = evt.actorId;
   if (evt.actorType === "agent") {
     const agent = agentMap.get(id);
-    return <AgentIdentity agent={agent ?? { id, name: id.slice(0, 8) }} size="sm" />;
+    return <AgentIdentity agent={agent ?? { id, name: "Unknown agent" }} size="sm" />;
   }
   if (evt.actorType === "system") return <Identity name="System" size="sm" />;
   if (evt.actorType === "user") {
@@ -795,8 +795,7 @@ function IssueAttributionByline({
         id: issue.assigneeAgentId,
         appearance: agentMap.get(issue.assigneeAgentId)?.appearance,
         name:
-          agentMap.get(issue.assigneeAgentId)?.name ??
-          issue.assigneeAgentId.slice(0, 8),
+          agentMap.get(issue.assigneeAgentId)?.name ?? "Unknown agent",
       }
     : issue.assigneeUserId
       ? {
@@ -817,8 +816,7 @@ function IssueAttributionByline({
           id: originatingActor.id,
           appearance: agentMap.get(originatingActor.id)?.appearance,
           name:
-            agentMap.get(originatingActor.id)?.name ??
-            originatingActor.id.slice(0, 8),
+            agentMap.get(originatingActor.id)?.name ?? "Unknown agent",
         }
       : {
           kind: "user",
@@ -832,8 +830,7 @@ function IssueAttributionByline({
     : null;
   const originatorVia =
     originatingActor?.kind === "user" && originatingActor.viaAgentId
-      ? (agentMap.get(originatingActor.viaAgentId)?.name ??
-        originatingActor.viaAgentId.slice(0, 8))
+      ? (agentMap.get(originatingActor.viaAgentId)?.name ?? "Unknown agent")
       : null;
   if (!assignee && !originator) return null;
 
@@ -981,8 +978,7 @@ function IssueDetailLoadingState({
 }: {
   headerSeed: ReturnType<typeof readIssueDetailHeaderSeed>;
 }) {
-  const identifier =
-    headerSeed?.identifier ?? headerSeed?.id.slice(0, 8) ?? null;
+  const identifier = headerSeed?.identifier ?? null;
   const { taskChatShellEnabled } = useTaskDetailInterfaceMode();
 
   return (
@@ -1029,7 +1025,7 @@ function IssueDetailLoadingState({
                 <span className="inline-flex items-center gap-1 text-xs text-muted-foreground rounded px-1 -mx-1 py-0.5 min-w-0">
                   <ProjectTile size="xs" />
                   <span className="truncate">
-                    {headerSeed.projectName ?? headerSeed.projectId.slice(0, 8)}
+                    {headerSeed.projectName ?? "Project"}
                   </span>
                 </span>
               ) : (
@@ -3722,7 +3718,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       const profile = userProfileMap.get(userId);
       list.push({
         id: `user:${userId}`,
-        displayName: profile?.label ?? userId.slice(0, 5),
+        displayName: profile?.label ?? "User",
         roleLabel,
         avatarUrl: profile?.image ?? null,
       });
@@ -3733,7 +3729,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       const agent = agentMap.get(agentId);
       list.push({
         id: `agent:${agentId}`,
-        displayName: agent?.name ?? agentId.slice(0, 8),
+        displayName: agent?.name ?? "Unknown agent",
         roleLabel,
       });
     };
@@ -7267,12 +7263,12 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                 "leading-normal",
               )}
             />
-            {!proposedTaskHeader ? (
+            {!proposedTaskHeader && issue.identifier ? (
               <span
                 data-slot="task-title-identifier"
                 className="hidden shrink-0 font-mono text-sm text-muted-foreground md:inline"
               >
-                {issue.identifier ?? issue.id.slice(0, 8)}
+                {issue.identifier}
               </span>
             ) : null}
           </div>
@@ -7289,17 +7285,19 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         {proposedTaskHeader ? (
           <div className="flex shrink-0 items-center gap-2">
             {issueStatusControl}
-            <span data-slot="task-title-identifier" className="font-mono text-sm text-muted-foreground">
-              {issue.identifier ?? issue.id.slice(0, 8)}
-            </span>
+            {issue.identifier ? (
+              <span data-slot="task-title-identifier" className="font-mono text-sm text-muted-foreground">
+                {issue.identifier}
+              </span>
+            ) : null}
           </div>
         ) : null}
         {streamlinedTaskDetailEnabled && !proposedTaskHeader ? (
           <div className="md:hidden">{issueStatusControl}</div>
         ) : null}
-        {streamlinedTaskDetailEnabled && !proposedTaskHeader ? (
+        {streamlinedTaskDetailEnabled && !proposedTaskHeader && issue.identifier ? (
           <span className="shrink-0 font-mono text-sm text-muted-foreground md:hidden">
-            {issue.identifier ?? issue.id.slice(0, 8)}
+            {issue.identifier}
           </span>
         ) : null}
         {!streamlinedTaskDetailEnabled ? issueStatusControl : null}
@@ -7310,9 +7308,9 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
             onChange={(priority) => updateIssue.mutate({ priority })}
           />
         )}
-        {!streamlinedTaskDetailEnabled ? (
+        {!streamlinedTaskDetailEnabled && issue.identifier ? (
           <span className="shrink-0 font-mono text-sm text-muted-foreground">
-            {issue.identifier ?? issue.id.slice(0, 8)}
+            {issue.identifier}
           </span>
         ) : null}
         {hasLiveRuns && (
@@ -7406,7 +7404,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
             <span className="truncate">
               {resolvedProject?.name ??
                 issue.project?.name ??
-                issue.projectId.slice(0, 8)}
+                "Project"}
             </span>
           </Link>
         ) : (

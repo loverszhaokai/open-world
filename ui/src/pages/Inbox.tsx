@@ -448,9 +448,11 @@ export function FailedRunInboxRow({
             <span className="line-clamp-2 text-sm font-medium sm:truncate sm:line-clamp-none">
               {issue ? (
                 <>
-                  <span className="font-mono text-muted-foreground mr-1.5">
-                    {issue.identifier ?? issue.id.slice(0, 8)}
-                  </span>
+                  {issue.identifier ? (
+                    <span className="font-mono text-muted-foreground mr-1.5">
+                      {issue.identifier}
+                    </span>
+                  ) : null}
                   {issue.title}
                 </>
               ) : (
@@ -1209,7 +1211,7 @@ function StreamlinedInbox({
         if (!options.has(id)) {
           options.set(id, {
             id,
-            label: formatAssigneeUserLabel(issue.createdByUserId, currentUserId) ?? issue.createdByUserId.slice(0, 5),
+            label: formatAssigneeUserLabel(issue.createdByUserId, currentUserId) ?? "User",
             kind: "user",
             searchText: `${issue.createdByUserId} board user human`,
           });
@@ -1237,7 +1239,7 @@ function StreamlinedInbox({
         if (!options.has(id)) {
           options.set(id, {
             id,
-            label: issue.createdByAgentId.slice(0, 8),
+            label: "Unknown agent",
             kind: "agent",
             searchText: `${issue.createdByAgentId} agent`,
           });

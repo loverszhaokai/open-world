@@ -3157,6 +3157,57 @@ describe("IssueDetail", () => {
     });
   });
 
+  it("labels an unresolved assignee agent by name fallback instead of a UUID prefix", async () => {
+    const missingAgentId = "9f3c2a1b-0000-4000-8000-000000000000";
+    mockIssuesApi.get.mockResolvedValue(
+      createIssue({ assigneeAgentId: missingAgentId, createdByUserId: null }),
+    );
+    mockAgentsApi.list.mockResolvedValue([]);
+
+    await act(async () => {
+      renderIssueView();
+    });
+    await flushReact();
+    await flushReact();
+
+    await waitForAssertion(() => {
+      const assigneeAvatar = container.querySelector(
+        '[data-testid="issue-assignee-avatar"]',
+      );
+      expect(assigneeAvatar?.getAttribute("aria-label")).toBe(
+        "Assignee: Unknown agent",
+      );
+      expect(container.innerHTML).not.toContain(missingAgentId.slice(0, 8));
+    });
+  });
+
+  it("omits the header identifier instead of showing a UUID prefix when the task has no identifier", async () => {
+    const issue = createIssue({
+      id: "4b7e91c0-0000-4000-8000-000000000000",
+      identifier: null,
+    });
+    // A task without an identifier is addressed by its id.
+    mockRouteParams.issueId = issue.id;
+    mockIssuesApi.get.mockResolvedValue(issue);
+
+    await act(async () => {
+      renderIssueView();
+    });
+    await flushReact();
+    await flushReact();
+
+    await waitForAssertion(() => {
+      const titleGroup = container.querySelector(
+        '[data-slot="task-detail-title"]',
+      );
+      expect(titleGroup?.textContent).toContain("Issue detail smoke");
+      expect(
+        container.querySelector('[data-slot="task-title-identifier"]'),
+      ).toBeNull();
+      expect(container.textContent).not.toContain(issue.id.slice(0, 8));
+    });
+  });
+
   it("attributes an agent-created issue to the transitive responsible user with a via affordance", async () => {
     mockIssuesApi.get.mockResolvedValue(
       createIssue({
