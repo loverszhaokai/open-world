@@ -10,8 +10,9 @@ const MAX_ENTRIES = 100_000;
 const stamp = s => [s.dev, s.ino, s.size, s.mode, s.mtimeNs, s.ctimeNs].map(String).join(":");
 // Timestamps advance in coarse ticks, so a same-size write in the tick that a
 // file was hashed in keeps its stamp. Like git's racily clean entries, a file
-// changed this close to its hashing is recorded with a stamp that never matches,
-// so the next capture hashes it again. Whole-second timestamps get a wider window.
+// changed within the window before its hashing started, or at any point after,
+// is recorded with a stamp that never matches, so the next capture hashes it
+// again. Whole-second timestamps get a wider window.
 // The window compares filesystem times with this host's clock; a network
 // filesystem whose server clock lags by more than the window is not covered.
 export const RACY_WINDOW_MS = 100;
@@ -76,9 +77,11 @@ export async function captureAgentFiles(root, previous = { entries: [] }, output
         const old = cache.get(relative);
         let hash = old?.kind === "file" && old.stamp === fingerprint ? old.hash : null;
         // A cache hit was settled when it was hashed; only fresh hashes can be racy.
-        let hashedNs = null;
+        let hashStartNs = null;
         if (!hash) {
           const h = createHash("sha256");
+          // Taken before reading so a long hash keeps its whole read inside the window.
+          hashStartNs = BigInt(Date.now()) * 1_000_000n;
           const f = await fs.open(filename, constants.O_RDONLY | constants.O_NOFOLLOW);
           try {
             if (stamp(await f.stat({ bigint: true })) !== fingerprint) fail("AGENT_FILES_CHANGED_DURING_CHECKPOINT");
@@ -89,7 +92,6 @@ export async function captureAgentFiles(root, previous = { entries: [] }, output
               h.update(chunk); stats.hashedBytes += chunk.length;
             }
             if (stamp(await f.stat({ bigint: true })) !== fingerprint) fail("AGENT_FILES_CHANGED_DURING_CHECKPOINT");
-            hashedNs = BigInt(Date.now()) * 1_000_000n;
             hash = h.digest("hex");
           } finally { await f.close(); }
         }
@@ -123,7 +125,7 @@ export async function captureAgentFiles(root, previous = { entries: [] }, output
           } finally { await source.close(); await dest?.close(); }
         }
         entries.push([relative, entry]);
-        if (hashedNs !== null) hashedFiles.push([entry, s, hashedNs]);
+        if (hashStartNs !== null) hashedFiles.push([entry, s, hashStartNs]);
       }
     }
   }
@@ -136,8 +138,8 @@ export async function captureAgentFiles(root, previous = { entries: [] }, output
     if (entry.kind === "dir" ? !s.isDirectory() : stamp(s) !== entry.stamp || !s.isFile() || s.nlink !== 1n) fail("AGENT_FILES_CHANGED_DURING_CHECKPOINT");
   }
   await assertRoot(root);
-  for (const [entry, s, hashedNs] of hashedFiles) {
-    const since = hashedNs - racyWindowNs(s);
+  for (const [entry, s, hashStartNs] of hashedFiles) {
+    const since = hashStartNs - racyWindowNs(s);
     if (s.mtimeNs >= since || s.ctimeNs >= since) entry.stamp = racyStamp(entry.stamp);
   }
   const manifest = { version: 1, entries, totalBytes: total };
