@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   agents,
   companies,
@@ -239,5 +239,73 @@ describeEmbeddedPostgres("GET /companies/:companyId/interactions (routes + postg
     const badStatus = await request(app(agentActor(mine.companyId, mine.agentId)))
       .get(`/api/companies/${mine.companyId}/interactions?status=accepted`);
     expect(badStatus.status).toBe(400);
+  });
+
+  it("drops pending interactions on private issues the agent cannot read, keeping open ones", async () => {
+    vi.stubEnv("PAPERCLIP_ISSUE_PRIVACY_MODE", "enforce");
+    try {
+      const { companyId, agentId, userId } = await seedCompany("PIF");
+      const insiderId = randomUUID();
+      await db.insert(agents).values({
+        id: insiderId,
+        companyId,
+        name: "PIF Insider",
+        role: "engineer",
+        status: "idle",
+        adapterType: "codex_local",
+        adapterConfig: {},
+        runtimeConfig: {},
+        permissions: {},
+      });
+      const openIssue = await seedIssue(companyId, "PIF");
+      const privateIssue = randomUUID();
+      issueSequence += 1;
+      await db.insert(issues).values({
+        id: privateIssue,
+        companyId,
+        identifier: `PIF-${issueSequence}`,
+        title: "PIF private issue",
+        status: "in_progress",
+        priority: "medium",
+        visibility: "private",
+        privacyRootIssueId: privateIssue,
+        responsibleUserId: userId,
+        assigneeAgentId: insiderId,
+      });
+      const openInteraction = await seedInteraction({ companyId, issueId: openIssue, hoursAgo: 2 });
+      const privateInteraction = await seedInteraction({ companyId, issueId: privateIssue, hoursAgo: 10 });
+
+      const outsiderApp = app(agentActor(companyId, agentId));
+      const res = await request(outsiderApp).get(`/api/companies/${companyId}/interactions`);
+      expect(res.status).toBe(200);
+      expect(res.body.items.map((item: { id: string }) => item.id)).toEqual([openInteraction]);
+      // The count must not leak the hidden row either.
+      expect(res.body.total).toBe(1);
+      expect(JSON.stringify(res.body)).not.toContain(privateIssue);
+
+      // Same denial the per-issue endpoint gives.
+      const perIssue = await request(outsiderApp).get(`/api/issues/${privateIssue}/interactions`);
+      expect(perIssue.status).toBe(404);
+
+      // The private row is really there: an agent with access to the issue sees it.
+      const insider = await request(app(agentActor(companyId, insiderId)))
+        .get(`/api/companies/${companyId}/interactions`);
+      expect(insider.status).toBe(200);
+      expect(insider.body.items.map((item: { id: string }) => item.id)).toEqual([privateInteraction, openInteraction]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("returns 401 to unauthenticated callers", async () => {
+    const { companyId } = await seedCompany("PIG");
+    const issueId = await seedIssue(companyId, "PIG");
+    await seedInteraction({ companyId, issueId, hoursAgo: 1 });
+
+    const res = await request(app({ type: "none", source: "none" }))
+      .get(`/api/companies/${companyId}/interactions`);
+    expect(res.status).toBe(401);
+    expect(res.body.items).toBeUndefined();
+    expect(res.body.total).toBeUndefined();
   });
 });
