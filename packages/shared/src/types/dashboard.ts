@@ -52,3 +52,52 @@ export interface DashboardSummary {
   };
   runActivity: DashboardRunActivityDay[];
 }
+
+/** One 02:00 -> 02:00 UTC window of the team pass line (PEN-372 / PEN-394). */
+export interface TeamUtilizationDay {
+  /** Window start date, `YYYY-MM-DD` (UTC). */
+  date: string;
+  since: string;
+  until: string;
+  /** True for the window still in progress. */
+  partial: boolean;
+  activeAgents: number;
+  rosterAgents: number;
+  ratePercent: number;
+  activeRatePass: boolean;
+}
+
+export interface TeamUtilizationLine {
+  headAgentId: string;
+  headName: string;
+  activeAgents: number;
+  rosterAgents: number;
+  ratePercent: number;
+}
+
+export interface TeamUtilizationStuckIssue {
+  id: string;
+  identifier: string | null;
+  title: string;
+  blockedHours: number;
+}
+
+export interface TeamUtilizationReport {
+  generatedAt: string;
+  thresholds: {
+    activeRatePercent: number;
+    stuckBlockedHours: number;
+    dayStartHourUtc: number;
+  };
+  today: TeamUtilizationDay;
+  /** Oldest first; the last entry is `today`. */
+  days: TeamUtilizationDay[];
+  stuck: TeamUtilizationStuckIssue[];
+  agentsWithOpenWork: number;
+  rosterAgents: number;
+  /** Today's active rate per reporting line. */
+  lines: TeamUtilizationLine[];
+  pass: boolean;
+  /** Why today fails, one entry per failed condition. */
+  gaps: string[];
+}

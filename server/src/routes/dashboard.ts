@@ -7,6 +7,8 @@ import {
   recoveryObservabilityService,
 } from "../services/recovery-observability.js";
 import { acceptedSignalsService } from "../services/accepted-signals.js";
+import { teamUtilizationService } from "../services/team-utilization.js";
+import { issueReadSqlCondition } from "../services/authorization.js";
 import { assertCompanyAccess } from "./authz.js";
 
 function parsePositiveNumber(
@@ -32,6 +34,7 @@ export function dashboardRoutes(db: Db) {
   const router = Router();
   const svc = dashboardService(db);
   const recoveryObservability = recoveryObservabilityService(db);
+  const teamUtilization = teamUtilizationService(db);
   const acceptedSignals = acceptedSignalsService(db);
 
   router.get("/companies/:companyId/dashboard", async (req, res) => {
@@ -71,6 +74,18 @@ export function dashboardRoutes(db: Db) {
       return;
     }
     const report = await acceptedSignals.report(companyId, { creatorUserId, doneSince, doneUntil });
+    res.json(report);
+  });
+
+  // Team pass line (PEN-394). Same company gate as the summary above; the
+  // stuck-ticket list goes through the standard issue read condition so it
+  // never names a ticket the caller couldn't open.
+  router.get("/companies/:companyId/dashboard/team-utilization", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    const report = await teamUtilization.report(companyId, {
+      readCondition: await issueReadSqlCondition(db, req.actor),
+    });
     res.json(report);
   });
 

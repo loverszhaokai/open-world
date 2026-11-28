@@ -932,7 +932,14 @@ export type {
   InstanceSchedulerHeartbeatAgent,
 } from "./heartbeat.js";
 export type { LiveEvent } from "./live.js";
-export type { DashboardRunActivityDay, DashboardSummary } from "./dashboard.js";
+export type {
+  DashboardRunActivityDay,
+  DashboardSummary,
+  TeamUtilizationDay,
+  TeamUtilizationLine,
+  TeamUtilizationReport,
+  TeamUtilizationStuckIssue,
+} from "./dashboard.js";
 export type {
   TimelineActorType,
   TimelineEventKind,
