@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "@paperclipai/db";
 import { agents, agentWakeupRequests, companies, createDb, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS, environments, environmentLeases, heartbeatRuns, issueRecoveryActions, issues, nativeRunFinalizations } from "@paperclipai/db";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../../__tests__/helpers/embedded-postgres.js";
 import { classifyEnvironmentCapabilities, environmentRuntimeService } from "../environment-runtime.js";
 import { environmentService } from "../environments.js";
 import { createHeartbeatRecovery, type HeartbeatRecoveryDependencies } from "./recovery.js";
+import { CHAT_COMPLETION_WAKE_REASON } from "../chat-completion-delivery.js";
 import type { HotRestartIntent } from "../hot-restart.js";
 import type { NativeRestartRecoveryClaim, NativeRestartRecoveryDisposition } from "../native-runtime/index.js";
 import { NATIVE_OWNERSHIP_UNVERIFIED_ERROR_CODE } from "../native-runtime/native-runner-ownership.js";
@@ -684,16 +685,21 @@ describePostgres("heartbeat recovery stranded claimed wakeup sweep", () => {
   // reconciliation guard hand the run to a retry instead of holding it.
   const CONTINUATION = { conversationContinuation: "continue_conversation_v1" };
 
-  async function seedStrandedClaim(input: { status: string; errorCode: string | null; finishedAgoMs: number; resultJson?: Record<string, unknown> | null }) {
+  async function seedStrandedClaim(input: {
+    status: string; errorCode: string | null; finishedAgoMs: number; resultJson?: Record<string, unknown> | null;
+    wakeStatus?: string; runtimeMode?: string; contextSnapshot?: Record<string, unknown>; companyStatus?: string;
+  }) {
     const companyId = randomUUID(), agentId = randomUUID(), issueId = randomUUID(), wakeId = randomUUID(), runId = randomUUID();
     const endedAt = new Date(Date.now() - input.finishedAgoMs);
-    await db.insert(companies).values({ id: companyId, name: "Recovery", issuePrefix: `T${companyId.slice(0, 6)}` });
+    await db.insert(companies).values({ id: companyId, name: "Recovery", issuePrefix: `T${companyId.slice(0, 6)}`,
+      status: input.companyStatus ?? "active" });
     const [agent] = await db.insert(agents).values({ id: agentId, companyId, name: "Recovery", role: "engineer", adapterType: "claude_local" }).returning();
     await db.insert(issues).values({ id: issueId, companyId, title: "Stranded claim", status: "in_progress", assigneeAgentId: agentId });
-    await db.insert(agentWakeupRequests).values({ id: wakeId, companyId, agentId, source: "assignment", status: "claimed",
+    await db.insert(agentWakeupRequests).values({ id: wakeId, companyId, agentId, source: "assignment", status: input.wakeStatus ?? "claimed",
       runId, claimedAt: endedAt, updatedAt: endedAt });
     const [run] = await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, issueId, wakeupRequestId: wakeId,
-      invocationSource: "assignment", status: input.status, errorCode: input.errorCode, runtimeMode: "legacy",
+      invocationSource: "assignment", status: input.status, errorCode: input.errorCode, runtimeMode: input.runtimeMode ?? "legacy",
+      ...(input.contextSnapshot ? { contextSnapshot: input.contextSnapshot } : {}),
       resultJson: input.resultJson === undefined ? CONTINUATION : input.resultJson,
       finishedAt: endedAt, updatedAt: endedAt }).returning();
     const deps = callbacks(db);
@@ -731,13 +737,6 @@ describePostgres("heartbeat recovery stranded claimed wakeup sweep", () => {
     expect((await wakeup(wakeId)).status).toBe("claimed");
   });
 
-  // KNOWN GAP (PEN-365): the sweep's filter admits "cancelled", and neither
-  // enqueueProcessLossRetry nor scheduleBoundedRetryForRun checks run.status.
-  // An unacknowledged cancel is still held by the legacy reconciliation guard
-  // (above), but an acknowledged one carries the continuation policy, so if
-  // its wakeup settlement did not land (hard kill between the cancel CAS and
-  // setWakeupStatus, or a settle slower than the window) the sweep resumes it. Marked `it.fails` so the gate stays green; it turns red,
-  // and should become a plain `it`, once the sweep stops retrying cancellations.
   it("holds an unacknowledged cancellation for reconciliation instead of retrying it", async () => {
     const { run, wakeId, deps } = await seedStrandedClaim({ status: "cancelled", errorCode: "cancelled", finishedAgoMs: SIX_MINUTES_MS,
       resultJson: { executionCancellation: { state: "requested" } } });
@@ -747,6 +746,15 @@ describePostgres("heartbeat recovery stranded claimed wakeup sweep", () => {
     expect((await wakeup(wakeId)).status).toBe("failed");
   });
 
+  // KNOWN GAP (PEN-365, F1): the sweep's filter admits "cancelled", and
+  // neither enqueueProcessLossRetry nor scheduleBoundedRetryForRun checks
+  // run.status. An unacknowledged cancel is still held by the legacy
+  // reconciliation guard (above), but an acknowledged one carries the
+  // continuation policy, so if its wakeup settlement did not land (hard kill
+  // between the cancel CAS and setWakeupStatus, or a settle slower than the
+  // window) the sweep resumes it. Marked `it.fails` so the gate stays green;
+  // it turns red, and should become a plain `it`, once the sweep stops
+  // retrying cancellations.
   it.fails("does not retry an acknowledged cancellation whose claimed wakeup outlived the grace window", async () => {
     const { deps } = await seedStrandedClaim({ status: "cancelled", errorCode: "cancelled", finishedAgoMs: SIX_MINUTES_MS,
       resultJson: { ...CONTINUATION, executionCancellation: { state: "acknowledged" } } });
@@ -785,5 +793,66 @@ describePostgres("heartbeat recovery stranded claimed wakeup sweep", () => {
     });
     await createHeartbeatRecovery(db, deps).reapOrphanedRuns();
     expect((await wakeup(wakeId)).status).toBe("completed");
+  });
+
+  // KNOWN GAP (PEN-365, #4b): the retry is enqueued before the marker is
+  // cleared (recovery.ts, enqueueProcessLossRetry → update to "failed"), so a
+  // throw in between leaves the row "claimed" with a retry already queued, and
+  // the next sweep queues a second one.
+  it.fails("does not requeue when clearing the marker failed after the retry was scheduled", async () => {
+    const { wakeId, deps } = await seedStrandedClaim({ status: "interrupted", errorCode: "server_shutdown_interrupted", finishedAgoMs: SIX_MINUTES_MS });
+    await db.execute(sql`CREATE FUNCTION pen365_reject_wakeup_clear() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.status = 'failed' THEN RAISE EXCEPTION 'pen365 injected marker failure'; END IF; RETURN NEW; END $$`);
+    await db.execute(sql`CREATE TRIGGER pen365_reject_wakeup_clear BEFORE UPDATE ON agent_wakeup_requests
+      FOR EACH ROW EXECUTE FUNCTION pen365_reject_wakeup_clear()`);
+    try {
+      await createHeartbeatRecovery(db, deps).reapOrphanedRuns();
+      expect((await wakeup(wakeId)).status).toBe("claimed");
+    } finally {
+      await db.execute(sql`DROP TRIGGER pen365_reject_wakeup_clear ON agent_wakeup_requests`);
+      await db.execute(sql`DROP FUNCTION pen365_reject_wakeup_clear()`);
+    }
+    await createHeartbeatRecovery(db, deps).reapOrphanedRuns();
+    expect(deps.scheduleBoundedRetryForRun).toHaveBeenCalledOnce();
+  });
+
+  it("ignores a cancelled wakeup even when its run was interrupted", async () => {
+    const { wakeId, deps } = await seedStrandedClaim({ status: "interrupted", errorCode: "server_shutdown_interrupted", finishedAgoMs: SIX_MINUTES_MS,
+      wakeStatus: "cancelled" });
+    await createHeartbeatRecovery(db, deps).reapOrphanedRuns();
+    expect(deps.scheduleBoundedRetryForRun).not.toHaveBeenCalled();
+    expect((await wakeup(wakeId)).status).toBe("cancelled");
+  });
+
+  it("leaves a native run to its own controller instead of retrying it", async () => {
+    const { deps } = await seedStrandedClaim({ status: "interrupted", errorCode: "server_shutdown_interrupted", finishedAgoMs: SIX_MINUTES_MS,
+      runtimeMode: "native" });
+    await createHeartbeatRecovery(db, deps).reapOrphanedRuns();
+    expect(deps.scheduleBoundedRetryForRun).not.toHaveBeenCalled();
+  });
+
+  // KNOWN GAP (PEN-365, F2): enqueueProcessLossRetry returns null for native
+  // runs, and the sweep reads any null as "declined", so it releases the issue
+  // out from under the native same-run controller.
+  it.fails("does not release the issue of a native run", async () => {
+    const { deps } = await seedStrandedClaim({ status: "interrupted", errorCode: "server_shutdown_interrupted", finishedAgoMs: SIX_MINUTES_MS,
+      runtimeMode: "native" });
+    await createHeartbeatRecovery(db, deps).reapOrphanedRuns();
+    expect(deps.releaseIssueExecutionAndPromote).not.toHaveBeenCalled();
+  });
+
+  it("leaves a chat-completion delivery run to its own outbox retry", async () => {
+    const { deps } = await seedStrandedClaim({ status: "interrupted", errorCode: "server_shutdown_interrupted", finishedAgoMs: SIX_MINUTES_MS,
+      contextSnapshot: { wakeReason: CHAT_COMPLETION_WAKE_REASON, chatCompletionDeliveryIds: [randomUUID()] } });
+    await createHeartbeatRecovery(db, deps).reapOrphanedRuns();
+    expect(deps.scheduleBoundedRetryForRun).not.toHaveBeenCalled();
+  });
+
+  it("skips claimed wakeups of a company that is not active", async () => {
+    const { wakeId, deps } = await seedStrandedClaim({ status: "interrupted", errorCode: "server_shutdown_interrupted", finishedAgoMs: SIX_MINUTES_MS,
+      companyStatus: "paused" });
+    await createHeartbeatRecovery(db, deps).reapOrphanedRuns();
+    expect(deps.scheduleBoundedRetryForRun).not.toHaveBeenCalled();
+    expect((await wakeup(wakeId)).status).toBe("claimed");
   });
 });
