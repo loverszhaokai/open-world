@@ -964,6 +964,14 @@ An accepted interaction supersedes a continuation park recorded before that acce
 
 This keeps the post-decomposition umbrella (§7) on a real waiting path instead of relying on `parentId` rollup, which §6 does not treat as a dependency.
 
+### 9.2a Provider usage limit wait (shared account)
+
+When the instance setting `enableProviderLimitWait` is on, a provider usage limit holds new automated work for every agent on the same provider account, not only the agent that hit it. Agents share an account when they have the same adapter and the same login-selecting adapter env (`HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, API keys); a run's recorded adapter decides which account its evidence belongs to, so a Codex limit never holds Claude agents.
+
+Before any workspace or provider work, a queued automated run is cancelled as `provider_limit_wait` when a recent `provider_quota` failure on its account (within seven days, with no later success on that account) reports a reset that has not passed. The run records the reset and the source run, and schedules one retry of the same wake at the reset through the AI connection wait lane, which does not spend the failure retry budget. A dated reset such as "resets Nov 27, 3am (UTC)" wins over an earlier recovery schedule; with no reported reset the account is tested again after 15 minutes. One hold lasts at most a day before it re-reads the evidence.
+
+After the reset passes, the first run to start is the probe. Other automated wakes wait for it until it fails (new evidence) or has run for five minutes, which proves the allowance is back. Runs a person triggered are never held: on-demand runs, wakes requested by a user, and wakes from a user's comment. Recovering runs, conversation turns, and pool-routed connections are not held either. Turning the setting off restores the previous behavior at once.
+
 ### 9.3 Recovery work classes
 
 Status-only operational recovery can update task liveness, clear bad status, record a disposition, or ask for human or manager intervention. Those wakes must carry guard context such as `allowDeliverableWork: false`, `allowDocumentUpdates: false`, and `resumeRequiresNormalModel: true`. The recovery work class does not select or change the agent model.

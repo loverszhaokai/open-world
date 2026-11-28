@@ -461,6 +461,7 @@ import {
 } from "./recovery/stranded-notice.js";
 
 import { recoveryService } from "./recovery/service.js";
+import { createProviderLimitWait } from "./heartbeat/provider-limit-wait.js";
 import {
   createRunDispatch,
   type PostCommitEffect,
@@ -1749,6 +1750,16 @@ export function heartbeatService(
     return withRunExecutionTiming(runId, () => executeRunAttempt(runId, runOptions));
   }
 
+  const { deferRunForProviderLimit } = createProviderLimitWait(db, {
+    isEnabled: async () => (await instanceSettings.getExperimental()).enableProviderLimitWait === true,
+    setRunStatusIfRunning,
+    setWakeupStatus,
+    appendRunEvent,
+    scheduleBoundedRetryForRun,
+    releaseIssueExecutionAndPromote,
+    finalizeAgentStatus,
+  });
+
   async function executeRunAttempt(
     runId: string,
     runOptions: { nativeLeaseOwner?: string; nativeRestartRecovery?: NativeRestartRecoveryClaim },
@@ -1955,7 +1966,9 @@ export function heartbeatService(
       const dispatchIssueId = readNonEmptyString(parseObject(run.contextSnapshot).issueId);
       const resumingAdmittedConversationTurn = !!runOptions.nativeLeaseOwner
         && typeof run.contextSnapshot?.conversationSessionGeneration === "number";
-      if (dispatchIssueId && isConversation(await getIssueExecutionContext(run.companyId, dispatchIssueId))
+      const dispatchIsConversation = !!dispatchIssueId
+        && isConversation(await getIssueExecutionContext(run.companyId, dispatchIssueId));
+      if (dispatchIsConversation
         && !resumingAdmittedConversationTurn && !(await instanceSettings.getExperimental()).enableAgentChat) {
         await setRunStatus(run.id, "cancelled", { finishedAt: new Date(), error: "Agent Chat is disabled", errorCode: "agent_chat_disabled" });
         await setWakeupStatus(run.wakeupRequestId, "cancelled", { finishedAt: new Date() });
@@ -1963,6 +1976,10 @@ export function heartbeatService(
         await finalizeAgentStatus(agent.id, "cancelled");
         return;
       }
+      if (await deferRunForProviderLimit(run, agent, {
+        resumingAdmittedRun: !!runOptions.nativeLeaseOwner,
+        conversation: dispatchIsConversation,
+      })) return;
       run = await prepareChatCompletionTurn(db, run);
       const preparedConversation = await prepareConversationTurn(db, run);
       run = { ...run, contextSnapshot: preparedConversation.context };

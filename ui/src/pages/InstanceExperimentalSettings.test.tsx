@@ -113,6 +113,7 @@ function defaultExperimentalSettings(): InstanceExperimentalSettingsPayload {
     enablePaperclipDeveloperMode: false,
     enableSimplifiedEnglishInteractions: false,
     enableFirstTaskPlanProposal: false,
+    enableProviderLimitWait: false,
     enableSmokeLab: false,
     autoRestartDevServerWhenIdle: false,
     enableWorkspaceBranchReconcileForward: true,

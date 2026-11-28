@@ -396,6 +396,14 @@ export const INSTANCE_FEATURE_CATALOG: Record<InstanceFeatureKey, FeatureCatalog
     cloudDefault: false,
     selfHostedDefault: false,
   },
+  enableProviderLimitWait: {
+    title: "Wait for provider usage limit resets",
+    description:
+      "After a provider reports an exhausted usage limit, hold automated wakes for every agent on the same account until the reported reset, then let one run test it. Runs a person triggers still start.",
+    tier: "managed",
+    cloudDefault: false,
+    selfHostedDefault: false,
+  },
 };
 
 export const INSTANCE_FEATURE_KEYS = Object.keys(INSTANCE_FEATURE_CATALOG).sort() as InstanceFeatureKey[];
