@@ -266,6 +266,16 @@ describeEmbeddedPostgres("merged Muse migration histories", () => {
     };
   }
 
+  // Later migrations may add nullable columns (e.g. issues.accepted_at); retained values must not change and added columns stay null.
+  function expectRetainedRows(after: Record<string, Record<string, unknown> | null>, before: Record<string, Record<string, unknown> | null>) {
+    for (const [table, row] of Object.entries(before)) {
+      if (!row) { expect(after[table]).toBeNull(); continue; }
+      const added = Object.keys(after[table]!).filter(key => !(key in row));
+      expect(Object.fromEntries(Object.keys(row).map(key => [key, after[table]![key]]))).toEqual(row);
+      expect(Object.fromEntries(added.map(key => [key, after[table]![key]]))).toEqual(Object.fromEntries(added.map(key => [key, null])));
+    }
+  }
+
   it.each(["fresh", "master0346", "muse0348"] as const)("migrates %s through the normal loader without rewriting historical receipts", async baseline => {
     const referenceUrl = await createTempDatabase();
     const adminUrl = new URL(referenceUrl), databaseName = `merged_muse_${baseline.toLowerCase()}`;
@@ -319,7 +329,7 @@ describeEmbeddedPostgres("merged Muse migration histories", () => {
         const currentHash = await migrationHash(entry.file);
         expect(afterHistory.filter(row => row.hash === currentHash)).toHaveLength(1);
       }
-      if (retainedRows) expect(await retainedRows()).toEqual(beforeRows);
+      if (retainedRows) expectRetainedRows(await retainedRows(), beforeRows!);
       const indexes = await sql`
         SELECT c.relname, i.indisvalid, i.indisready, pg_get_indexdef(c.oid) AS definition
         FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -336,7 +346,7 @@ describeEmbeddedPostgres("merged Muse migration histories", () => {
       expect((await inspectMigrations(connectionString)).status).toBe("upToDate");
       expect(await historyRows(sql)).toEqual(afterHistory);
       expect(await schemaShape(sql)).toEqual(finalShape);
-      if (retainedRows) expect(await retainedRows()).toEqual(beforeRows);
+      if (retainedRows) expectRetainedRows(await retainedRows(), beforeRows!);
     } finally {
       await Promise.all([sql.end(), reference.end()]);
     }
