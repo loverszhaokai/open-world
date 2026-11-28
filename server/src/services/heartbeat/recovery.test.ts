@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "@paperclipai/db";
-import { agents, companies, createDb, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS, environments, environmentLeases, heartbeatRuns, issueRecoveryActions, issues, nativeRunFinalizations } from "@paperclipai/db";
+import { agents, agentWakeupRequests, companies, createDb, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS, environments, environmentLeases, heartbeatRuns, issueRecoveryActions, issues, nativeRunFinalizations } from "@paperclipai/db";
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../../__tests__/helpers/embedded-postgres.js";
 import { classifyEnvironmentCapabilities, environmentRuntimeService } from "../environment-runtime.js";
 import { environmentService } from "../environments.js";
@@ -655,5 +655,135 @@ describePostgres("heartbeat recovery module ownership", () => {
     settle();
     await Promise.all([...deps.activeRunExecutionPromises]);
     await vi.waitFor(() => expect(deps.activeRunExecutionPromises.size).toBe(0));
+  });
+});
+
+// beda53b5f5: the reaper's tail sweep hands a wakeup still "claimed" after its
+// run reached a terminal state to the shared bounded retry. These pin which
+// terminal runs it may resume, and that re-running the sweep does not requeue.
+describePostgres("heartbeat recovery stranded claimed wakeup sweep", () => {
+  let db: Db;
+  let database: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
+  beforeAll(async () => {
+    database = await startEmbeddedPostgresTestDatabase("paperclip-heartbeat-recovery-stranded-claims-");
+    db = createDb(database.connectionString);
+  }, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS);
+  afterAll(async () => { await database?.cleanup(); });
+  afterEach(async () => {
+    await db.delete(heartbeatRuns);
+    await db.delete(agentWakeupRequests);
+    await db.delete(issues);
+    await db.delete(agents);
+    await db.delete(companies);
+  });
+
+  const SIX_MINUTES_MS = 6 * 60_000;
+
+  // Completion stamps this on every non-succeeded conversation-adapter run
+  // (and on acknowledged cancellations), which is what lets the legacy
+  // reconciliation guard hand the run to a retry instead of holding it.
+  const CONTINUATION = { conversationContinuation: "continue_conversation_v1" };
+
+  async function seedStrandedClaim(input: { status: string; errorCode: string | null; finishedAgoMs: number; resultJson?: Record<string, unknown> | null }) {
+    const companyId = randomUUID(), agentId = randomUUID(), issueId = randomUUID(), wakeId = randomUUID(), runId = randomUUID();
+    const endedAt = new Date(Date.now() - input.finishedAgoMs);
+    await db.insert(companies).values({ id: companyId, name: "Recovery", issuePrefix: `T${companyId.slice(0, 6)}` });
+    const [agent] = await db.insert(agents).values({ id: agentId, companyId, name: "Recovery", role: "engineer", adapterType: "claude_local" }).returning();
+    await db.insert(issues).values({ id: issueId, companyId, title: "Stranded claim", status: "in_progress", assigneeAgentId: agentId });
+    await db.insert(agentWakeupRequests).values({ id: wakeId, companyId, agentId, source: "assignment", status: "claimed",
+      runId, claimedAt: endedAt, updatedAt: endedAt });
+    const [run] = await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, issueId, wakeupRequestId: wakeId,
+      invocationSource: "assignment", status: input.status, errorCode: input.errorCode, runtimeMode: "legacy",
+      resultJson: input.resultJson === undefined ? CONTINUATION : input.resultJson,
+      finishedAt: endedAt, updatedAt: endedAt }).returning();
+    const deps = callbacks(db);
+    deps.getAgent.mockImplementation(async id => (id === agent.id ? agent : null));
+    deps.scheduleBoundedRetryForRun.mockImplementation(async source => ({ outcome: "scheduled", run: { ...source, id: randomUUID(), status: "scheduled_retry" } }) as never);
+    return { run, wakeId, deps };
+  }
+
+  async function wakeup(id: string) {
+    return (await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, id)))[0];
+  }
+
+  it("hands a claimed wakeup whose run ended past the grace window to the bounded retry", async () => {
+    const { run, wakeId, deps } = await seedStrandedClaim({ status: "interrupted", errorCode: "server_shutdown_interrupted", finishedAgoMs: SIX_MINUTES_MS });
+    await createHeartbeatRecovery(db, deps).reapOrphanedRuns();
+    expect(deps.scheduleBoundedRetryForRun).toHaveBeenCalledOnce();
+    expect(deps.scheduleBoundedRetryForRun).toHaveBeenCalledWith(expect.objectContaining({ id: run.id }), expect.objectContaining({ id: run.agentId }), expect.anything());
+    expect(deps.releaseIssueExecutionAndPromote).not.toHaveBeenCalled();
+    expect(await wakeup(wakeId)).toMatchObject({ status: "failed", error: "server_shutdown_interrupted" });
+  });
+
+  it("releases the issue instead when the bounded retry declines", async () => {
+    const { run, wakeId, deps } = await seedStrandedClaim({ status: "interrupted", errorCode: "server_shutdown_interrupted", finishedAgoMs: SIX_MINUTES_MS });
+    deps.scheduleBoundedRetryForRun.mockResolvedValue({ outcome: "retry_exhausted", retryReason: "transient_failure", attempt: 1, maxAttempts: 0 } as never);
+    await createHeartbeatRecovery(db, deps).reapOrphanedRuns();
+    expect(deps.releaseIssueExecutionAndPromote).toHaveBeenCalledOnce();
+    expect(deps.releaseIssueExecutionAndPromote).toHaveBeenCalledWith(expect.objectContaining({ id: run.id }));
+    expect((await wakeup(wakeId)).status).toBe("failed");
+  });
+
+  it("leaves a run that ended inside the grace window to completeRun's own settlement", async () => {
+    const { wakeId, deps } = await seedStrandedClaim({ status: "failed", errorCode: "process_lost", finishedAgoMs: 60_000 });
+    await createHeartbeatRecovery(db, deps).reapOrphanedRuns();
+    expect(deps.scheduleBoundedRetryForRun).not.toHaveBeenCalled();
+    expect((await wakeup(wakeId)).status).toBe("claimed");
+  });
+
+  // KNOWN GAP (PEN-365): the sweep's filter admits "cancelled", and neither
+  // enqueueProcessLossRetry nor scheduleBoundedRetryForRun checks run.status.
+  // An unacknowledged cancel is still held by the legacy reconciliation guard
+  // (above), but an acknowledged one carries the continuation policy, so if
+  // its wakeup settlement did not land (hard kill between the cancel CAS and
+  // setWakeupStatus, or a settle slower than the window) the sweep resumes it. Marked `it.fails` so the gate stays green; it turns red,
+  // and should become a plain `it`, once the sweep stops retrying cancellations.
+  it("holds an unacknowledged cancellation for reconciliation instead of retrying it", async () => {
+    const { run, wakeId, deps } = await seedStrandedClaim({ status: "cancelled", errorCode: "cancelled", finishedAgoMs: SIX_MINUTES_MS,
+      resultJson: { executionCancellation: { state: "requested" } } });
+    await createHeartbeatRecovery(db, deps).reapOrphanedRuns();
+    expect(deps.scheduleBoundedRetryForRun).not.toHaveBeenCalled();
+    expect(deps.releaseIssueExecutionAndPromote).toHaveBeenCalledWith(expect.objectContaining({ id: run.id }));
+    expect((await wakeup(wakeId)).status).toBe("failed");
+  });
+
+  it.fails("does not retry an acknowledged cancellation whose claimed wakeup outlived the grace window", async () => {
+    const { deps } = await seedStrandedClaim({ status: "cancelled", errorCode: "cancelled", finishedAgoMs: SIX_MINUTES_MS,
+      resultJson: { ...CONTINUATION, executionCancellation: { state: "acknowledged" } } });
+    await createHeartbeatRecovery(db, deps).reapOrphanedRuns();
+    expect(deps.scheduleBoundedRetryForRun).not.toHaveBeenCalled();
+  });
+
+  // KNOWN GAP (PEN-365): completeRun writes the terminal "failed" status, then
+  // awaits cost accounting and liveness, then settles the wakeup, and only
+  // after that schedules its own bounded retry (run-completion.ts setWakeupStatus
+  // → scheduleBoundedRetryForRun). If that tail takes longer than the window,
+  // this sweep schedules a retry and completeRun schedules a second one; for a
+  // non-transient failure completeRun would have scheduled none. The sweep
+  // cannot tell this apart from a hard kill by status/updatedAt alone.
+  it.fails("does not add a retry for a normally failed run whose settlement ran past the grace window", async () => {
+    const { deps } = await seedStrandedClaim({ status: "failed", errorCode: "adapter_failed", finishedAgoMs: SIX_MINUTES_MS });
+    await createHeartbeatRecovery(db, deps).reapOrphanedRuns();
+    expect(deps.scheduleBoundedRetryForRun).not.toHaveBeenCalled();
+  });
+
+  it("does not requeue on a repeated sweep", async () => {
+    const { wakeId, deps } = await seedStrandedClaim({ status: "interrupted", errorCode: "server_shutdown_interrupted", finishedAgoMs: SIX_MINUTES_MS });
+    const recovery = createHeartbeatRecovery(db, deps);
+    await recovery.reapOrphanedRuns();
+    await recovery.reapOrphanedRuns();
+    await createHeartbeatRecovery(db, deps).reapOrphanedRuns();
+    expect(deps.scheduleBoundedRetryForRun).toHaveBeenCalledOnce();
+    expect((await wakeup(wakeId)).status).toBe("failed");
+  });
+
+  it("keeps a settlement that won the race instead of overwriting it", async () => {
+    const { wakeId, deps } = await seedStrandedClaim({ status: "interrupted", errorCode: "server_shutdown_interrupted", finishedAgoMs: SIX_MINUTES_MS });
+    deps.scheduleBoundedRetryForRun.mockImplementation(async source => {
+      await db.update(agentWakeupRequests).set({ status: "completed" }).where(eq(agentWakeupRequests.id, wakeId));
+      return { outcome: "scheduled", run: { ...source, id: randomUUID(), status: "scheduled_retry" } } as never;
+    });
+    await createHeartbeatRecovery(db, deps).reapOrphanedRuns();
+    expect((await wakeup(wakeId)).status).toBe("completed");
   });
 });
