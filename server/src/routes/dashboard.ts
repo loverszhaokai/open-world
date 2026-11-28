@@ -6,6 +6,7 @@ import {
   MAX_WINDOW_WEEKS,
   recoveryObservabilityService,
 } from "../services/recovery-observability.js";
+import { acceptedSignalsService } from "../services/accepted-signals.js";
 import { assertCompanyAccess } from "./authz.js";
 
 function parsePositiveNumber(
@@ -19,10 +20,19 @@ function parsePositiveNumber(
   return max != null ? Math.min(parsed, max) : parsed;
 }
 
+/** null when absent, undefined when present but not a valid date. */
+function parseDate(value: unknown): Date | null | undefined {
+  if (value === undefined || value === "") return null;
+  if (typeof value !== "string") return undefined;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? undefined : parsed;
+}
+
 export function dashboardRoutes(db: Db) {
   const router = Router();
   const svc = dashboardService(db);
   const recoveryObservability = recoveryObservabilityService(db);
+  const acceptedSignals = acceptedSignalsService(db);
 
   router.get("/companies/:companyId/dashboard", async (req, res) => {
     const companyId = req.params.companyId as string;
@@ -43,6 +53,24 @@ export function dashboardRoutes(db: Db) {
       weeks,
       thresholdPercent,
     });
+    res.json(report);
+  });
+
+  // PEN-255: record-only "accepted" signal for user-created issues.
+  router.get("/companies/:companyId/accepted-signals", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    const creatorUserId =
+      typeof req.query.creatorUserId === "string" && req.query.creatorUserId.length > 0
+        ? req.query.creatorUserId
+        : null;
+    const doneSince = parseDate(req.query.doneSince);
+    const doneUntil = parseDate(req.query.doneUntil);
+    if (doneSince === undefined || doneUntil === undefined) {
+      res.status(400).json({ error: "doneSince/doneUntil must be ISO dates" });
+      return;
+    }
+    const report = await acceptedSignals.report(companyId, { creatorUserId, doneSince, doneUntil });
     res.json(report);
   });
 
