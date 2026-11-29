@@ -114,6 +114,8 @@ export interface TaskSidePanelProps {
   documentDeepLink?: { requestId: number; documentKey: string } | null;
   /** A new durable output asks the host to reveal this tab once. */
   artifactsOpenRequestId?: number;
+  /** Bring the Artifacts tab to the front for this request (a user click, not an arrival). */
+  artifactsOpenRequestActivate?: boolean;
   onArtifactsOpened?: (requestId: number) => void;
   onRequestClose?: () => void;
   streamlinedTabs?: boolean;
@@ -258,6 +260,7 @@ export function TaskSidePanel({
   fileTabsEnabled,
   documentDeepLink,
   artifactsOpenRequestId,
+  artifactsOpenRequestActivate = false,
   onArtifactsOpened,
   onRequestClose,
   streamlinedTabs = false,
@@ -464,9 +467,14 @@ export function TaskSidePanel({
     handledArtifactsRequestRef.current = artifactsOpenRequestId;
     // Background outputs add a discoverable tab without interrupting the
     // current document, file, or launcher. Opening the pane is a user action.
-    controller.openTab(taskPanelArtifactsTab(), false);
+    if (artifactsOpenRequestActivate) {
+      userInteractedRef.current = true;
+      setLauncherOpen(false);
+      if (viewer.state || viewer.browse) viewer.close();
+    }
+    controller.openTab(taskPanelArtifactsTab(), artifactsOpenRequestActivate);
     onArtifactsOpened?.(artifactsOpenRequestId);
-  }, [artifactsOpenRequestId, controller.openTab, onArtifactsOpened]);
+  }, [artifactsOpenRequestId, artifactsOpenRequestActivate, controller.openTab, onArtifactsOpened]);
 
   useEffect(() => {
     if (!openAttachment) return;

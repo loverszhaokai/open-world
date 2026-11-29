@@ -474,6 +474,20 @@ describe("OrgChart collapsing", () => {
     expect(navigateMock).toHaveBeenCalledWith("/agents/ceo");
   });
 
+  it("shows a status legend in the same hues as the card dots", async () => {
+    await render();
+
+    const legend = container.querySelector("[data-org-status-legend]");
+    expect(legend?.textContent).toBe("RunningIdlePausedError");
+    const swatches = Array.from(legend?.querySelectorAll<HTMLElement>("span[aria-hidden]") ?? []);
+    expect(swatches.map((swatch) => swatch.style.backgroundColor)).toEqual([
+      "var(--status-agent-running)",
+      "var(--status-agent-idle)",
+      "var(--status-agent-paused)",
+      "var(--status-agent-error)",
+    ]);
+  });
+
   it("omits the toggle on a leaf card", async () => {
     await render();
 

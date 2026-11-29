@@ -328,6 +328,7 @@ import {
   successfulRunHandoffActivityTone,
 } from "../lib/successful-run-handoff";
 import { hasAssignedBacklogBlocker } from "../lib/issue-blockers";
+import { selectArtifactAttachments } from "../lib/issue-artifacts";
 import {
   Activity as ActivityIcon,
   AlertTriangle,
@@ -337,6 +338,7 @@ import {
   ChevronRight,
   Copy,
   EyeOff,
+  FileText,
   ScanEye,
   Flag,
   FileCode2,
@@ -354,6 +356,7 @@ import { IssuePrivacyActions } from "@/components/IssuePrivacyActions";
 import type { ShareSheetImplicitPrincipal } from "@/components/IssueShareSheet";
 import {
   deriveOriginatingActor,
+  isArtifactReviewDocumentKey,
   isClosedIsolatedExecutionWorkspace,
   ISSUE_CONTINUATION_SUMMARY_DOCUMENT_KEY,
   ONBOARDING_FIRST_TASK_ORIGIN_KIND,
@@ -3143,6 +3146,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     issueId: string;
     requestId: number;
     handled?: boolean;
+    activate?: boolean;
   } | null>(null);
   const [openAttachment, setOpenAttachment] = useState<{ issueId: string; id: string; title: string; requestId: number } | null>(null);
   const [openSkill, setOpenSkill] = useState<{ id: string; name: string } | null>(null);
@@ -3892,6 +3896,17 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       requestId: (previous?.requestId ?? 0) + 1,
     }));
   }, [issue?.id]);
+  // Header "Docs / Attachments" chips: a user click, so the Artifacts tab comes to the front.
+  const openArtifactsFromHeader = useCallback(() => {
+    if (!issue?.id) return;
+    setArtifactsOpenRequest((previous) => ({
+      issueId: issue.id,
+      requestId: (previous?.requestId ?? 0) + 1,
+      activate: true,
+    }));
+    openTaskSidePanel();
+    if (isMobile) setMobilePropsOpen(true);
+  }, [issue?.id, openTaskSidePanel, isMobile]);
   const handleArtifactsOpened = useCallback((requestId: number) => {
     setArtifactsOpenRequest((request) => request?.requestId === requestId
       ? { ...request, handled: true } : request);
@@ -5998,6 +6013,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
             tasksTab={resolvedTasksTab}
             artifactsOpenRequestId={!isMobile && !artifactsOpenRequest?.handled && artifactsOpenRequest?.issueId === panelIssue.id
               ? artifactsOpenRequest.requestId : undefined}
+            artifactsOpenRequestActivate={artifactsOpenRequest?.activate}
             onArtifactsOpened={handleArtifactsOpened}
           />
         </IssueGalleryContext.Provider>,
@@ -7227,6 +7243,50 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       />
     ) : null;
 
+  // Same counting rules as the Artifacts tab, so the chip number matches what opens.
+  const headerDocumentCount = (issue.documentSummaries ?? []).filter(
+    (doc) => !isArtifactReviewDocumentKey(doc.key),
+  ).length;
+  const headerAttachmentCount = selectArtifactAttachments(attachments, workProducts).length;
+  const revealIssueArtifacts = (anchorSelector: string) => {
+    if (taskChatShellEnabled) {
+      openArtifactsFromHeader();
+      return;
+    }
+    document.querySelector(anchorSelector)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+  const artifactChipClass =
+    "inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-ring focus-visible:ring-(length:--rad-3) focus-visible:outline-none";
+  const issueArtifactChips =
+    headerDocumentCount > 0 || headerAttachmentCount > 0 ? (
+      <div data-testid="issue-artifact-chips" className="flex items-center gap-1.5">
+        {headerDocumentCount > 0 ? (
+          <button
+            type="button"
+            data-testid="issue-documents-chip"
+            className={artifactChipClass}
+            onClick={() => revealIssueArtifacts('[id^="document-"]')}
+            title="Open documents"
+          >
+            <FileText className="h-3 w-3" aria-hidden />
+            Docs <span className="tabular-nums">{headerDocumentCount}</span>
+          </button>
+        ) : null}
+        {headerAttachmentCount > 0 ? (
+          <button
+            type="button"
+            data-testid="issue-attachments-chip"
+            className={artifactChipClass}
+            onClick={() => revealIssueArtifacts('[id^="attachment-"]')}
+            title="Open attachments"
+          >
+            <Paperclip className="h-3 w-3" aria-hidden />
+            Attachments <span className="tabular-nums">{headerAttachmentCount}</span>
+          </button>
+        ) : null}
+      </div>
+    ) : null;
+
   const issueStatusControl = (
     <StatusIcon
       status={issue.status} externalConversationState={issue.externalConversationState}
@@ -7384,6 +7444,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
             Blocked by parked work
           </Badge>
         ) : null}
+
+        {issueArtifactChips}
 
         {/* Project reads as a tile plus a name, matching the project rows in
               the sidebar and the Projects list rather than a bare outline
@@ -8590,6 +8652,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                     tasksTab={resolvedTasksTab}
                     artifactsOpenRequestId={isMobile && !artifactsOpenRequest?.handled && artifactsOpenRequest?.issueId === issue.id
                       ? artifactsOpenRequest.requestId : undefined}
+                    artifactsOpenRequestActivate={artifactsOpenRequest?.activate}
                     onArtifactsOpened={handleArtifactsOpened}
                     onAttachmentOpened={handleAttachmentOpened}
                     openAttachment={openAttachment?.issueId === issue.id ? openAttachment : null}

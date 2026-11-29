@@ -2293,6 +2293,37 @@ describe("IssueDetail", () => {
     });
   });
 
+  it("opens Artifacts in front from the header Docs chip", async () => {
+    mockIssuesApi.get.mockResolvedValue(createIssue({
+      documentSummaries: [{
+        id: "plan-doc", companyId: "company-1", issueId: "issue-1",
+        key: "plan", title: "Plan", format: "markdown",
+        latestRevisionId: "revision-1", latestRevisionNumber: 1,
+        createdByAgentId: "agent-1", createdByUserId: null,
+        updatedByAgentId: "agent-1", updatedByUserId: null,
+        lockedAt: null, lockedByAgentId: null, lockedByUserId: null,
+        createdAt: new Date(), updatedAt: new Date(),
+      }],
+    }));
+    await act(async () => {
+      renderIssueView();
+    });
+    let chip: HTMLButtonElement | null = null;
+    await waitForAssertion(() => {
+      chip = document.querySelector<HTMLButtonElement>('[data-testid="issue-documents-chip"]');
+      expect(chip?.textContent).toBe("Docs 1");
+    });
+    expect(document.querySelector('[data-testid="issue-attachments-chip"]')).toBeNull();
+    mockSetPanelVisible.mockClear();
+    act(() => chip!.click());
+    await waitForAssertion(() => {
+      expect(mockSetPanelVisible).toHaveBeenCalledWith(true);
+      const props = mockOpenPanel.mock.calls.at(-1)?.[0]?.props.children?.props;
+      expect(props?.artifactsOpenRequestActivate).toBe(true);
+      expect(props?.artifactsOpenRequestId).toBeGreaterThan(0);
+    });
+  });
+
   it.each([false, true])("registers new artifacts without opening a closed panel (mobile: %s)", async (isMobile) => {
     mockSidebarState.isMobile = isMobile;
     mockLocation.state = createIssueDetailLocationState("Inbox", "/inbox/mine", "inbox");

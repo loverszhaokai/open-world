@@ -7,6 +7,7 @@ import { useCompany } from "../context/CompanyContext";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { queryKeys } from "../lib/queryKeys";
 import { agentUrl, cn } from "../lib/utils";
+import { agentStatusLabel, agentStatusLegend, agentStatusVar, agentStatusVarDefault } from "../lib/status-colors";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "../components/EmptyState";
@@ -205,19 +206,14 @@ function touchCenter(a: React.Touch, b: React.Touch, container: HTMLDivElement):
   };
 }
 
-// ── Status dot colors (raw hex for SVG) ─────────────────────────────────
+// ── Status dot colors ─────────────────────────────────
 
 import { agentDisplayAdapterType, getAdapterLabel } from "../adapters/adapter-display-registry";
 
-const statusDotColor: Record<string, string> = {
-  running: "var(--hex-22d3ee)",
-  active: "var(--hex-4ade80)",
-  paused: "var(--hex-facc15)",
-  idle: "var(--hex-facc15)",
-  error: "var(--hex-f87171)",
-  terminated: "var(--hex-a3a3a3)",
-};
-const defaultDotColor = "var(--hex-a3a3a3)";
+/** Same `--status-agent-*` hues as the roster's status chip, so both views agree. */
+function statusDotColor(status: string): string {
+  return `var(${agentStatusVar[status] ?? agentStatusVarDefault})`;
+}
 
 // ── Main component ──────────────────────────────────────────────────────
 
@@ -709,6 +705,19 @@ export function OrgChart({ orgTree: providedOrgTree, agents: providedAgents, emb
           </button>
         </div>
 
+        {/* Status legend — decodes the dot on each card. */}
+        <div
+          data-org-status-legend
+          className="absolute bottom-3 left-3 z-10 flex flex-wrap items-center gap-x-3 gap-y-1 rounded border border-border bg-background/90 px-2 py-1 text-(length:--text-micro) text-muted-foreground"
+        >
+          {agentStatusLegend.map(({ status, label }) => (
+            <span key={status} className="flex items-center gap-1">
+              <span aria-hidden className="h-2 w-2 rounded-full" style={{ backgroundColor: statusDotColor(status) }} />
+              {label}
+            </span>
+          ))}
+        </div>
+
         {/* SVG layer for edges */}
         <svg
           className="absolute inset-0 pointer-events-none"
@@ -749,7 +758,7 @@ export function OrgChart({ orgTree: providedOrgTree, agents: providedAgents, emb
         >
           {allNodes.map((node) => {
             const agent = agentMap.get(node.id);
-            const dotColor = statusDotColor[node.status] ?? defaultDotColor;
+            const dotColor = statusDotColor(node.status);
             // A card is expandable when it still has reports in the full tree:
             // either they are drawn below it, or collapse is hiding them.
             const isExpanded = expanded.has(node.id);
@@ -814,6 +823,7 @@ export function OrgChart({ orgTree: providedOrgTree, agents: providedAgents, emb
                     <span
                       className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-card"
                       style={{ backgroundColor: dotColor }}
+                      title={agentStatusLabel(node.status)}
                     />
                   </div>
                   {/* Name + role + adapter type */}

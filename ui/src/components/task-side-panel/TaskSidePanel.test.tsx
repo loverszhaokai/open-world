@@ -393,6 +393,13 @@ describe("TaskSidePanel", () => {
     expect(container.querySelectorAll('[data-side-panel-tab-target="artifacts"]')).toHaveLength(1);
   });
 
+  it("brings Artifacts to the front for a user-initiated request", async () => {
+    await render(panel());
+    await act(async () => container.querySelector<HTMLButtonElement>("#side-panel-tab-properties")?.click());
+    await render(panel({ artifactsOpenRequestId: 1, artifactsOpenRequestActivate: true }));
+    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain("Artifacts");
+  });
+
   it("reopens a dismissed Artifacts tab only for a new arrival", async () => {
     await render(panel({ artifactsOpenRequestId: 1 }));
     await act(async () => container.querySelector<HTMLButtonElement>("#side-panel-tab-artifacts")?.click());
