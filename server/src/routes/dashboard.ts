@@ -8,6 +8,7 @@ import {
 } from "../services/recovery-observability.js";
 import { acceptedSignalsService } from "../services/accepted-signals.js";
 import { teamUtilizationService } from "../services/team-utilization.js";
+import { okrProgressService } from "../services/okr-progress.js";
 import { issueReadSqlCondition } from "../services/authorization.js";
 import { assertCompanyAccess } from "./authz.js";
 
@@ -35,6 +36,7 @@ export function dashboardRoutes(db: Db) {
   const svc = dashboardService(db);
   const recoveryObservability = recoveryObservabilityService(db);
   const teamUtilization = teamUtilizationService(db);
+  const okrProgress = okrProgressService(db);
   const acceptedSignals = acceptedSignalsService(db);
 
   router.get("/companies/:companyId/dashboard", async (req, res) => {
@@ -84,6 +86,18 @@ export function dashboardRoutes(db: Db) {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
     const report = await teamUtilization.report(companyId, {
+      readCondition: await issueReadSqlCondition(db, req.actor),
+    });
+    res.json(report);
+  });
+
+  // OKR progress (PEN-446). Same company gate; the two source documents are
+  // looked up through the issue read condition, so a caller who can't open
+  // the issue gets "missing" instead of its contents.
+  router.get("/companies/:companyId/dashboard/okr-progress", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    const report = await okrProgress.report(companyId, {
       readCondition: await issueReadSqlCondition(db, req.actor),
     });
     res.json(report);

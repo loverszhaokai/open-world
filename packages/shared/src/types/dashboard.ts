@@ -101,3 +101,71 @@ export interface TeamUtilizationReport {
   /** Why today fails, one entry per failed condition. */
   gaps: string[];
 }
+
+/** A Markdown table lifted out of a report document, cells as plain text. */
+export interface OkrProgressTable {
+  headers: string[];
+  rows: string[][];
+}
+
+/** Where a block's numbers came from; `href` opens the document on its issue. */
+export interface OkrProgressSource {
+  issueId: string;
+  identifier: string | null;
+  issueTitle: string;
+  documentKey: string;
+  href: string;
+}
+
+/**
+ * - `ok`: parsed against the header contract.
+ * - `missing`: no source issue/document yet (nothing to link to, or only the issue).
+ * - `unparsed`: the document exists but doesn't match the contract; show the link.
+ */
+export type OkrProgressBlockState = "ok" | "missing" | "unparsed";
+
+interface OkrProgressBlockBase {
+  state: OkrProgressBlockState;
+  source: OkrProgressSource | null;
+  /** When the numbers were read (ISO); null when unknown. */
+  readAt: string | null;
+  /** Older than `staleAfterHours`. */
+  stale: boolean;
+  /** Why `unparsed`/`missing`, in one line. */
+  note: string | null;
+}
+
+/** O2 (platform): the iteration bot's latest "OKR 仪表盘" report. */
+export interface OkrProgressPlatformBlock extends OkrProgressBlockBase {
+  main: OkrProgressTable | null;
+  auxiliary: OkrProgressTable | null;
+  /** First paragraph under "## 建议". */
+  suggestion: string | null;
+}
+
+/** O1 (user acquisition): HoPG's `o1-daily` document. */
+export interface OkrProgressAcquisitionBlock extends OkrProgressBlockBase {
+  table: OkrProgressTable | null;
+}
+
+export interface OkrProgressGoal {
+  id: string;
+  title: string;
+  status: string;
+  ownerAgentId: string | null;
+  ownerName: string | null;
+}
+
+export interface OkrProgressObjective extends OkrProgressGoal {
+  key: "O1" | "O2";
+  keyResults: OkrProgressGoal[];
+}
+
+export interface OkrProgressReport {
+  generatedAt: string;
+  staleAfterHours: number;
+  o2: OkrProgressPlatformBlock;
+  o1: OkrProgressAcquisitionBlock;
+  /** Live from the goals table, so always current. */
+  objectives: OkrProgressObjective[];
+}
