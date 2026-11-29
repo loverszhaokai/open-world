@@ -468,6 +468,19 @@ function dateFromTimeZoneWallClock(input: {
   return candidate;
 }
 
+// Claude shows the reset to the minute or hour ("resets 3am") and the real
+// reset lands a few seconds later, so a retry at the reset time can still be
+// refused with the same, now just-passed, time. That means "reset is
+// happening now", not "tomorrow": retry shortly instead of waiting a day.
+export const CLAUDE_RESET_JUST_PASSED_WINDOW_MS = 15 * 60 * 1000;
+export const CLAUDE_RESET_JUST_PASSED_RETRY_DELAY_MS = 5 * 60 * 1000;
+
+function justPassedResetRetryAt(resetAt: Date, now: Date): Date | null {
+  const pastMs = now.getTime() - resetAt.getTime();
+  if (pastMs < 0 || pastMs > CLAUDE_RESET_JUST_PASSED_WINDOW_MS) return null;
+  return new Date(now.getTime() + CLAUDE_RESET_JUST_PASSED_RETRY_DELAY_MS);
+}
+
 function nextClockTimeInTimeZone(input: {
   now: Date;
   hour: number;
@@ -489,6 +502,8 @@ function nextClockTimeInTimeZone(input: {
   if (!retryAt) return null;
 
   if (retryAt.getTime() <= input.now.getTime()) {
+    const justPassed = justPassedResetRetryAt(retryAt, input.now);
+    if (justPassed) return justPassed;
     const nextDay = new Date(Date.UTC(nowParts.year, nowParts.month - 1, nowParts.day + 1, 0, 0, 0, 0));
     retryAt = dateFromTimeZoneWallClock({
       year: nextDay.getUTCFullYear(),
@@ -529,6 +544,8 @@ function parseClaudeResetClockTime(clockText: string, now: Date, timeZoneHint?: 
   const retryAt = new Date(now);
   retryAt.setHours(hour24, minute, 0, 0);
   if (retryAt.getTime() <= now.getTime()) {
+    const justPassed = justPassedResetRetryAt(retryAt, now);
+    if (justPassed) return justPassed;
     retryAt.setDate(retryAt.getDate() + 1);
   }
   return retryAt;

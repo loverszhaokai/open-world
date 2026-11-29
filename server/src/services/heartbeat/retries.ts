@@ -414,6 +414,9 @@ export function createHeartbeatRetries(db: Db, dependencies: HeartbeatRetryDepen
       wakeReason?: string;
       maxAttempts?: number;
       delayMs?: number;
+      // The caller already waited for the source run's retryNotBefore (or a
+      // person asked to retry now), so the retry is due at delayMs.
+      ignoreRetryNotBefore?: boolean;
     },
   ) {
     if (await hasCaseHandoffForRun(run)) return { outcome: "not_scheduled" as const,
@@ -477,7 +480,9 @@ export function createHeartbeatRetries(db: Db, dependencies: HeartbeatRetryDepen
       transientRecovery?.errorFamily === "transient_upstream"
         ? resolveCodexTransientFallbackMode(nextAttempt)
         : null;
-    const transientRetryNotBefore = transientRecovery?.retryNotBefore ?? null;
+    const transientRetryNotBefore = opts?.ignoreRetryNotBefore
+      ? null
+      : (transientRecovery?.retryNotBefore ?? null);
     const contextSnapshot = parseObject(run.contextSnapshot);
     // A retry inherits the durable authorization scope of its source run. Do
     // not promote an untrusted or legacy contextSnapshot.issueId into a new

@@ -185,6 +185,35 @@ describe("classifyAdapterFailureForRecovery", () => {
   });
 
   it.each([
+    ["clock, UTC", "You've hit your session limit · resets 2:26am (UTC)"],
+    ["clock, no zone", "You've hit your session limit · resets 2:26am"],
+    ["dated", "You've hit your weekly limit · resets Nov 24, 2:26am (UTC)"],
+  ])("retries in 5 minutes when the reset minute has just passed (%s)", (_label, error) => {
+    // PEN-263 drill C2: refused at 02:26:06 with the same 2:26 reset. The
+    // clock reset used to roll to tomorrow and the dated one to the 1h default.
+    const now = new Date("2026-11-24T02:26:06.000Z");
+    expect(classifyAdapterFailureForRecovery({
+      errorCode: "provider_quota",
+      error: `ACP agent reported a terminal limit failure.\n${error}`,
+      resultJson: { errorFamily: "provider_quota" },
+    }, now)).toEqual({
+      kind: "provider_quota",
+      retryAt: new Date("2026-11-24T02:31:06.000Z"),
+      parsedResetTime: true,
+    });
+  });
+
+  it("rolls a clock reset to the next day once it is more than 15 minutes old", () => {
+    expect(classifyAdapterFailureForRecovery({
+      errorCode: "provider_quota",
+      error: "You've hit your session limit · resets 2:26am (UTC)",
+      resultJson: null,
+    }, new Date("2026-11-24T02:41:01.000Z"))).toMatchObject({
+      retryAt: new Date("2026-11-25T02:26:00.000Z"),
+    });
+  });
+
+  it.each([
     "model_not_found: requested model does not exist",
     "No API credentials were found for this provider",
     "API key is not set",

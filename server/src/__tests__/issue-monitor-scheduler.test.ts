@@ -505,6 +505,38 @@ describeEmbeddedPostgres("issue monitor scheduler", () => {
       .toContain("issue.monitor_triggered");
   });
 
+  it("makes a quota retry due at once on check-now instead of at the source run's retryNotBefore", async () => {
+    // PEN-263 drill C2: the source run recorded tomorrow's reset as
+    // retryNotBefore, so check-now fired the monitor but the retry it created
+    // was still due tomorrow.
+    const sourceRunId = randomUUID();
+    const { companyId, issueId, agentId } = await seedFixture({
+      monitor: { serviceName: PROVIDER_QUOTA_MONITOR_SERVICE_NAME, externalRef: sourceRunId },
+    });
+    await db.insert(heartbeatRuns).values({
+      id: sourceRunId, companyId, agentId, status: "failed", errorCode: "provider_quota",
+      scopeKind: "issue", issueId,
+      finishedAt: new Date("2026-04-11T12:00:00.000Z"),
+      contextSnapshot: { issueId },
+      resultJson: {
+        errorFamily: "provider_quota",
+        retryNotBefore: "2026-04-12T12:00:00.000Z",
+        conversationContinuation: "continue_conversation_v1",
+      },
+    });
+
+    const heartbeat = heartbeatService(db);
+    const checkedAt = new Date("2026-04-11T12:05:00.000Z");
+    const result = await heartbeat.triggerIssueMonitor(issueId, {
+      now: checkedAt, actorType: "user", actorId: "local-board",
+    });
+
+    expect(result.outcome).toBe("triggered");
+    const [retry] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, sourceRunId));
+    expect(retry).toMatchObject({ status: "scheduled_retry", scheduledRetryReason: "transient_failure" });
+    expect(retry!.scheduledRetryAt).toEqual(checkedAt);
+  });
+
   it("wakes a cross-agent review participant for provider quota monitors", async () => {
     const sourceRunId = randomUUID();
     const { companyId, issueId, agentId: assigneeAgentId } = await seedFixture({

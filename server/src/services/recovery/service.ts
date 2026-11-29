@@ -546,6 +546,23 @@ const CONTINUATION_RECOVERY_DEFAULT_MAX_ATTEMPTS = 1;
 const CONTINUATION_RECOVERY_TRANSIENT_BASE_BACKOFF_MS = 60_000;
 export const PROVIDER_QUOTA_RECOVERY_DEFAULT_BACKOFF_MS = 60 * 60 * 1000;
 
+// Providers print the reset to the minute or hour and actually reset a few
+// seconds later, so a retry at the reset time can be refused with the same,
+// now just-passed, time. Treat that as "resetting now" and retry shortly
+// rather than rolling to the next day (or year). Same rule as the Claude
+// adapter's retryNotBefore parser.
+export const PROVIDER_QUOTA_RESET_JUST_PASSED_WINDOW_MS = 15 * 60 * 1000;
+export const PROVIDER_QUOTA_RESET_JUST_PASSED_RETRY_DELAY_MS = 5 * 60 * 1000;
+
+function justPassedProviderQuotaRetryAt(resetAt: Date, now: Date) {
+  const pastMs = now.getTime() - resetAt.getTime();
+  if (pastMs < 0 || pastMs > PROVIDER_QUOTA_RESET_JUST_PASSED_WINDOW_MS)
+    return null;
+  return new Date(
+    now.getTime() + PROVIDER_QUOTA_RESET_JUST_PASSED_RETRY_DELAY_MS,
+  );
+}
+
 const PROVIDER_QUOTA_ERROR_RE =
   /(?:you(?:'|’)ve hit your (?:\w+ )?limit|usage limit(?: reached| exceeded)?|provider quota|quota (?:limit )?exceeded|model (?:is )?at capacity)/i;
 const CONFIGURATION_INCOMPLETE_ERROR_RE =
@@ -642,8 +659,11 @@ function parseProviderQuotaClockReset(error: string, now: Date) {
   if (!timeZone) {
     const retryAt = new Date(now);
     retryAt.setUTCHours(hour, minute, 0, 0);
-    if (retryAt.getTime() <= now.getTime())
+    if (retryAt.getTime() <= now.getTime()) {
+      const justPassed = justPassedProviderQuotaRetryAt(retryAt, now);
+      if (justPassed) return justPassed;
       retryAt.setUTCDate(retryAt.getUTCDate() + 1);
+    }
     return retryAt;
   }
 
@@ -691,7 +711,8 @@ function parseProviderQuotaClockReset(error: string, now: Date) {
       return candidate;
     };
     const sameDay = buildRetryAt(0);
-    return sameDay.getTime() > now.getTime() ? sameDay : buildRetryAt(1);
+    if (sameDay.getTime() > now.getTime()) return sameDay;
+    return justPassedProviderQuotaRetryAt(sameDay, now) ?? buildRetryAt(1);
   } catch {
     return null;
   }
@@ -754,10 +775,15 @@ export function classifyAdapterFailureForRecovery(
   }
 
   const parsedDatedReset = parseProviderQuotaDatedReset(error, now);
-  if (parsedDatedReset && parsedDatedReset > now) {
+  const datedRetryAt = parsedDatedReset
+    ? parsedDatedReset > now
+      ? parsedDatedReset
+      : justPassedProviderQuotaRetryAt(parsedDatedReset, now)
+    : null;
+  if (datedRetryAt) {
     return {
       kind: "provider_quota",
-      retryAt: parsedDatedReset,
+      retryAt: datedRetryAt,
       parsedResetTime: true,
     };
   }
