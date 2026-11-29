@@ -3,9 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 import {
   closeHttpListenerForShutdown,
   coordinateHeartbeatSchedulerShutdown,
+  createShutdownProgress,
   drainRunExecutionFinalizersForShutdown,
   finalizeServerShutdown,
   loadWithoutCoordinatedShutdownSignalHooks,
+  runShutdownPhaseWithDeadline,
+  shutdownTeardownTimeoutMs,
 } from "./shutdown.js";
 
 function deferred<T = void>() {
@@ -339,6 +342,132 @@ describe("drainRunExecutionFinalizersForShutdown", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("createShutdownProgress", () => {
+  it("reports a step that stops making progress by name while it waits", async () => {
+    vi.useFakeTimers();
+    try {
+      const log = stubLogger();
+      const progress = createShutdownProgress({ signal: "SIGTERM", log, stallMs: 1_000 });
+      const stuck = deferred();
+      const pending = progress.step("chat channels", () => stuck.promise);
+      expect(progress.pendingSteps()).toEqual(["chat channels"]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(log.error).toHaveBeenCalledWith(
+        expect.objectContaining({ step: "chat channels", waitingMs: 2_000 }),
+        "shutdown step still pending",
+      );
+      stuck.resolve();
+      await pending;
+      expect(progress.pendingSteps()).toEqual([]);
+      expect(log.info).toHaveBeenCalledWith(
+        expect.objectContaining({ step: "chat channels", durationMs: 2_000 }),
+        "shutdown step finished",
+      );
+      progress.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stays quiet for fast steps and passes their result and rejection through", async () => {
+    const log = stubLogger();
+    const progress = createShutdownProgress({ signal: "SIGINT", log });
+    await expect(progress.step("fast", () => 42)).resolves.toBe(42);
+    await expect(progress.step("failing", () => Promise.reject(new Error("boom")))).rejects.toThrow("boom");
+    expect(progress.pendingSteps()).toEqual([]);
+    expect(log.info).not.toHaveBeenCalled();
+    expect(log.error).not.toHaveBeenCalled();
+    progress.dispose();
+  });
+});
+
+describe("runShutdownPhaseWithDeadline", () => {
+  it("returns completed when the phase settles in time", async () => {
+    const onTimeout = vi.fn(async () => undefined);
+    await expect(runShutdownPhaseWithDeadline({
+      signal: "SIGTERM",
+      phase: "service teardown",
+      timeoutMs: 1_000,
+      run: async () => undefined,
+      pendingSteps: () => [],
+      onTimeout,
+      log: stubLogger(),
+    })).resolves.toBe("completed");
+    expect(onTimeout).not.toHaveBeenCalled();
+  });
+
+  it("abandons a stuck teardown at the deadline, names the stuck step, and still stops the database", async () => {
+    vi.useFakeTimers();
+    try {
+      const log = stubLogger();
+      const onTimeout = vi.fn(async () => undefined);
+      const pending = runShutdownPhaseWithDeadline({
+        signal: "SIGTERM",
+        phase: "service teardown",
+        timeoutMs: 20_000,
+        run: () => new Promise<void>(() => undefined),
+        pendingSteps: () => ["application services", "chat channels"],
+        onTimeout,
+        log,
+      });
+      await vi.advanceTimersByTimeAsync(20_000);
+      await expect(pending).resolves.toBe("timed_out");
+      expect(onTimeout).toHaveBeenCalledOnce();
+      expect(log.error).toHaveBeenCalledWith(
+        expect.objectContaining({ timeoutMs: 20_000, pendingSteps: ["application services", "chat channels"] }),
+        expect.stringContaining("deadline exceeded"),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds the deadline cleanup too, so a hung database stop cannot block the exit", async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = runShutdownPhaseWithDeadline({
+        signal: "SIGTERM",
+        phase: "service teardown",
+        timeoutMs: 1_000,
+        run: () => new Promise<void>(() => undefined),
+        pendingSteps: () => ["embedded PostgreSQL stop"],
+        onTimeout: () => new Promise<void>(() => undefined),
+        onTimeoutBudgetMs: 500,
+        log: stubLogger(),
+      });
+      await vi.advanceTimersByTimeAsync(1_500);
+      await expect(pending).resolves.toBe("timed_out");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("logs a failed phase and reports it as completed instead of waiting for the deadline", async () => {
+    const log = stubLogger();
+    await expect(runShutdownPhaseWithDeadline({
+      signal: "SIGINT",
+      phase: "service teardown",
+      timeoutMs: 60_000,
+      run: () => Promise.reject(new Error("teardown failed")),
+      pendingSteps: () => [],
+      log,
+    })).resolves.toBe("completed");
+    expect(log.error).toHaveBeenCalledWith(
+      expect.objectContaining({ phase: "service teardown" }),
+      "shutdown phase failed",
+    );
+  });
+});
+
+describe("shutdownTeardownTimeoutMs", () => {
+  it("defaults to 20s and honours a positive override", () => {
+    expect(shutdownTeardownTimeoutMs({})).toBe(20_000);
+    expect(shutdownTeardownTimeoutMs({ PAPERCLIP_SHUTDOWN_TEARDOWN_TIMEOUT_MS: "45000" })).toBe(45_000);
+    expect(shutdownTeardownTimeoutMs({ PAPERCLIP_SHUTDOWN_TEARDOWN_TIMEOUT_MS: "0" })).toBe(20_000);
+    expect(shutdownTeardownTimeoutMs({ PAPERCLIP_SHUTDOWN_TEARDOWN_TIMEOUT_MS: "soon" })).toBe(20_000);
   });
 });
 
