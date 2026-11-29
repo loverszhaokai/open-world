@@ -19,6 +19,7 @@ import { buildNativeRuntimeContext } from "../services/native-runtime/runtime-co
 import type { EnvironmentRuntimeService } from "../services/environment-runtime.js";
 import { remoteTerminationReceipt } from "../services/remote-execution-termination.js";
 import { AgentDirectoryReuseInvalidatedError, agentDirectoryWorkingCopyService } from "../services/agent-directory-working-copies.js";
+import { RACY_WINDOW_MS } from "../services/scripts/agent-file-checkpoint.mjs";
 import { withDirectoryMergeLock } from "@paperclipai/adapter-utils/workspace-restore-merge";
 import { heartbeatRunEvents } from "@paperclipai/db";
 
@@ -919,6 +920,8 @@ describe("persistent agent directories", () => {
     let copy = await prepare();
     const original = copy;
     await fs.writeFile(path.join(copy.executionRoot, "image.bin"), Buffer.alloc(32768, 93));
+    // Files changed within the racy window are re-hashed by the next checkpoint.
+    await new Promise(resolve => setTimeout(resolve, RACY_WINDOW_MS + 50));
     for (let turn = 1; turn <= 3; turn++) {
       await fs.appendFile(path.join(copy.executionRoot, "memory.txt"), `turn ${turn}\n`);
       const saved = (await copies.checkpointWarm({ companyId, runId: copy.runId, target: executionTarget }))!;

@@ -35,16 +35,18 @@ Failed/missing/mismatched visual files leave full Markdown accessible. Copy repo
 copies Markdown. Current bound visual attachments/work products are omitted from the
 aggregate card list; original attachments remain available on the task and by download.
 
-## Producer helper and explicit sample migration
+## Default report producer and explicit sample migration
 
-`node scripts/document-presentations/deliver.mjs manifest.json` validates a manifest
-without network writes. Add `--apply` only in an authorized migration/release run.
-The exported `deliverReport` accepts optional Markdown and performs save/upload/bind.
-It stops on conflicting revisions; never automatically retries a 409. Repeated identical
-content reuses an existing binding or attachment hash, including recovery after upload.
-If a Markdown save succeeded but its receipt was lost, read and reconcile the new revision
-and update the manifest explicitly before resuming; matching text never substitutes for
-revision identity.
+Report artifacts now default to both layers. The self-contained runtime entry point is
+`skills/paperclip/scripts/deliver-report.mjs`; the old repository script forwards to it.
+See [the packaged producer contract](../skills/paperclip/references/report-delivery.md)
+for creation, update, partial failure, original-format exceptions and visual acceptance.
+Dry run is default. `--apply` performs authorized report writes, not a production release.
+Creation uses explicit null expectedRevisionId plus complete Markdown and a title.
+Existing-document migrations still use the exact observed revision as below.
+Success requires document read-back and retrieval/hash verification of the visual bytes.
+Missing/stale/wrong bindings cannot return verified success. This is a report producer
+gate, not a global Markdown-save gate; existing locks/CAS/review freezing remain server-owned.
 
 ```json
 [
@@ -72,3 +74,27 @@ Before rollback, stop presentation writes. Older code can ignore the additive ta
 retain it, attachments and historical evidence. Do not drop data or undo review records.
 If reverting presentation content, use the versioned API on an editable revision. Pending
 or completed review evidence requires a new document revision, not an in-place rollback.
+
+## Runtime skill distribution and activation
+
+The helper and authoring guide live inside `skills/paperclip`, with no imports or
+required links outside that directory. `scripts/release.sh` copies the complete
+`skills` tree into the server and Claude/Codex adapter packages; these packages
+include that directory in their release assets. ACPX runtime preparation uses
+`materializePaperclipSkillCopy` in `packages/adapter-utils/src/server-utils.ts`:
+it fingerprints every regular file, copies the directory and invalidates an old
+materialization when content changes. The report script therefore travels with
+the selected skill, rather than relying on a checkout-only helper.
+
+Release owners must publish/deploy the approved package through the existing gates,
+then verify the source of the selected operational skill. A company-installed or
+version-pinned copy must be refreshed through its normal skill-version workflow;
+changing repository files alone does not update that snapshot. Do not edit immutable
+run snapshots in place. Start a fresh run and inspect its selected skill root for
+`references/report-delivery.md`, `scripts/deliver-report.mjs`, and the default report
+instruction in SKILL.md. Compare hashes against the approved candidate and deliver
+a fresh report. Existing/resumed runs may retain the prior selected version.
+
+Local materialization or copied-skill tests prove package closure, not activation in
+all agents. Native runs without a presentation mutation tool/API path must report
+incomplete delivery until that path is available; the new skill cannot grant access.
