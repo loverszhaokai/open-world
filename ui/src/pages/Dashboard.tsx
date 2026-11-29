@@ -41,8 +41,7 @@ import { InlineBanner } from "../components/InlineBanner";
 import type { Agent, Issue } from "@paperclipai/shared";
 import { PluginSlotOutlet } from "@/plugins/slots";
 import { SmokeLabDashboardCard } from "../components/SmokeLabDashboardCard";
-import { TeamUtilizationCard } from "../components/TeamUtilizationCard";
-import { OkrProgressCard } from "../components/OkrProgressCard";
+import { GoalProgressCard } from "../components/GoalProgressCard";
 
 const DASHBOARD_ACTIVITY_LIMIT = 10;
 
@@ -380,8 +379,7 @@ export function Dashboard() {
         </div>
       )}
 
-      {!hasNoAgents && <TeamUtilizationCard companyId={selectedCompanyId!} />}
-      {!hasNoAgents && <OkrProgressCard companyId={selectedCompanyId!} />}
+      {!hasNoAgents && <GoalProgressCard companyId={selectedCompanyId!} />}
 
       <ActiveAgentsPanel companyId={selectedCompanyId!} dedupeLinkedTasks />
 

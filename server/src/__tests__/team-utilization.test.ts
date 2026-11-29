@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { agents, companies, createDb, heartbeatRuns, issueRelations, issues } from "@paperclipai/db";
+import { agents, companies, createDb, goals, heartbeatRuns, issueRelations, issues } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
 import {
-  assignTeamLines,
+  assignGoalTeams,
   summarizeTeamUtilization,
   teamUtilizationService,
   teamUtilizationWindowStart,
@@ -19,8 +19,12 @@ const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : 
 
 const OLD = new Date("2026-11-01T00:00:00.000Z");
 
-function agent(id: string, reportsTo: string | null, createdAt = OLD): TeamUtilizationAgent {
-  return { id, name: id.toUpperCase(), reportsTo, createdAt };
+function agent(id: string, reportsTo: string | null, createdAt = OLD, title: string | null = null): TeamUtilizationAgent {
+  return { id, name: id.toUpperCase(), title, reportsTo, createdAt };
+}
+
+function stuckIssue(identifier: string, assigneeAgentId: string | null) {
+  return { id: `i-${identifier}`, identifier, title: "x", blockedHours: 42, assigneeAgentId };
 }
 
 describe("teamUtilizationWindowStart", () => {
@@ -34,32 +38,44 @@ describe("teamUtilizationWindowStart", () => {
   });
 });
 
-describe("assignTeamLines", () => {
-  it("groups by the head under the top and folds solo direct reports into the top's line", () => {
+describe("assignGoalTeams", () => {
+  it("puts each agent on the nearest goal owner's team and splits the rest into staff and mirrors", () => {
     const roster = [
       agent("ceo", null),
       agent("cao", "ceo"),
       agent("dev", "cao"),
-      agent("coo", "ceo"),
-      agent("growth", "coo"),
-      agent("buyer", "growth"),
+      agent("hopg", "ceo"),
+      agent("buyer", "hopg"),
+      // Owner under another owner's team: the nearest owner wins.
+      agent("lead", "dev"),
+      agent("worker", "lead"),
       agent("secretary", "ceo"),
+      agent("mirror", "ceo", OLD, "Kai 的镜像"),
+      agent("mirror-helper", "mirror"),
+      // A mirror inside a goal team stays on the team.
+      agent("dev-mirror", "cao", OLD, "Dev 的镜像"),
     ];
-    const lines = assignTeamLines(roster);
-    expect(Object.fromEntries(lines)).toEqual({
-      ceo: "ceo",
+    const { ownerOf, unassignedOf } = assignGoalTeams(roster, new Set(["cao", "hopg", "lead"]));
+    expect(Object.fromEntries(ownerOf)).toEqual({
       cao: "cao",
       dev: "cao",
-      coo: "coo",
-      growth: "coo",
-      buyer: "coo",
-      secretary: "ceo",
+      "dev-mirror": "cao",
+      hopg: "hopg",
+      buyer: "hopg",
+      lead: "lead",
+      worker: "lead",
+    });
+    expect(Object.fromEntries(unassignedOf)).toEqual({
+      ceo: "staff",
+      secretary: "staff",
+      mirror: "mirror",
+      "mirror-helper": "mirror",
     });
   });
 
   it("survives a reporting cycle", () => {
-    const lines = assignTeamLines([agent("a", "b"), agent("b", "a")]);
-    expect(lines.size).toBe(2);
+    const { ownerOf, unassignedOf } = assignGoalTeams([agent("a", "b"), agent("b", "a")], new Set());
+    expect(ownerOf.size + unassignedOf.size).toBe(2);
   });
 });
 
@@ -75,6 +91,7 @@ describe("summarizeTeamUtilization", () => {
       activeAgentIdsByDay: [new Set(["a1"]), active],
       openWorkAgentIds: new Set(["a1", "a2", "ghost"]),
       stuck: [],
+      goals: [],
     });
     expect(report.pass).toBe(true);
     expect(report.today).toMatchObject({
@@ -97,7 +114,8 @@ describe("summarizeTeamUtilization", () => {
       agents: roster,
       activeAgentIdsByDay: [new Set(["a1"])],
       openWorkAgentIds: new Set(),
-      stuck: [{ id: "i1", identifier: "PEN-170", title: "x", blockedHours: 42 }],
+      stuck: [stuckIssue("PEN-170", null)],
+      goals: [],
     });
     expect(report.pass).toBe(false);
     expect(report.gaps).toEqual(["A 差 2 个 agent", "B 有 1 张卡死单"]);
@@ -111,11 +129,49 @@ describe("summarizeTeamUtilization", () => {
       activeAgentIdsByDay: [new Set(["a0"]), new Set(["a0", "late"])],
       openWorkAgentIds: new Set(),
       stuck: [],
+      goals: [{ id: "g1", title: "O1", ownerAgentId: "a0" }],
     });
     expect(report.days.map((day) => day.rosterAgents)).toEqual([1, 2]);
-    expect(report.lines).toEqual([
-      { headAgentId: "a0", headName: "A0", activeAgents: 2, rosterAgents: 2, ratePercent: 100 },
+    expect(report.goalTeams[0]!.days.map((day) => day.rosterAgents)).toEqual([1, 2]);
+  });
+
+  it("judges each goal team on its own A and its own stuck tickets", () => {
+    // ceo -> cao (O2) -> dev1..dev3 ; ceo -> hopg (O1) -> buyer1..buyer3 ; ceo, secretary, mirror unassigned
+    const team = [
+      agent("ceo", null),
+      agent("cao", "ceo"),
+      ...[1, 2, 3].map((i) => agent(`dev${i}`, "cao")),
+      agent("hopg", "ceo"),
+      ...[1, 2, 3].map((i) => agent(`buyer${i}`, "hopg")),
+      agent("secretary", "ceo"),
+      agent("mirror", "ceo", OLD, "Kai 的镜像"),
+    ];
+    const report = summarizeTeamUtilization({
+      now,
+      agents: team,
+      activeAgentIdsByDay: [new Set(["cao", "dev1", "buyer1", "secretary"])],
+      openWorkAgentIds: new Set(),
+      stuck: [stuckIssue("PEN-1", "buyer2"), stuckIssue("PEN-2", "ceo")],
+      goals: [
+        { id: "o2", title: "26Q4 O2 · 平台", ownerAgentId: "cao" },
+        { id: "o1", title: "26Q4 O1 · 买量", ownerAgentId: "hopg" },
+      ],
+    });
+    expect(report.goalTeams.map((goal) => [
+      goal.goalTitle, goal.ownerName, goal.days[0]!.activeAgents, goal.days[0]!.rosterAgents, goal.pass, goal.gaps,
+      goal.stuck.map((issue) => issue.identifier),
+    ])).toEqual([
+      ["26Q4 O1 · 买量", "HOPG", 1, 4, false, ["A 差 1 个 agent", "B 有 1 张卡死单"], ["PEN-1"]],
+      ["26Q4 O2 · 平台", "CAO", 2, 4, true, [], []],
     ]);
+    expect(report.unassigned).toEqual([
+      { key: "staff", label: "管理 / 幕僚", activeAgents: 1, rosterAgents: 2 },
+      { key: "mirror", label: "同事镜像", activeAgents: 0, rosterAgents: 1 },
+    ]);
+    expect(report.stuckOutsideGoals.map((issue) => issue.identifier)).toEqual(["PEN-2"]);
+    // The company-wide row still counts everyone and every stuck ticket.
+    expect(report.today).toMatchObject({ activeAgents: 4, rosterAgents: 11 });
+    expect(report.gaps).toEqual(["B 有 2 张卡死单"]);
   });
 });
 
@@ -132,6 +188,7 @@ describeEmbeddedPostgres("team utilization service", () => {
     await db.delete(issueRelations);
     await db.delete(issues);
     await db.delete(heartbeatRuns);
+    await db.delete(goals);
     await db.delete(agents);
     await db.delete(companies);
   });
@@ -162,6 +219,14 @@ describeEmbeddedPostgres("team utilization service", () => {
       id: randomUUID(), companyId: company, agentId, invocationSource: "assignment", status: "succeeded",
       createdAt: new Date(at),
     });
+    const o2 = randomUUID();
+    await db.insert(goals).values([
+      { id: o2, companyId, title: "26Q4 O2", level: "company", ownerAgentId: cao },
+      // Only top-level goals with an owner form a team.
+      { companyId, title: "KR1", parentId: o2, ownerAgentId: dev },
+      { companyId, title: "No owner", level: "company" },
+      { companyId: otherCompanyId, title: "Other O1", level: "company", ownerAgentId: other },
+    ]);
     await db.insert(heartbeatRuns).values([
       // 11-27 window: only the 01:59 run on 11-28 belongs to it.
       run(dev, "2026-11-28T01:59:00.000Z"),
@@ -228,9 +293,12 @@ describeEmbeddedPostgres("team utilization service", () => {
       [stuckNoBlocker, waitingOnCancelled, waitingOnDone].map((row) => row.identifier).sort(),
     );
     expect(report.stuck.every((row) => row.blockedHours === 48)).toBe(true);
-    expect(report.lines.map((line) => [line.headName, line.activeAgents, line.rosterAgents])).toEqual([
-      ["CAO", 2, 2],
-      ["CEO", 0, 1],
+    expect(report.goalTeams.map((goal) => [goal.goalTitle, goal.days.at(-1)!.activeAgents, goal.days.at(-1)!.rosterAgents]))
+      .toEqual([["26Q4 O2", 2, 2]]);
+    expect(report.goalTeams[0]!.stuck.map((row) => row.identifier)).toEqual([stuckNoBlocker.identifier]);
+    expect(report.unassigned).toEqual([
+      { key: "staff", label: "管理 / 幕僚", activeAgents: 0, rosterAgents: 1 },
+      { key: "mirror", label: "同事镜像", activeAgents: 0, rosterAgents: 0 },
     ]);
     expect(report.pass).toBe(false);
   });

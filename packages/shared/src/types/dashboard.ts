@@ -67,19 +67,38 @@ export interface TeamUtilizationDay {
   activeRatePass: boolean;
 }
 
-export interface TeamUtilizationLine {
-  headAgentId: string;
-  headName: string;
-  activeAgents: number;
-  rosterAgents: number;
-  ratePercent: number;
-}
-
 export interface TeamUtilizationStuckIssue {
   id: string;
   identifier: string | null;
   title: string;
   blockedHours: number;
+  assigneeAgentId: string | null;
+}
+
+/**
+ * The team behind one top-level goal (PEN-452, pass line v0.2): the goal's
+ * owner plus everyone under them on the reporting chain. A and B are measured
+ * inside the team only.
+ */
+export interface TeamUtilizationGoalTeam {
+  goalId: string;
+  goalTitle: string;
+  ownerAgentId: string;
+  ownerName: string;
+  /** Oldest first; the last entry is today. */
+  days: TeamUtilizationDay[];
+  /** Stuck tickets assigned to someone in the team. */
+  stuck: TeamUtilizationStuckIssue[];
+  pass: boolean;
+  gaps: string[];
+}
+
+/** Agents under no goal owner: counted, no pass line, in nobody's denominator. */
+export interface TeamUtilizationUnassignedGroup {
+  key: "staff" | "mirror";
+  label: string;
+  activeAgents: number;
+  rosterAgents: number;
 }
 
 export interface TeamUtilizationReport {
@@ -95,10 +114,14 @@ export interface TeamUtilizationReport {
   stuck: TeamUtilizationStuckIssue[];
   agentsWithOpenWork: number;
   rosterAgents: number;
-  /** Today's active rate per reporting line. */
-  lines: TeamUtilizationLine[];
+  /** One per top-level goal with an owner, by goal title. */
+  goalTeams: TeamUtilizationGoalTeam[];
+  unassigned: TeamUtilizationUnassignedGroup[];
+  /** Stuck tickets whose assignee is in no goal team; they only count company-wide. */
+  stuckOutsideGoals: TeamUtilizationStuckIssue[];
+  /** Company-wide verdict (pass line v0), kept for comparison with the daily reports since 11-23. */
   pass: boolean;
-  /** Why today fails, one entry per failed condition. */
+  /** Why the company-wide verdict fails, one entry per failed condition. */
   gaps: string[];
 }
 

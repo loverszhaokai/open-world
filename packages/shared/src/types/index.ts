@@ -944,9 +944,10 @@ export type {
   OkrProgressSource,
   OkrProgressTable,
   TeamUtilizationDay,
-  TeamUtilizationLine,
+  TeamUtilizationGoalTeam,
   TeamUtilizationReport,
   TeamUtilizationStuckIssue,
+  TeamUtilizationUnassignedGroup,
 } from "./dashboard.js";
 export type {
   TimelineActorType,
