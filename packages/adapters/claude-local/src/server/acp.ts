@@ -316,6 +316,8 @@ async function prepareClaudeRemoteManagedHome(
   return { stagedRuntime, teardown: registerWorkspaceSyncBack(stagedRuntime) };
 }
 
+const CLAUDE_API_UNREACHABLE_RE = /can(?:'|’)?t reach the api server|unable to connect to api/i;
+
 export function classifyClaudeTerminalSessionFailure(
   failure: AcpxTerminalSessionFailure,
   now: Date,
@@ -324,6 +326,14 @@ export function classifyClaudeTerminalSessionFailure(
   // a provider signal, including its generic fallback, not a tool permission
   // error inferred from text. Keep it on the existing sign-in recovery path.
   if (failure.category === "access") return { errorCode: "acpx_auth_required" };
+  // A connection failure to the provider (e.g. DNS EAI_AGAIN) is upstream
+  // weather, not a broken turn: route it to the transient retry path.
+  if (failure.category === "service") {
+    const text = [failure.title, failure.details].filter(Boolean).join("\n");
+    return CLAUDE_API_UNREACHABLE_RE.test(text)
+      ? { errorCode: "claude_transient_upstream", errorFamily: "transient_upstream" }
+      : null;
+  }
   // `limit` also includes context, turn, rate and configured budget limits.
   // Only the provider's quota wording qualifies for a quota wait.
   if (failure.category !== "limit") return null;

@@ -3645,6 +3645,15 @@ async function emitAcpxFailure(input: {
   return { classified, message, childStderrTail };
 }
 
+// The deferred session/load failure text, for a runtime that lost the
+// SESSION_RESUME_REQUIRED detail code on the way out.
+const ACPX_TURN_RESUME_UNAVAILABLE_RE = /could not be resumed|resource not found/i;
+
+/** Per-attempt state the executor wrapper reads after an attempt settles. */
+interface AcpxExecutionAttempt {
+  freshSessionRetryEligible: boolean;
+}
+
 function isResumeFailure(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
   return /resume|load|not found|no session|unknown session|conversation/i.test(message);
@@ -4040,7 +4049,10 @@ export function createAcpxEngineExecutor(deps: AcpxEngineExecutorOptions = {}) {
   const stagingLocks = deps.stagingLocks ?? defaultStagingLocks;
   const engine = resolveEngineSettings(deps);
 
-  return async function executeAcpxEngine(ctx: AdapterExecutionContext): Promise<AdapterExecutionResult> {
+  const executeAttempt = async function executeAcpxEngineAttempt(
+    ctx: AdapterExecutionContext,
+    attempt: AcpxExecutionAttempt,
+  ): Promise<AdapterExecutionResult> {
     let billingIdentity: AcpxEngineBillingIdentity | null = null;
     try {
       billingIdentity = (await deps.resolveBillingIdentity?.(ctx)) ?? null;
@@ -5330,9 +5342,18 @@ export function createAcpxEngineExecutor(deps: AcpxEngineExecutorOptions = {}) {
         const failedTurn = terminal.status === "failed" || terminal.status === "cancelled" || timedOut;
         // ACPX can defer session/load until runTurn. Forget an unavailable
         // session so the next bounded turn receives the full task conversation.
-        const sessionUnavailable = terminal.status === "failed" &&
-          terminal.error.detailCode === "SESSION_RESUME_REQUIRED";
+        // The text fallback only counts before the agent emitted anything, so a
+        // tool's own "Resource not found" can never drop a live conversation.
+        const sessionUnavailable = terminal.status === "failed" && (
+          terminal.error.detailCode === "SESSION_RESUME_REQUIRED"
+          || (observedRuntimeEvents === 0 && ACPX_TURN_RESUME_UNAVAILABLE_RE.test(terminal.error.message ?? "")));
         if (sessionUnavailable) clearSession = true;
+        // The deferred load failed before the prompt reached the agent: no
+        // runtime event and no tool call was observed, so a fresh-session rerun
+        // in this run cannot repeat a side effect. The executor wrapper retries.
+        attempt.freshSessionRetryEligible = sessionUnavailable && resumedSession
+          && observedRuntimeEvents === 0 && interruptionTools.size === 0
+          && !timedOut && !channelLost && ctx.signal?.aborted !== true;
         // Saving a conversation is independent from certifying tool outcomes.
         // Its next turn receives history, not a replay of pending tool calls.
         preserveInterruptedSession = ctx.signal?.aborted === true && !forcedStop && !timedOut && !channelLost
@@ -5909,6 +5930,37 @@ export function createAcpxEngineExecutor(deps: AcpxEngineExecutorOptions = {}) {
         void emitRunPhaseTiming(ctx, "release_staging_lease", now() - leaseStart, "ok");
       }
     }
+  };
+
+  // ACPX defers session/load until runTurn, so the handshake retry above never
+  // sees a persisted session that is gone. The first attempt has fully settled
+  // its resources; rerun once as a fresh invocation, whose prompt build loads
+  // the native-session handoff, instead of failing the run.
+  return async function executeAcpxEngine(ctx: AdapterExecutionContext): Promise<AdapterExecutionResult> {
+    const first: AcpxExecutionAttempt = { freshSessionRetryEligible: false };
+    const result = await executeAttempt(ctx, first);
+    if (!first.freshSessionRetryEligible || ctx.signal?.aborted) return result;
+    const staleSessionId = asString(parseObject(ctx.runtime.sessionParams).acpSessionId, "");
+    await ctx.onLog(
+      "stdout",
+      `[paperclip] ACPX resume session "${staleSessionId}" could not be loaded at turn start (no agent event or tool call was observed); retrying once in this run with a fresh session.\n`,
+    );
+    // A distinct attempt id keeps the rejected attempt's receipt alongside the
+    // retry's instead of being overwritten by it. It must be a bare UUID: the
+    // server's usage-receipt schema rejects anything else and fails the run.
+    const retryAttemptId = randomUUID();
+    const retried = await executeAttempt({
+      ...ctx,
+      runtime: { ...ctx.runtime, sessionId: null, sessionParams: null, sessionDisplayId: null },
+      ...(ctx.onUsage ? { onUsage: (receipt) => ctx.onUsage!({ ...receipt, attemptId: retryAttemptId }) } : {}),
+    }, { freshSessionRetryEligible: false });
+    return {
+      ...retried,
+      resultJson: {
+        ...(retried.resultJson ?? {}),
+        freshSessionRetry: { reason: "turn_session_resume_required", firstErrorCode: result.errorCode ?? null },
+      },
+    };
   };
 }
 
