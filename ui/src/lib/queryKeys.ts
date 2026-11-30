@@ -645,6 +645,11 @@ export const queryKeys = {
     ) => ["company-search", companyId, q, scope, limit, offset] as const,
   },
   dashboard: (companyId: string) => ["dashboard", companyId] as const,
+  teamUtilization: (companyId: string) => ["dashboard", companyId, "team-utilization"] as const,
+  okrProgress: (companyId: string) => ["dashboard", companyId, "okr-progress"] as const,
+  releaseTrain: (companyId: string) => ["dashboard", companyId, "release-train"] as const,
+  releaseTrainIssue: (companyId: string, identifier: string) =>
+    ["dashboard", companyId, "release-train", "issue", identifier] as const,
   attention: (companyId: string) => ["attention", companyId] as const,
   decisions: {
     list: (companyId: string, status?: string) =>
