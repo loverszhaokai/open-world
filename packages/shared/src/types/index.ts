@@ -943,9 +943,12 @@ export type { LiveEvent } from "./live.js";
 export type {
   DashboardRunActivityDay,
   DashboardSummary,
+  KaiRequestItem,
+  KaiRequestStatus,
   OkrProgressAcquisitionBlock,
   OkrProgressBlockState,
   OkrProgressGoal,
+  OkrProgressKaiRequestsBlock,
   OkrProgressObjective,
   OkrProgressPlatformBlock,
   OkrProgressReport,

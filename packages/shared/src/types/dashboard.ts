@@ -171,6 +171,33 @@ export interface OkrProgressAcquisitionBlock extends OkrProgressBlockBase {
   table: OkrProgressTable | null;
 }
 
+/** `现状` in the kai-requests table; the writer only uses these four (PEN-528). */
+export type KaiRequestStatus = "待做" | "在做" | "已上线" | "不做";
+
+export interface KaiRequestItem {
+  /** `单号` as written, e.g. "PEN-140" or "PEN-135 / 153". */
+  identifier: string;
+  summary: string;
+  proposedOn: string;
+  status: KaiRequestStatus;
+  /** `上线日` "MM-DD", null while not shipped. */
+  shippedOn: string | null;
+  /** `提出→上线天数`, null while not shipped. */
+  days: number | null;
+}
+
+/** O2: Kai's own requests (PEN-529), from the `kai-requests` document on PEN-528. */
+export interface OkrProgressKaiRequestsBlock extends OkrProgressBlockBase {
+  /** This block's own threshold: the document is refreshed daily at 07:00 UTC. */
+  staleAfterHours: number;
+  /** Rows whose status is 待做 or 在做, counted from the table. */
+  openCount: number | null;
+  /** Median `提出→上线天数` over 已上线 rows, counted from the table. */
+  medianDays: number | null;
+  /** Open rows first, then the rest in document order. */
+  items: KaiRequestItem[];
+}
+
 export interface OkrProgressGoal {
   id: string;
   title: string;
@@ -189,6 +216,7 @@ export interface OkrProgressReport {
   staleAfterHours: number;
   o2: OkrProgressPlatformBlock;
   o1: OkrProgressAcquisitionBlock;
+  kaiRequests: OkrProgressKaiRequestsBlock;
   /** Live from the goals table, so always current. */
   objectives: OkrProgressObjective[];
 }

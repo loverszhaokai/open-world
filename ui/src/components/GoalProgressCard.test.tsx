@@ -10,7 +10,14 @@ import type {
   TeamUtilizationGoalTeam,
   TeamUtilizationReport,
 } from "@paperclipai/shared";
-import { GoalProgressCard, goalProgressHeadline, goalTag, okrReadAtLabel, pickColumns } from "./GoalProgressCard";
+import {
+  GoalProgressCard,
+  goalProgressHeadline,
+  goalTag,
+  kaiRequestsSummary,
+  okrReadAtLabel,
+  pickColumns,
+} from "./GoalProgressCard";
 import { queryKeys } from "@/lib/queryKeys";
 
 vi.mock("@/context/CompanyContext", () => ({
@@ -45,6 +52,21 @@ const report: OkrProgressReport = {
     stale: true,
     note: "o1-daily 文档还没交",
     table: null,
+  },
+  kaiRequests: {
+    state: "ok",
+    source: source("PEN-528", "kai-requests"),
+    readAt: "2026-11-30T23:55:00.000Z",
+    stale: false,
+    note: null,
+    staleAfterHours: 26,
+    openCount: 1,
+    medianDays: 1,
+    items: [
+      { identifier: "PEN-529", summary: "首页看到我提的需求办到哪了", proposedOn: "11-30", status: "在做", shippedOn: null, days: null },
+      { identifier: "PEN-140", summary: "名人顾问蒸馏成 agent", proposedOn: "11-22", status: "已上线", shippedOn: "11-22", days: 0 },
+      { identifier: "PEN-135 / 153", summary: "双层报告", proposedOn: "11-22", status: "已上线", shippedOn: "11-29", days: 7 },
+    ],
   },
   objectives: [
     {
@@ -195,5 +217,37 @@ describe("GoalProgressCard", () => {
     });
     expect(markup).toContain("解析失败：第一张表的表头和约定不一致");
     expect(markup).toContain('href="/issues/PEN-415#document-report"');
+  });
+
+  it("adds Kai's requests to the O2 block only, rows behind a disclosure", () => {
+    const markup = render(report);
+    expect(goalBlock(markup, 0)).not.toContain("Kai 的需求");
+    const o2 = goalBlock(markup, 1);
+    expect(o2).toContain("Kai 的需求");
+    expect(o2).toContain("还没上线 1 条 · 提出→上线中位 1 天");
+    expect(o2).toContain("更新 11-30 23:55 UTC");
+    expect(o2).toContain('href="/issues/PEN-528#document-kai-requests"');
+    expect(o2).toContain("看每一条（3）");
+    expect(o2).toContain('href="/issues/PEN-529"');
+    expect(o2).toContain("PEN-135 / 153");
+    expect(o2).not.toContain('href="/issues/PEN-135 / 153"');
+    expect(o2).toContain("11-29");
+  });
+
+  it("turns Kai's requests yellow when stale or unreadable, without numbers when unreadable", () => {
+    const stale = render({ ...report, kaiRequests: { ...report.kaiRequests, stale: true, readAt: "2026-11-29T05:00:00.000Z" } });
+    expect(stale).toContain("过期（超过 26h）");
+    expect(stale).toContain("还没上线 1 条");
+    expect(stale).toMatch(/class="[^"]*bg-amber-500\/10[^"]*" data-testid="okr-kai-requests"/);
+    expect(render(report)).not.toMatch(/class="[^"]*bg-amber-500\/10[^"]*" data-testid="okr-kai-requests"/);
+    const broken = { ...report.kaiRequests, state: "unparsed" as const, openCount: null, medianDays: null, items: [], note: "第一张表的表头和约定不一致" };
+    expect(kaiRequestsSummary(broken)).toBe("数据不可用");
+    const markup = render({ ...report, kaiRequests: broken });
+    const o2 = goalBlock(markup, 1);
+    expect(o2).toContain("数据不可用");
+    expect(o2).toContain("第一张表的表头和约定不一致");
+    expect(o2).not.toContain("看每一条");
+    expect(o2).toMatch(/class="[^"]*bg-amber-500\/10[^"]*" data-testid="okr-kai-requests"/);
+    expect(kaiRequestsSummary({ ...report.kaiRequests, medianDays: 2.5 })).toBe("还没上线 1 条 · 提出→上线中位 2.5 天");
   });
 });

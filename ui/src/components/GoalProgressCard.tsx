@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { CheckCircle2, XCircle } from "lucide-react";
 import type {
   OkrProgressAcquisitionBlock,
+  OkrProgressKaiRequestsBlock,
   OkrProgressObjective,
   OkrProgressPlatformBlock,
   OkrProgressReport,
@@ -165,6 +166,96 @@ function PlatformBlock({ block, staleAfterHours }: { block: OkrProgressPlatformB
   );
 }
 
+/** 1 → "1", 2.5 → "2.5". */
+function daysLabel(days: number): string {
+  return Number.isInteger(days) ? String(days) : days.toFixed(1);
+}
+
+/** "还没上线 3 条 · 提出→上线中位 1 天" (PEN-529). */
+export function kaiRequestsSummary(block: OkrProgressKaiRequestsBlock): string {
+  if (block.state !== "ok" || block.openCount == null) return "数据不可用";
+  const median = block.medianDays == null ? "还没有上线的" : `${daysLabel(block.medianDays)} 天`;
+  return `还没上线 ${block.openCount} 条 · 提出→上线中位 ${median}`;
+}
+
+const ISSUE_IDENTIFIER = /^[A-Z]+-\d+$/;
+
+/** O2 · Kai 的需求: two numbers, the rows behind a disclosure. Yellow when stale or unreadable. */
+function KaiRequestsBlock({ block }: { block: OkrProgressKaiRequestsBlock }) {
+  const ok = block.state === "ok";
+  const warn = block.stale || !ok;
+  return (
+    <div className={blockClass(warn)} data-testid="okr-kai-requests">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h4 className="text-xs font-semibold">Kai 的需求</h4>
+        <span
+          className={cn(
+            "text-(length:--text-nano) tabular-nums",
+            warn ? "font-medium text-amber-700 dark:text-amber-400" : "text-muted-foreground",
+          )}
+          data-testid="kai-requests-read-at"
+        >
+          更新 {okrReadAtLabel(block.readAt)}
+          {block.stale && block.readAt && ` · 过期（超过 ${block.staleAfterHours}h）`}
+          {block.source && (
+            <>
+              {" · "}
+              <SourceLink source={block.source} />
+            </>
+          )}
+        </span>
+      </div>
+      <p
+        className={cn("text-sm font-medium tabular-nums", !ok && "text-amber-700 dark:text-amber-400")}
+        data-testid="kai-requests-summary"
+      >
+        {kaiRequestsSummary(block)}
+      </p>
+      {block.note && <p className="text-(length:--text-nano) text-muted-foreground">{block.note}</p>}
+      {ok && block.items.length > 0 && (
+        <details>
+          <summary className="cursor-pointer text-xs text-muted-foreground">看每一条（{block.items.length}）</summary>
+          <table className="mt-1 w-full text-xs" data-testid="kai-requests-items">
+            <thead>
+              <tr className="text-left text-muted-foreground">
+                <th className="whitespace-nowrap py-0.5 pr-2 font-medium">单号</th>
+                <th className="whitespace-nowrap py-0.5 pr-2 font-medium">现状</th>
+                <th className="whitespace-nowrap py-0.5 pr-2 font-medium">上线日</th>
+                <th className="py-0.5 font-medium">原话大意</th>
+              </tr>
+            </thead>
+            <tbody>
+              {block.items.map((item, index) => (
+                <tr key={`${item.identifier}-${index}`} className="border-t border-border/50 align-top">
+                  <td className="whitespace-nowrap py-0.5 pr-2 font-mono">
+                    {ISSUE_IDENTIFIER.test(item.identifier) ? (
+                      <Link to={`/issues/${item.identifier}`} className="underline underline-offset-2">{item.identifier}</Link>
+                    ) : (
+                      item.identifier
+                    )}
+                  </td>
+                  <td
+                    className={cn(
+                      "whitespace-nowrap py-0.5 pr-2",
+                      (item.status === "待做" || item.status === "在做") && "font-medium",
+                    )}
+                  >
+                    {item.status}
+                  </td>
+                  <td className="whitespace-nowrap py-0.5 pr-2 tabular-nums">{item.shippedOn ?? "—"}</td>
+                  <td className="py-0.5" title={item.summary}>
+                    <div className="line-clamp-2 min-w-40">{item.summary}</div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      )}
+    </div>
+  );
+}
+
 function KeyResults({ objective }: { objective: OkrProgressObjective }) {
   if (objective.keyResults.length === 0) return null;
   return (
@@ -305,6 +396,7 @@ function OkrReading({ objective, okr, okrError }: {
     <>
       {objective.key === "O1" && <AcquisitionBlock block={okr.o1} staleAfterHours={okr.staleAfterHours} />}
       {objective.key === "O2" && <PlatformBlock block={okr.o2} staleAfterHours={okr.staleAfterHours} />}
+      {objective.key === "O2" && okr.kaiRequests && <KaiRequestsBlock block={okr.kaiRequests} />}
       <KeyResults objective={objective} />
     </>
   );
