@@ -12,7 +12,7 @@ import {
   writeDevServerRestartRequest,
 } from "../dev-server-status.js";
 import { logger } from "../middleware/logger.js";
-import { getServerInfoSnapshot, type ServerInfoSnapshot } from "../server-info.js";
+import { getBootCommit, getServerInfoSnapshot, type ServerInfoSnapshot } from "../server-info.js";
 import {
   getCloudStackContext,
   isCloudManagedInstance,
@@ -125,6 +125,7 @@ export function healthRoutes(
     authReady: boolean;
     companyDeletionEnabled: boolean;
     serverInfo?: ServerInfoSnapshot;
+    bootCommit?: string | null;
     databaseBackupHealth?: InspectDatabaseBackupHealthOptions;
     runtimeEnv?: CloudInstanceEnv;
     isWarmStandby?: () => boolean;
@@ -136,6 +137,10 @@ export function healthRoutes(
   },
 ) {
   const router = Router();
+  // Pinned when the router is built (process boot), unlike `commit`, which
+  // re-reads git HEAD and so follows a checkout that moved under a process
+  // that never restarted.
+  const bootCommit = opts.bootCommit !== undefined ? opts.bootCommit : getBootCommit();
 
   router.post("/dev-server/restart", async (req, res) => {
     const actorType = "actor" in req ? req.actor?.type : null;
@@ -257,6 +262,10 @@ export function healthRoutes(
     // one, unlike the fuller `serverInfo` block. Deploy tooling (and anyone)
     // can read which commit this server is running without authenticating.
     const commit = serverInfo.git.available ? serverInfo.git.fullSha : null;
+    // Same exposure as `commit`: which build this process booted on and when
+    // it started are not secrets, and release smoke checks need them
+    // unauthenticated to tell a restarted server from a stale one (PEN-485).
+    const processStartedAt = serverInfo.processStartedAt;
     const exposeDevServerDetails =
       exposeFullDetails || hasDevServerStatusToken(req.get("x-paperclip-dev-server-status-token"));
     // Workspace readiness names the instance and execution workspace that
@@ -279,6 +288,8 @@ export function healthRoutes(
               version: serverVersion,
               serverVersion: serverVersion,
               commit,
+              bootCommit,
+              processStartedAt,
               serverInfo,
               ...(cloud ? { cloud } : {}),
               ...(hiddenSettings.length ? { hiddenSettings } : {}),
@@ -287,6 +298,8 @@ export function healthRoutes(
               status: healthStatus,
               deploymentMode: opts.deploymentMode,
               commit,
+              bootCommit,
+              processStartedAt,
               ...(cloud ? { cloud } : {}),
               ...(hiddenSettings.length ? { hiddenSettings } : {}),
             },
@@ -304,6 +317,8 @@ export function healthRoutes(
         deploymentMode: opts.deploymentMode,
         deploymentExposure: opts.deploymentExposure,
         commit,
+        bootCommit,
+        processStartedAt,
         warmStandby: true,
         ...(cloud ? { cloud } : {}),
         ...(hiddenSettings.length ? { hiddenSettings } : {}),
@@ -326,6 +341,8 @@ export function healthRoutes(
         version: serverVersion,
         serverVersion,
         commit,
+        bootCommit,
+        processStartedAt,
         error: "database_unreachable",
         ...(exposeFullDetails ? { serverInfo } : {}),
         ...(workspace ? { workspace } : {}),
@@ -412,6 +429,8 @@ export function healthRoutes(
         deploymentExposure: opts.deploymentExposure,
         localAiLoginSupported: supportsLocalAiLogin(opts),
         commit,
+        bootCommit,
+        processStartedAt,
         bootstrapStatus,
         bootstrapInviteActive,
         ...(redactedDatabaseBackup ? { databaseBackup: redactedDatabaseBackup } : {}),
@@ -432,6 +451,8 @@ export function healthRoutes(
       version: serverVersion,
       serverVersion,
       commit,
+      bootCommit,
+      processStartedAt,
       deploymentMode: opts.deploymentMode,
       deploymentExposure: opts.deploymentExposure,
         localAiLoginSupported: supportsLocalAiLogin(opts),

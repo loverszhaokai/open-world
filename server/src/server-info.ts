@@ -196,6 +196,29 @@ export function getServerInfoSnapshot(
   return { processStartedAt, git: gitInfoCache.value };
 }
 
+// The boot commit is the opposite trade-off: read once, the first time anyone
+// asks (startServer primes it before the database comes up), and never again.
+// It answers "which code is this process actually running" — a fast-forward of
+// the checkout without a restart moves the git block above but must not move
+// this (PEN-485: pc-2026.11.30-08 smoke read the new sha from a stale process).
+// Same source order as the git block: git HEAD, then PAPERCLIP_BUILD_COMMIT /
+// .paperclip-build-commit / build-info.json.
+let bootCommitCache: { value: string | null } | null = null;
+
+export function getBootCommit(
+  opts: {
+    gitCommand?: GitCommand;
+    buildCommitCommand?: BuildCommitCommand;
+  } = {},
+): string | null {
+  if (!bootCommitCache) {
+    const info = readGitInfo(opts.gitCommand, () => "", () => "", opts.buildCommitCommand);
+    bootCommitCache = { value: info.available ? info.fullSha : null };
+  }
+  return bootCommitCache.value;
+}
+
 export function resetServerInfoCacheForTests(): void {
   gitInfoCache = null;
+  bootCommitCache = null;
 }

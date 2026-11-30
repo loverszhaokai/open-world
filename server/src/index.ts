@@ -78,6 +78,7 @@ import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { logger } from "./middleware/logger.js";
 import { setStartupRecoveryPhase } from "./startup-recovery-state.js";
+import { getBootCommit } from "./server-info.js";
 import {
   StartupRefusalError,
   migrationRefusalError,
@@ -242,6 +243,9 @@ async function startServerWithDatabaseTeardown(
   startupDatabase: StartupDatabaseTeardown,
 ): Promise<StartedServer> {
   setStartupRecoveryPhase("starting");
+  // Pin the boot commit before anything slow (migrations, recovery) can give a
+  // checkout fast-forward time to land under this process (PEN-485).
+  getBootCommit();
   warnIfUnsupportedNodeVersion(process.versions.node, (message) => logger.warn(message));
 
   // Tracing must be active (or have failed and logged) before the first DB
