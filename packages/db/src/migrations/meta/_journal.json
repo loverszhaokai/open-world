@@ -2633,6 +2633,13 @@
       "when": 1795290925247,
       "tag": "0377_loving_luke_cage",
       "breakpoints": true
+    },
+    {
+      "idx": 378,
+      "version": "7",
+      "when": 1795482755280,
+      "tag": "0378_sudden_the_watchers",
+      "breakpoints": true
     }
   ]
 }

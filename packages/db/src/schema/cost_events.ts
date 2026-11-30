@@ -36,6 +36,11 @@ export const costEvents = pgTable(
     cachedInputTokens: integer("cached_input_tokens").notNull().default(0),
     outputTokens: integer("output_tokens").notNull().default(0),
     costCents: numeric("cost_cents", { precision: 24, scale: 7, mode: "number" }).notNull(),
+    // Display-only equivalent API cost ("who uses the most quota"). Never read
+    // by budgets, hard stops or approvals; `costCents` remains the ledger.
+    shadowCostCents: numeric("shadow_cost_cents", { precision: 24, scale: 7 }),
+    shadowCostSource: text("shadow_cost_source"),
+    shadowPricingVersion: text("shadow_pricing_version"),
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
