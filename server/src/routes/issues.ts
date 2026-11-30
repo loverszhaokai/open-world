@@ -6,7 +6,11 @@ import { prepareRestrictedWorkspaceRetry } from "../services/restricted-workspac
 import { issueSummariesQuerySchema, type IssueSummary } from "@paperclipai/shared";
 import { listIssueSummaries } from "../services/issue-summaries.js";
 import { assertNoCaseHandoffMutation } from "../services/heartbeat/case-handoff-lifecycle.js";
-import { assertLegacyRunTaskOwnership } from "../legacy-run-task-ownership.js";
+import {
+  assertLegacyRunTaskOwnership,
+  legacyAgentSelfHandoffEnabled,
+  recordLegacyAgentSelfHandoff,
+} from "../legacy-run-task-ownership.js";
 import { enqueueFastResponse } from "../services/fast-responses.js";
 import { hasRequiredWorkspaceRecovery, LEGACY_WORKSPACE_RECOVERY_SCHEMA } from "../services/workspace-restore-recovery-state.js";
 import { hasUnverifiedNativeWorkspaceFinalizationOwner } from "../services/native-runtime/native-workspace-finalization-recovery-state.js";
@@ -5774,8 +5778,9 @@ export function issueRoutes(
       return false;
     }
     if (req.actor.source === "agent_jwt" && req.actor.runId &&
-        issue.assigneeAgentId === null && issue.assigneeUserId) {
-      const run = await heartbeat.getRun(req.actor.runId);
+        ((issue.assigneeAgentId === null && issue.assigneeUserId) ||
+          (issue.assigneeAgentId !== null && issue.assigneeAgentId !== actorAgentId))) {
+      const run = await heartbeat.getRun(req.actor.runId, { includeExecutionEvidence: true });
       if (run?.agentId === actorAgentId) assertLegacyRunTaskOwnership(run, issue);
     }
     // Task-watchdog runs receive a scoped *grant* to mutate issues inside the
@@ -14893,7 +14898,32 @@ export function issueRoutes(
           runToStopForReassignment.agentId === req.actor.agentId &&
           runToStopForReassignment.companyId === existing.companyId &&
           runToStopForReassignment.contextSnapshot?.issueId === existing.id;
-        if (runToStopForReassignment && !isHumanSelfHandoff) {
+        // The run handing its own task to another agent (submit for review,
+        // approve to the next stage) has finished its work: let it end its turn
+        // instead of cancelling it. The new assignee's wake defers behind this
+        // run, and the recorded hand-off fences the run's later task writes.
+        // If the record cannot be written the run is no longer running this
+        // task, so fall back to the verified stop.
+        const isAgentSelfHandoff =
+          legacyAgentSelfHandoffEnabled() &&
+          req.actor.type === "agent" &&
+          req.actor.source === "agent_jwt" &&
+          typeof nextAssigneeAgentId === "string" &&
+          nextAssigneeUserId === null &&
+          req.actor.agentId === existing.assigneeAgentId &&
+          runToStopForReassignment?.runtimeMode === "legacy" &&
+          runToStopForReassignment.id === req.actor.runId &&
+          runToStopForReassignment.agentId === req.actor.agentId &&
+          runToStopForReassignment.companyId === existing.companyId &&
+          runToStopForReassignment.contextSnapshot?.issueId === existing.id &&
+          await recordLegacyAgentSelfHandoff(db, {
+            companyId: existing.companyId,
+            runId: runToStopForReassignment.id,
+            agentId: runToStopForReassignment.agentId,
+            issueId: existing.id,
+            assigneeAgentId: nextAssigneeAgentId,
+          });
+        if (runToStopForReassignment && !isHumanSelfHandoff && !isAgentSelfHandoff) {
           const cancelled = await heartbeat.cancelRun(
             runToStopForReassignment.id,
             "Cancelled before issue reassignment",
