@@ -4,6 +4,7 @@ import { and, eq, inArray, type SQL } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { issues } from "@paperclipai/db";
 import type {
+  ReleaseTrainIssueStatus,
   ReleaseTrainReport,
   ReleaseTrainRun,
   ReleaseTrainSlot,
@@ -17,18 +18,21 @@ import { resolvePaperclipHomeDir } from "../home-paths.js";
 // newest pc-*/candidates.json (the last roll call: DELIVERY / APPROVED / red
 // line per ticket). The forecast replays train.sh's boarding rules; the train
 // itself re-checks everything when it departs, so this is a prediction.
+// The same files answer "which train / why not" for a single ticket (PEN-475).
 
-export const TRAIN_HOURS = [0, 8, 16] as const;
-/** train.sh TRAIN_MAX_PER_SLOT default: at most this many plain tickets per train. */
-export const TRAIN_MAX_PER_SLOT = 2;
+/** train_lib SLOT_HOURS: 00 / 08 / 16 plain trains, 17 the red-line train (PEN-462). */
+export const TRAIN_HOURS = [0, 8, 16, 17] as const;
+export const REDLINE_HOUR = 17;
+/** train.sh / train_lib TRAIN_MAX_PER_SLOT default: at most this many plain tickets per train (PEN-462: 2 → 5). */
+export const TRAIN_MAX_PER_SLOT = 5;
 /** Three days of trains. */
-export const TRAIN_HORIZON_SLOTS = 9;
+export const TRAIN_HORIZON_SLOTS = 12;
 /** pc-train.service TimeoutStartSec: a train without a row this long after departure didn't run. */
 const TRAIN_RUNNING_GRACE_MS = 4 * 60 * 60 * 1000;
 const RECENT_TRAINS = 3;
 
 const IDENT = /[A-Z]+-\d+/g;
-const VERSION = /^pc-(\d{4})\.(\d{2})\.(\d{2})-(00|08|16)$/;
+const VERSION = /^pc-(\d{4})\.(\d{2})\.(\d{2})-(00|08|16|17)$/;
 
 export function resolveReleasesDir(): string {
   const override = process.env.PAPERCLIP_RELEASES_DIR?.trim();
@@ -42,9 +46,10 @@ export function versionDepartsAt(version: string): Date | null {
   return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4])));
 }
 
+/** train_lib.slot_name: the 17:00 hour is the red-line train, otherwise the 8-hour block. */
 export function versionFor(date: Date): string {
   const pad = (value: number) => String(value).padStart(2, "0");
-  const hour = Math.floor(date.getUTCHours() / 8) * 8;
+  const hour = date.getUTCHours() === REDLINE_HOUR ? REDLINE_HOUR : Math.floor(date.getUTCHours() / 8) * 8;
   return `pc-${date.getUTCFullYear()}.${pad(date.getUTCMonth() + 1)}.${pad(date.getUTCDate())}-${pad(hour)}`;
 }
 
@@ -68,7 +73,7 @@ export function parseQueue(text: string): QueueFile {
     if (tokens.length === 0 || !/^[A-Z]+-\d+$/.test(tokens[0]!)) return;
     const entry = entries.get(tokens[0]!) ?? { slot: null, needs: [], line: index };
     for (const token of tokens.slice(1)) {
-      const slot = token.match(/^@(pc-\d{4}\.\d{2}\.\d{2}-(?:00|08|16))$/);
+      const slot = token.match(/^@(pc-\d{4}\.\d{2}\.\d{2}-(?:00|08|16|17))$/);
       if (slot) entry.slot = slot[1]!;
       else if (token.startsWith("needs=")) entry.needs.push(...token.slice(6).split(",").filter(Boolean));
     }
@@ -109,6 +114,19 @@ function runReason(outcome: ReleaseTrainRun["outcome"], result: string): string 
   return inner ? `没有可上车的单（${inner}）` : "没有可上车的单";
 }
 
+/**
+ * Per-ticket deferrals train.sh appends to the result cell: `顺延 PEN-1: why; PEN-2: why; `
+ * (e.g. 「红线 auth，普通班不带，排 17:00 红线专班」「超出每班上限 5 张」).
+ */
+export function parseDeferred(result: string): ReleaseTrainRun["deferred"] {
+  const at = result.search(/顺延\s*[A-Z]+-\d+\s*:/);
+  if (at < 0) return [];
+  return [...result.slice(at).matchAll(/([A-Z]+-\d+)\s*:\s*([^;；）]+)/g)].map((m) => ({
+    issue: m[1]!,
+    reason: m[2]!.trim(),
+  }));
+}
+
 /** "2026-11-29 08:23 UTC" → Date; anything else (未上线 / —) → null. */
 function parseDeployedAt(cell: string): Date | null {
   const m = cell.match(/(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})/);
@@ -144,6 +162,7 @@ export function parseReleasesTable(text: string): ReleaseTrainRun[] {
       deployedAt: deployedAt?.toISOString() ?? null,
       commit,
       reason: runReason(outcome, result),
+      deferred: parseDeferred(result),
     });
   }
   return [...byVersion.values()].sort((a, b) => a.version.localeCompare(b.version));
@@ -196,27 +215,36 @@ export type ForecastTicket = Omit<ReleaseTrainTicket, "issueId" | "title" | "sta
 
 export type Forecast = { upcoming: ReleaseTrainSlot[]; tickets: ForecastTicket[] };
 
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+/** Trains from now on, plus ones that departed within the grace window and have no row yet. */
 function upcomingVersions(now: Date, runs: ReleaseTrainRun[], trainDirs: Set<string>, count: number) {
   const recorded = new Set(runs.map((run) => run.version));
   const slots: { version: string; departsAt: Date; running: boolean }[] = [];
-  let at = versionDepartsAt(versionFor(now))!;
-  const current = versionFor(now);
-  if (!recorded.has(current) && now.getTime() - at.getTime() < TRAIN_RUNNING_GRACE_MS) {
-    slots.push({ version: current, departsAt: at, running: trainDirs.has(current) });
-  }
-  while (slots.length < count) {
-    at = new Date(at.getTime() + 8 * 60 * 60 * 1000);
-    slots.push({ version: versionFor(at), departsAt: at, running: false });
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  for (let day = today - DAY_MS; slots.length < count; day += DAY_MS) {
+    for (const hour of TRAIN_HOURS) {
+      const at = new Date(day + hour * HOUR_MS);
+      const version = versionFor(at);
+      const started = at.getTime() <= now.getTime();
+      if (started && (recorded.has(version) || now.getTime() - at.getTime() >= TRAIN_RUNNING_GRACE_MS)) continue;
+      if (slots.length < count) slots.push({ version, departsAt: at, running: started && trainDirs.has(version) });
+    }
   }
   return slots;
+}
+
+export function isRedlineTrain(version: string): boolean {
+  return version.endsWith(`-${REDLINE_HOUR}`);
 }
 
 /**
  * Replays train.sh's boarding rules over the next trains:
  * a ticket boards from its QUEUE `@slot` on, once every `needs=` ticket is on
  * the main line (shipped, or on an earlier forecast train); a cleared red-line
- * ticket rides alone and never on an 08 train, and takes the train over plain
- * ones; otherwise up to `maxPerSlot` plain tickets, in roll-call order.
+ * ticket only rides the 17:00 red-line train, alone; the 00 / 08 / 16 trains
+ * take up to `maxPerSlot` plain tickets, in roll-call order (PEN-462).
  */
 export function forecastTrains(input: ForecastInput): Forecast {
   const maxPerSlot = input.maxPerSlot ?? TRAIN_MAX_PER_SLOT;
@@ -225,6 +253,10 @@ export function forecastTrains(input: ForecastInput): Forecast {
     input.runs.filter((run) => run.outcome === "shipped").flatMap((run) => run.tickets),
   );
   for (const entry of input.rollCall) if (entry.inBase === true) shipped.add(entry.issue);
+  // A ticket folded into another one went out with it.
+  for (const [ident, host] of input.queue.mergedInto) {
+    if (shipped.has(host) && !input.queue.entries.has(ident)) shipped.add(ident);
+  }
 
   const rollCall = new Map(input.rollCall.map((entry) => [entry.issue, entry]));
   const order: string[] = [];
@@ -298,16 +330,16 @@ export function forecastTrains(input: ForecastInput): Forecast {
       if (ticket.queueSlot && ticket.queueSlot > slot.version) return false;
       return ticket.needs.every((need) => shipped.has(need) || (placedAt.get(need) ?? Infinity) < index);
     });
-    const red = slot.version.endsWith("-08") ? [] : pool.filter((ident) => tickets.get(ident)!.redline.length > 0);
-    const board = red.length > 0
-      ? red.slice(0, 1)
-      : pool.filter((ident) => tickets.get(ident)!.redline.length === 0).slice(0, maxPerSlot);
+    const redTrain = isRedlineTrain(slot.version);
+    const board = pool
+      .filter((ident) => (tickets.get(ident)!.redline.length > 0) === redTrain)
+      .slice(0, redTrain ? 1 : maxPerSlot);
     for (const ident of board) placedAt.set(ident, index);
     return {
       version: slot.version,
       departsAt: slot.departsAt.toISOString(),
       running: slot.running,
-      redline: red.length > 0,
+      redline: redTrain,
       tickets: board,
     };
   });
@@ -319,7 +351,9 @@ export function forecastTrains(input: ForecastInput): Forecast {
       const waiting = ticket.needs.filter((need) => !shipped.has(need));
       ticket.note = waiting.length > 0
         ? `等 ${waiting.join(", ")} 先上线`
-        : `${horizon} 班内排不上（每班非红线最多 ${maxPerSlot} 张，红线单独一班）`;
+        : ticket.redline.length > 0
+          ? `${horizon} 班内排不上（红线只上 17:00 红线专班，一班一张）`
+          : `${horizon} 班内排不上（00 / 08 / 16 班非红线每班最多 ${maxPerSlot} 张）`;
       continue;
     }
     const slot = upcoming[index]!;
@@ -371,6 +405,101 @@ async function readTrainDirs(dir: string): Promise<{ names: Set<string>; rollCal
   return { names: new Set(names), rollCallFrom: null, rollCall: [] };
 }
 
+export type TrainState = {
+  runs: ReleaseTrainRun[];
+  queue: QueueFile;
+  rollCall: RollCallEntry[];
+  rollCallFrom: string | null;
+  forecast: Forecast;
+};
+
+/** Reads the train files and runs the forecast; null when there is no release dir. */
+export async function loadTrainState(dir: string, now: Date): Promise<TrainState | null> {
+  const [queueText, allowText, releasesText, trainDirs] = await Promise.all([
+    readText(path.join(dir, "QUEUE")),
+    readText(path.join(dir, "ALLOW_REDLINE")),
+    readText(path.join(dir, "RELEASES.md")),
+    readTrainDirs(dir),
+  ]);
+  if (queueText === null && releasesText === null) return null;
+  const runs = parseReleasesTable(releasesText ?? "");
+  const queue = parseQueue(queueText ?? "");
+  const forecast = forecastTrains({
+    now,
+    queue,
+    allowRedline: parseAllowRedline(allowText ?? ""),
+    runs,
+    rollCall: trainDirs.rollCall,
+    trainDirs: trainDirs.names,
+  });
+  return { runs, queue, rollCall: trainDirs.rollCall, rollCallFrom: trainDirs.rollCallFrom, forecast };
+}
+
+type IssueTrainStatus = Omit<ReleaseTrainIssueStatus, "available" | "generatedAt">;
+
+function notOnTrain(identifier: string, rollCallFrom: string | null = null): IssueTrainStatus {
+  return {
+    identifier,
+    state: "none",
+    rollCallFrom,
+    version: null,
+    departsAt: null,
+    deployedAt: null,
+    commit: null,
+    head: null,
+    redline: [],
+    queueSlot: null,
+    needs: [],
+    note: null,
+    unverified: false,
+    lastDeferred: null,
+  };
+}
+
+/**
+ * One ticket's line on its detail page (PEN-475): the train it shipped on, the
+ * forecast train, or why it isn't on one. Blocked reasons are train_lib's own
+ * (from the roll call), deferrals are train.sh's (from RELEASES.md).
+ */
+export function issueTrainStatus(state: TrainState, identifier: string): IssueTrainStatus {
+  const base = notOnTrain(identifier, state.rollCallFrom);
+  const shippedOn = (ident: string) =>
+    [...state.runs].reverse().find((run) => run.outcome === "shipped" && run.tickets.includes(ident));
+  const shipped = (run: ReleaseTrainRun, note: string | null) => ({
+    ...base,
+    state: "shipped" as const,
+    version: run.version,
+    departsAt: run.departsAt,
+    deployedAt: run.deployedAt,
+    commit: run.commit,
+    note,
+  });
+
+  const ticket = state.forecast.tickets.find((entry) => entry.identifier === identifier);
+  if (ticket) {
+    const { rollCallTitle: _title, ...rest } = ticket;
+    const deferral = [...state.runs]
+      .reverse()
+      .flatMap((run) => run.deferred.filter((entry) => entry.issue === identifier).map((entry) => ({ run, entry })))[0];
+    return {
+      ...base,
+      ...rest,
+      lastDeferred: deferral
+        ? { version: deferral.run.version, departsAt: deferral.run.departsAt, reason: deferral.entry.reason }
+        : null,
+    };
+  }
+  const run = shippedOn(identifier);
+  if (run) return shipped(run, null);
+  const host = state.queue.mergedInto.get(identifier);
+  const hostRun = host ? shippedOn(host) : undefined;
+  if (host && hostRun) return shipped(hostRun, `并入 ${host}，跟它一起上的`);
+  if (state.rollCall.some((entry) => entry.issue === identifier && entry.inBase === true)) {
+    return { ...base, state: "shipped", note: "已进主线，但不在任何一班的记录里（车外上线）" };
+  }
+  return base;
+}
+
 export function releaseTrainService(db: Db, options: { releasesDir?: string } = {}) {
   return {
     async report(
@@ -390,24 +519,10 @@ export function releaseTrainService(db: Db, options: { releasesDir?: string } = 
         tickets: [],
         recentTrains: [],
       };
-      const [queueText, allowText, releasesText, trainDirs] = await Promise.all([
-        readText(path.join(dir, "QUEUE")),
-        readText(path.join(dir, "ALLOW_REDLINE")),
-        readText(path.join(dir, "RELEASES.md")),
-        readTrainDirs(dir),
-      ]);
-      if (queueText === null && releasesText === null) return empty;
-
-      const runs = parseReleasesTable(releasesText ?? "");
-      const forecast = forecastTrains({
-        now,
-        queue: parseQueue(queueText ?? ""),
-        allowRedline: parseAllowRedline(allowText ?? ""),
-        runs,
-        rollCall: trainDirs.rollCall,
-        trainDirs: trainDirs.names,
-      });
-      const recent = runs.slice(-RECENT_TRAINS).reverse();
+      const state = await loadTrainState(dir, now);
+      if (!state) return empty;
+      const { forecast } = state;
+      const recent = state.runs.slice(-RECENT_TRAINS).reverse();
 
       // The release dir is per instance; only tickets of this company that the
       // caller may open are shown, and a company with none sees no card.
@@ -432,12 +547,39 @@ export function releaseTrainService(db: Db, options: { releasesDir?: string } = 
       return {
         ...empty,
         available: true,
-        rollCallFrom: trainDirs.rollCallFrom,
+        rollCallFrom: state.rollCallFrom,
         nextTrain: upcoming[0] ?? null,
         upcoming,
         tickets,
-        recentTrains: recent.map((run) => ({ ...run, tickets: keep(run.tickets) })),
+        recentTrains: recent.map((run) => ({
+          ...run,
+          tickets: keep(run.tickets),
+          deferred: run.deferred.filter((entry) => visible.has(entry.issue)),
+        })),
       };
+    },
+
+    async issueStatus(
+      companyId: string,
+      identifier: string,
+      opts: { readCondition: SQL<boolean>; now?: Date },
+    ): Promise<ReleaseTrainIssueStatus> {
+      const now = opts.now ?? new Date();
+      const unavailable: ReleaseTrainIssueStatus = {
+        ...notOnTrain(identifier),
+        available: false,
+        generatedAt: now.toISOString(),
+      };
+      // Same gate as the card: the ticket has to be this company's and readable by the caller.
+      const [row] = await db
+        .select({ id: issues.id })
+        .from(issues)
+        .where(and(eq(issues.companyId, companyId), eq(issues.identifier, identifier), opts.readCondition))
+        .limit(1);
+      if (!row) return unavailable;
+      const state = await loadTrainState(options.releasesDir ?? resolveReleasesDir(), now);
+      if (!state) return unavailable;
+      return { ...issueTrainStatus(state, identifier), available: true, generatedAt: now.toISOString() };
     },
   };
 }

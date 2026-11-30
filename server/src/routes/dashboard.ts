@@ -117,5 +117,16 @@ export function dashboardRoutes(db: Db) {
     res.json(report);
   });
 
+  // One ticket's train line on its detail page (PEN-475): same gates as the card,
+  // the ticket itself has to be this company's and pass the issue read condition.
+  router.get("/companies/:companyId/dashboard/release-train/issues/:identifier", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    const status = await releaseTrain.issueStatus(companyId, (req.params.identifier as string).toUpperCase(), {
+      readCondition: await issueReadSqlCondition(db, req.actor),
+    });
+    res.json(status);
+  });
+
   return router;
 }

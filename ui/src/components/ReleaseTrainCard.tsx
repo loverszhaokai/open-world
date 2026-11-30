@@ -81,7 +81,7 @@ function NextTrain({ slot, now, maxPerSlot }: { slot: ReleaseTrainSlot; now: Dat
       </div>
       <div className="mt-1 text-sm">
         带：<TicketList identifiers={slot.tickets} empty="空车（没有到点、已审、依赖已满足的单）" />
-        {slot.redline && <span className="ml-2 text-xs text-amber-700 dark:text-amber-400">红线单独一班</span>}
+        {slot.redline && <span className="ml-2 text-xs text-amber-700 dark:text-amber-400">红线专班，一班一张</span>}
         {!slot.redline && slot.tickets.length >= maxPerSlot && (
           <span className="ml-2 text-xs text-muted-foreground">已满 {maxPerSlot} 张</span>
         )}
@@ -153,7 +153,7 @@ export function ReleaseTrainView({ report, now = new Date() }: { report: Release
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h3 className="text-sm font-semibold">发车表</h3>
         <span className="text-(length:--text-nano) text-muted-foreground">
-          每天 00 / 08 / 16 UTC · 非红线每班最多 {report.maxPerSlot} 张，红线单独一班、08 班不带
+          每天 00 / 08 / 16 UTC 普通班，非红线每班最多 {report.maxPerSlot} 张 · 17 UTC 红线专班，一班一张
           {report.rollCallFrom && ` · 审批状态取自 ${report.rollCallFrom} 点名`}
         </span>
       </div>

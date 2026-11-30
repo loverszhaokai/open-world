@@ -2,7 +2,7 @@ import express from "express";
 import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mockReleaseTrain = vi.hoisted(() => ({ report: vi.fn() }));
+const mockReleaseTrain = vi.hoisted(() => ({ report: vi.fn(), issueStatus: vi.fn() }));
 const readCondition = vi.hoisted(() => ({ policy: "issue-read" }));
 const mockIssueReadSqlCondition = vi.hoisted(() => vi.fn(async () => readCondition));
 
@@ -73,5 +73,30 @@ describe("GET /companies/:companyId/dashboard/release-train", () => {
     const res = await request(app).get("/api/companies/company-1/dashboard/release-train");
     expect(res.status).toBe(403);
     expect(mockReleaseTrain.report).not.toHaveBeenCalled();
+  });
+});
+
+describe("GET /companies/:companyId/dashboard/release-train/issues/:identifier", () => {
+  beforeEach(() => {
+    mockReleaseTrain.issueStatus.mockReset();
+    mockIssueReadSqlCondition.mockClear();
+    mockReleaseTrain.issueStatus.mockResolvedValue({ available: true, state: "none" });
+  });
+
+  it("returns the ticket's line through the same company gate and issue read condition", async () => {
+    const app = await createApp(boardActor);
+    const res = await request(app).get("/api/companies/company-1/dashboard/release-train/issues/pen-475");
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ available: true, state: "none" });
+    expect(mockReleaseTrain.issueStatus).toHaveBeenCalledWith("company-1", "PEN-475", { readCondition });
+  });
+
+  it("rejects another company before touching the data", async () => {
+    const board = await request(await createApp(boardActor)).get("/api/companies/company-2/dashboard/release-train/issues/PEN-1");
+    expect(board.status).toBe(403);
+    const agent = await request(await createApp({ type: "agent", companyId: "company-2", agentId: "agent-1" }))
+      .get("/api/companies/company-1/dashboard/release-train/issues/PEN-1");
+    expect(agent.status).toBe(403);
+    expect(mockReleaseTrain.issueStatus).not.toHaveBeenCalled();
   });
 });

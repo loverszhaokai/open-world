@@ -1,6 +1,7 @@
 import type {
   DashboardSummary,
   OkrProgressReport,
+  ReleaseTrainIssueStatus,
   ReleaseTrainReport,
   TeamUtilizationReport,
 } from "@paperclipai/shared";
@@ -14,4 +15,8 @@ export const dashboardApi = {
     api.get<OkrProgressReport>(`/companies/${companyId}/dashboard/okr-progress`),
   releaseTrain: (companyId: string) =>
     api.get<ReleaseTrainReport>(`/companies/${companyId}/dashboard/release-train`),
+  releaseTrainIssue: (companyId: string, identifier: string) =>
+    api.get<ReleaseTrainIssueStatus>(
+      `/companies/${companyId}/dashboard/release-train/issues/${encodeURIComponent(identifier)}`,
+    ),
 };

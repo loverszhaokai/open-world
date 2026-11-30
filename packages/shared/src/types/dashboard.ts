@@ -229,7 +229,7 @@ export interface ReleaseTrainSlot {
   departsAt: string;
   /** Started but no RELEASES.md row yet. */
   running: boolean;
-  /** A cleared red-line ticket rides alone on this one. */
+  /** The 17:00 red-line train: red-line tickets only, one at a time (PEN-462). */
   redline: boolean;
   tickets: string[];
 }
@@ -243,6 +243,8 @@ export interface ReleaseTrainRun {
   commit: string | null;
   /** Empty / not-run reason, cut out of the RELEASES.md result cell. */
   reason: string | null;
+  /** Tickets train.sh deferred on this train, with its reason (`顺延 PEN-N: …`). */
+  deferred: { issue: string; reason: string }[];
 }
 
 export interface ReleaseTrainReport {
@@ -258,4 +260,30 @@ export interface ReleaseTrainReport {
   tickets: ReleaseTrainTicket[];
   /** Newest first. */
   recentTrains: ReleaseTrainRun[];
+}
+
+export type ReleaseTrainIssueState = ReleaseTrainTicketState | "shipped" | "none";
+
+/** One ticket's train line on its detail page (PEN-475); `none` = not on the train at all. */
+export interface ReleaseTrainIssueStatus {
+  /** False when there is no release dir or the ticket isn't this company's / readable. */
+  available: boolean;
+  generatedAt: string;
+  identifier: string;
+  state: ReleaseTrainIssueState;
+  /** Shipped: the train it went out on. Scheduled / merged: the forecast train. */
+  version: string | null;
+  departsAt: string | null;
+  deployedAt: string | null;
+  commit: string | null;
+  head: string | null;
+  redline: string[];
+  queueSlot: string | null;
+  needs: string[];
+  /** Why it waits / is blocked / moved past its QUEUE slot (train_lib's roll-call reason when blocked). */
+  note: string | null;
+  unverified: boolean;
+  /** Newest train that deferred it, with train.sh's reason. */
+  lastDeferred: { version: string; departsAt: string; reason: string } | null;
+  rollCallFrom: string | null;
 }

@@ -1277,6 +1277,8 @@ export type {
   OkrProgressReport,
   OkrProgressSource,
   OkrProgressTable,
+  ReleaseTrainIssueState,
+  ReleaseTrainIssueStatus,
   ReleaseTrainReport,
   ReleaseTrainRun,
   ReleaseTrainSlot,

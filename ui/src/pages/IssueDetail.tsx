@@ -229,6 +229,7 @@ import {
 } from "../components/IssueMonitorBanner";
 import { IssueScheduledRetryCard } from "../components/IssueScheduledRetryCard";
 import { ExternallyConnectedTaskBanner } from "../components/chat/ExternallyConnectedTaskBanner";
+import { IssueReleaseTrainLine } from "../components/IssueReleaseTrainLine";
 import {
   IssueProperties,
   type IssuePropertiesDocumentDeepLink,
@@ -7679,6 +7680,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       {taskChatShellEnabled && !streamlinedTaskDetailEnabled
         ? subTasksTree
         : null}
+
+      <IssueReleaseTrainLine companyId={issue.companyId} identifier={issue.identifier ?? null} />
 
       <IssueMonitorBanner
         key={issue.id}
