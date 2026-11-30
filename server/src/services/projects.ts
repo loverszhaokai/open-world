@@ -145,6 +145,10 @@ interface ProjectWithGoals extends Omit<ProjectRow, "executionWorkspacePolicy"> 
   primaryWorkspace: ProjectWorkspace | null;
   managedByPlugin: ProjectManagedByPlugin | null;
   taskCount?: number;
+  inProgressCount?: number;
+  inReviewCount?: number;
+  blockedCount?: number;
+  lastActivityAt?: Date | null;
   budget?: ProjectBudgetSummary | null;
 }
 
@@ -402,18 +406,46 @@ async function attachWorkspaces(db: Db, rows: ProjectWithGoals[]): Promise<Proje
   });
 }
 
-type TaskCountRow = { projectId: string | null; count: number };
+type TaskCountRow = {
+  projectId: string | null;
+  count: number;
+  inProgressCount?: number;
+  inReviewCount?: number;
+  blockedCount?: number;
+  lastActivityAt?: Date | string | null;
+};
+export type ProjectTaskActivity = {
+  inProgressCount: number;
+  inReviewCount: number;
+  blockedCount: number;
+  lastActivityAt: Date | null;
+};
+const EMPTY_TASK_ACTIVITY: ProjectTaskActivity = { inProgressCount: 0, inReviewCount: 0, blockedCount: 0, lastActivityAt: null };
+
+function activityTime(value: Date | string | null | undefined): Date | null {
+  if (!value) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isFinite(date.getTime()) ? date : null;
+}
 type ProjectBudgetRow = { scopeId: string; amount: number; windowKind: string };
 
 /**
- * Build the per-project task-count and budget lookups from the aggregate query
+ * Build the per-project task-count, task-activity and budget lookups from the aggregate query
  * rows. Pure (no DB) so the merge logic can be unit-tested in isolation.
  * Only active policies with a positive amount surface as a budget.
  */
 export function buildProjectListMetricMaps(taskCountRows: TaskCountRow[], budgetRows: ProjectBudgetRow[]) {
   const taskCountByProjectId = new Map<string, number>();
+  const activityByProjectId = new Map<string, ProjectTaskActivity>();
   for (const row of taskCountRows) {
-    if (row.projectId) taskCountByProjectId.set(row.projectId, Number(row.count) || 0);
+    if (!row.projectId) continue;
+    taskCountByProjectId.set(row.projectId, Number(row.count) || 0);
+    activityByProjectId.set(row.projectId, {
+      inProgressCount: Number(row.inProgressCount) || 0,
+      inReviewCount: Number(row.inReviewCount) || 0,
+      blockedCount: Number(row.blockedCount) || 0,
+      lastActivityAt: activityTime(row.lastActivityAt),
+    });
   }
 
   const budgetByProjectId = new Map<string, ProjectBudgetSummary>();
@@ -426,11 +458,11 @@ export function buildProjectListMetricMaps(taskCountRows: TaskCountRow[], budget
     }
   }
 
-  return { taskCountByProjectId, budgetByProjectId };
+  return { taskCountByProjectId, activityByProjectId, budgetByProjectId };
 }
 
 /**
- * Attach lightweight list-only metrics (task count + budget) to a set of
+ * Attach lightweight list-only metrics (task count, task activity rollup + budget) to a set of
  * projects using two aggregate queries (no N+1). Used by the projects list
  * view (IA Phase 4 — PAP-60).
  */
@@ -448,9 +480,13 @@ async function attachListMetrics(
       .select({
         projectId: issues.projectId,
         count: sql<number>`count(*)::int`,
+        inProgressCount: sql<number>`count(*) filter (where ${issues.status} = 'in_progress')::int`,
+        inReviewCount: sql<number>`count(*) filter (where ${issues.status} = 'in_review')::int`,
+        blockedCount: sql<number>`count(*) filter (where ${issues.status} = 'blocked')::int`,
+        lastActivityAt: sql<Date | string | null>`max(${issues.updatedAt})`,
       })
       .from(issues)
-      .where(and(eq(issues.companyId, companyId), inArray(issues.projectId, projectIds), isNull(issues.conversationAgentId)))
+      .where(and(eq(issues.companyId, companyId), inArray(issues.projectId, projectIds), isNull(issues.conversationAgentId), isNull(issues.hiddenAt)))
       .groupBy(issues.projectId),
     db
       .select({
@@ -470,7 +506,7 @@ async function attachListMetrics(
       ),
   ]);
 
-  const { taskCountByProjectId, budgetByProjectId } = buildProjectListMetricMaps(
+  const { taskCountByProjectId, activityByProjectId, budgetByProjectId } = buildProjectListMetricMaps(
     taskCountRows,
     budgetRows,
   );
@@ -478,6 +514,7 @@ async function attachListMetrics(
   return rows.map((row) => ({
     ...row,
     taskCount: taskCountByProjectId.get(row.id) ?? 0,
+    ...(activityByProjectId.get(row.id) ?? EMPTY_TASK_ACTIVITY),
     budget: budgetByProjectId.get(row.id) ?? null,
   }));
 }

@@ -24,6 +24,45 @@ describe("buildProjectListMetricMaps", () => {
     expect(taskCountByProjectId.size).toBe(0);
   });
 
+  it("rolls up in-progress, in-review and blocked counts plus the latest task activity", () => {
+    const { activityByProjectId } = buildProjectListMetricMaps(
+      [
+        {
+          projectId: "p1",
+          count: 30,
+          inProgressCount: 3,
+          inReviewCount: "2" as unknown as number,
+          blockedCount: 1,
+          lastActivityAt: "2026-11-22T10:00:00.000Z",
+        },
+        { projectId: "p2", count: 4, inProgressCount: 0, inReviewCount: 0, blockedCount: 0, lastActivityAt: new Date("2026-10-01T00:00:00.000Z") },
+      ],
+      [],
+    );
+
+    expect(activityByProjectId.get("p1")).toEqual({
+      inProgressCount: 3,
+      inReviewCount: 2,
+      blockedCount: 1,
+      lastActivityAt: new Date("2026-11-22T10:00:00.000Z"),
+    });
+    expect(activityByProjectId.get("p2")?.lastActivityAt?.toISOString()).toBe("2026-10-01T00:00:00.000Z");
+  });
+
+  it("defaults missing or unparseable activity fields to zero / null", () => {
+    const { activityByProjectId } = buildProjectListMetricMaps(
+      [{ projectId: "p1", count: 2, lastActivityAt: "not-a-date" }],
+      [],
+    );
+
+    expect(activityByProjectId.get("p1")).toEqual({
+      inProgressCount: 0,
+      inReviewCount: 0,
+      blockedCount: 0,
+      lastActivityAt: null,
+    });
+  });
+
   it("maps positive budgets with their window kind", () => {
     const { budgetByProjectId } = buildProjectListMetricMaps(
       [],
