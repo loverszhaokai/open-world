@@ -1255,6 +1255,131 @@ describe("issue thread interaction routes", () => {
     expect(mockHeartbeatService.wakeup.mock.calls[0]?.[1]?.contextSnapshot).not.toHaveProperty("toolAction");
   });
 
+  describe("continuation wake after an agent resolves a confirmation", () => {
+    function mockAgentResolvableConfirmation(createdByAgentId: string) {
+      mockInteractionService.getForIssue.mockResolvedValueOnce({
+        id: "interaction-self",
+        kind: "request_confirmation",
+        status: "pending",
+        createdByAgentId,
+        sourceRunId: RUN_1,
+        requestedResolverPolicy: "anyone",
+        effectiveResolverPolicy: "anyone",
+        continuationPolicy: "wake_assignee",
+        payload: { version: 1, prompt: "Proceed?" },
+      });
+    }
+
+    function resolvedConfirmation(createdByAgentId: string, resolvedByAgentId: string, status: "accepted" | "rejected") {
+      return {
+        id: "interaction-self",
+        companyId: "company-1",
+        issueId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        kind: "request_confirmation",
+        status,
+        continuationPolicy: "wake_assignee",
+        idempotencyKey: null,
+        sourceCommentId: null,
+        sourceRunId: RUN_1,
+        createdByAgentId,
+        resolvedByAgentId,
+        resolvedByRunId: RUN_2,
+        payload: { version: 1, prompt: "Proceed?" },
+        result: { version: 1, outcome: status },
+        createdAt: "2026-04-20T12:00:00.000Z",
+        updatedAt: "2026-04-20T12:05:00.000Z",
+        resolvedAt: "2026-04-20T12:05:00.000Z",
+      };
+    }
+
+    it("does not wake the assignee when it accepts its own confirmation", async () => {
+      mockAgentResolvableConfirmation(ASSIGNEE_AGENT_ID);
+      mockInteractionService.acceptInteraction.mockResolvedValueOnce({
+        interaction: resolvedConfirmation(ASSIGNEE_AGENT_ID, ASSIGNEE_AGENT_ID, "accepted"),
+        createdIssues: [],
+      });
+      const app = await createApp({ type: "agent", agentId: ASSIGNEE_AGENT_ID, companyId: "company-1", runId: RUN_2 });
+
+      const res = await request(app)
+        .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions/interaction-self/accept")
+        .send({});
+
+      expect(res.status).toBe(200);
+      expect(mockInteractionService.acceptInteraction).toHaveBeenCalledTimes(1);
+      expect(mockHeartbeatService.wakeup).not.toHaveBeenCalled();
+    });
+
+    it("does not wake the assignee when it rejects its own confirmation", async () => {
+      mockAgentResolvableConfirmation(ASSIGNEE_AGENT_ID);
+      mockInteractionService.rejectInteraction.mockResolvedValueOnce(
+        resolvedConfirmation(ASSIGNEE_AGENT_ID, ASSIGNEE_AGENT_ID, "rejected"),
+      );
+      const app = await createApp({ type: "agent", agentId: ASSIGNEE_AGENT_ID, companyId: "company-1", runId: RUN_2 });
+
+      const res = await request(app)
+        .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions/interaction-self/reject")
+        .send({ reason: "No" });
+
+      expect(res.status).toBe(200);
+      expect(mockInteractionService.rejectInteraction).toHaveBeenCalledTimes(1);
+      expect(mockHeartbeatService.wakeup).not.toHaveBeenCalled();
+    });
+
+    it("still wakes the assignee when another agent accepts its confirmation", async () => {
+      mockAgentResolvableConfirmation(ASSIGNEE_AGENT_ID);
+      mockInteractionService.acceptInteraction.mockResolvedValueOnce({
+        interaction: resolvedConfirmation(ASSIGNEE_AGENT_ID, CREATED_AGENT_ID, "accepted"),
+        createdIssues: [],
+      });
+      const app = await createApp({ type: "agent", agentId: CREATED_AGENT_ID, companyId: "company-1", runId: RUN_2 });
+
+      const res = await request(app)
+        .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions/interaction-self/accept")
+        .send({});
+
+      expect(res.status).toBe(200);
+      expect(mockHeartbeatService.wakeup).toHaveBeenCalledWith(
+        ASSIGNEE_AGENT_ID,
+        expect.objectContaining({
+          reason: "issue_commented",
+          payload: expect.objectContaining({ interactionId: "interaction-self" }),
+        }),
+      );
+    });
+
+    it("still wakes the assignee when it accepts a confirmation another agent created", async () => {
+      mockAgentResolvableConfirmation(CREATED_AGENT_ID);
+      mockInteractionService.acceptInteraction.mockResolvedValueOnce({
+        interaction: resolvedConfirmation(CREATED_AGENT_ID, ASSIGNEE_AGENT_ID, "accepted"),
+        createdIssues: [],
+      });
+      const app = await createApp({ type: "agent", agentId: ASSIGNEE_AGENT_ID, companyId: "company-1", runId: RUN_2 });
+
+      const res = await request(app)
+        .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions/interaction-self/accept")
+        .send({});
+
+      expect(res.status).toBe(200);
+      expect(mockHeartbeatService.wakeup).toHaveBeenCalledWith(ASSIGNEE_AGENT_ID, expect.anything());
+    });
+
+    it("still wakes the assignee when a board user accepts its confirmation", async () => {
+      mockAgentResolvableConfirmation(ASSIGNEE_AGENT_ID);
+      mockInteractionService.acceptInteraction.mockResolvedValueOnce({
+        interaction: { ...resolvedConfirmation(ASSIGNEE_AGENT_ID, ASSIGNEE_AGENT_ID, "accepted"), resolvedByAgentId: null },
+        createdIssues: [],
+      });
+      const app = await createApp();
+
+      const res = await request(app)
+        .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions/interaction-self/accept")
+        .send({});
+
+      expect(res.status).toBe(200);
+      expect(mockHeartbeatService.wakeup).toHaveBeenCalledWith(ASSIGNEE_AGENT_ID, expect.anything());
+    });
+  });
+
   it("executes an accepted tool-action confirmation through the gateway callback", async () => {
     const approveToolActionRequest = vi.fn().mockResolvedValue({
       status: "executed",

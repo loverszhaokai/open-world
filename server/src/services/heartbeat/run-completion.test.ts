@@ -9,6 +9,7 @@ import { createAgentIdentityRedactor } from "../agent-identity-redaction.js";
 import { UnresolvedWorkspaceBaseRefError } from "../workspace-runtime.js";
 import { LegacyControllerLeaseLostError } from "../legacy-controller-lease.js";
 import { requestedRunCancellation } from "../run-cancellation.js";
+import { NativeInteractionBridgeError } from "../native-runtime/native-interaction-bridge.js";
 import { createHeartbeatLifecycle, type HeartbeatLifecycleDependencies } from "./run-lifecycle.js";
 import { createHeartbeatRunPreparation, ConfigurationIncompleteFailure } from "./run-preparation.js";
 import { createHeartbeatRunState, getAdapterSessionCodec } from "./run-state.js";
@@ -332,6 +333,20 @@ describe.skipIf(!support.supported)("heartbeat run completion boundary", () => {
     await f.completion.failRun(f.failure(new Error("transport ended")));
     expect((await read(f.run.id)).errorCode).toBe("native_result_missing");
     expect(f.deps.releaseIssueExecutionAndPromote).toHaveBeenCalledWith(expect.objectContaining({ id: f.run.id }), { suppressImmediateRecovery: true });
+  });
+
+  it.each(["native_interaction_self_approval", "native_interaction_binding_mismatch"])(
+    "does not queue replacement recovery for a deterministic %s bridge rejection", async (code) => {
+      const f = await fixture();
+      await f.completion.failRun(f.failure(new NativeInteractionBridgeError(code, `Run ${f.run.id} rejected`)));
+      expect(await read(f.run.id)).toMatchObject({ status: "failed", errorCode: "adapter_failed" });
+      expect(f.deps.releaseIssueExecutionAndPromote).toHaveBeenCalledWith(expect.objectContaining({ id: f.run.id }), { suppressImmediateRecovery: true });
+    });
+
+  it("keeps replacement recovery for other interaction bridge failures", async () => {
+    const f = await fixture();
+    await f.completion.failRun(f.failure(new NativeInteractionBridgeError("native_interaction_unresolved", "Interaction has no authorized resolver")));
+    expect(f.deps.releaseIssueExecutionAndPromote).toHaveBeenCalledWith(expect.objectContaining({ id: f.run.id }), { suppressImmediateRecovery: false });
   });
 
   it("records a setup configuration gap without inventing provider work or applying comment policy", async () => {

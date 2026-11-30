@@ -212,6 +212,7 @@ import {
 } from "../services/runner-goals.js";
 import { queueLiveRunnerPrpCommand } from "../realtime/runner-prp-ws.js";
 import { questionResponseDeliveryService } from "../services/question-response-delivery.js";
+import { isSelfResolvedByWakeTarget } from "../services/self-resolved-interaction.js";
 import { emitAgentTaskRunById } from "../services/agent-task-run-telemetry.js";
 import {
   createQueuedCommentQueue,
@@ -2453,6 +2454,7 @@ async function queueResolvedInteractionContinuationWakeup(input: {
     continuationPolicy: string;
     sourceCommentId?: string | null;
     sourceRunId?: string | null;
+    createdByAgentId?: string | null;
     payload?: unknown;
     result?: unknown;
   };
@@ -2465,6 +2467,27 @@ async function queueResolvedInteractionContinuationWakeup(input: {
 }) {
   if (!input.issue.assigneeAgentId || isClosedIssueStatus(input.issue.status))
     return;
+  if (
+    input.actor.actorType === "agent" &&
+    isSelfResolvedByWakeTarget(
+      {
+        createdByAgentId: input.interaction.createdByAgentId,
+        resolvedByAgentId: input.actor.actorId,
+      },
+      input.issue.assigneeAgentId,
+    )
+  ) {
+    logger.info(
+      {
+        issueId: input.issue.id,
+        interactionId: input.interaction.id,
+        agentId: input.actor.actorId,
+        source: input.source,
+      },
+      "skipping interaction continuation wake: the assignee resolved its own interaction",
+    );
+    return;
+  }
 
   const reviewPathLost =
     input.issue.status === "in_review" &&
