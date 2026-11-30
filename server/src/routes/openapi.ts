@@ -1984,6 +1984,10 @@ registry.registerPath({
         // Running build commit (full git SHA), or null when git metadata is
         // unavailable. Present on every response shape, including redacted ones.
         commit: z.string().nullable(),
+        // Commit this process booted on; unlike `commit` it never follows a
+        // checkout that moved without a restart. Same exposure as `commit`.
+        bootCommit: z.string().nullable(),
+        processStartedAt: z.string(),
         deploymentMode: z.string().optional(),
         cloud: z
           .object({
@@ -2057,6 +2061,8 @@ registry.registerPath({
             version: z.string(),
             serverVersion: z.string(),
             commit: z.string().nullable(),
+            bootCommit: z.string().nullable(),
+            processStartedAt: z.string(),
             error: z.literal("database_unreachable"),
             serverInfo: healthServerInfoSchema.optional(),
           }),

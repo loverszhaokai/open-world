@@ -28,6 +28,9 @@ const testServerInfo = {
     },
   },
 } as const;
+// Deliberately different from testServerInfo.git.fullSha: bootCommit is pinned
+// at boot and must not be confused with the live-read `commit`.
+const testBootCommit = "fedcba9876543210fedcba9876543210fedcba98";
 
 function createHealthyDb(): Db {
   return {
@@ -55,6 +58,7 @@ function createApp(
       authReady: true,
       companyDeletionEnabled: true,
       serverInfo,
+      bootCommit: testBootCommit,
       databaseBackupHealth,
       runtimeEnv,
     }),
@@ -76,8 +80,39 @@ describe("GET /health", () => {
     const app = createApp();
     const res = await request(app).get("/health");
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ status: "ok", version: serverVersion, serverVersion: serverVersion, commit: testServerInfo.git.fullSha, serverInfo: testServerInfo });
+    expect(res.body).toEqual({ status: "ok", version: serverVersion, serverVersion: serverVersion, commit: testServerInfo.git.fullSha, bootCommit: testBootCommit, processStartedAt: testServerInfo.processStartedAt, serverInfo: testServerInfo });
   }, 15_000);
+
+  it("keeps bootCommit pinned while commit follows the live git snapshot", async () => {
+    const { getServerInfoSnapshot, resetServerInfoCacheForTests } = await import("../server-info.js");
+    resetServerInfoCacheForTests();
+    const shaA = "a".repeat(40);
+    const shaB = "b".repeat(40);
+    const gitAt = (sha: string) => () => [sha, sha.slice(0, 7), "s", "2026-11-30T00:24:00Z"].join("\n");
+    vi.spyOn(Date, "now").mockReturnValue(0);
+    getServerInfoSnapshot({ now: 0, gitCommand: gitAt(shaA) });
+    const app = express();
+    app.use("/health", healthRoutes(undefined, {
+      deploymentMode: "authenticated",
+      deploymentExposure: "public",
+      authReady: true,
+      companyDeletionEnabled: true,
+      bootCommit: shaA,
+    }));
+
+    const before = await request(app).get("/health");
+    expect(before.body).toMatchObject({ commit: shaA, bootCommit: shaA });
+
+    // Checkout fast-forwarded, process not restarted: the live cache refreshes.
+    getServerInfoSnapshot({ now: 10_000, gitCommand: gitAt(shaB) });
+    vi.spyOn(Date, "now").mockReturnValue(10_000);
+    const after = await request(app).get("/health");
+    // Anonymous authenticated caller: both fields are public like `commit`.
+    expect(after.body).toMatchObject({ commit: shaB, bootCommit: shaA });
+    expect(typeof after.body.processStartedAt).toBe("string");
+    expect(after.body.serverInfo).toBeUndefined();
+    resetServerInfoCacheForTests();
+  });
 
   it("keeps the self-hosted health response byte-identical and omits cloud", async () => {
     const app = createApp(undefined, testServerInfo, undefined, {});
@@ -89,6 +124,8 @@ describe("GET /health", () => {
       version: serverVersion,
       serverVersion,
       commit: testServerInfo.git.fullSha,
+      bootCommit: testBootCommit,
+      processStartedAt: testServerInfo.processStartedAt,
       serverInfo: testServerInfo,
     };
     expect(res.text).toBe(JSON.stringify(baseline));
@@ -206,6 +243,8 @@ describe("GET /health", () => {
       version: serverVersion,
       serverVersion,
       commit: testServerInfo.git.fullSha,
+      bootCommit: testBootCommit,
+      processStartedAt: testServerInfo.processStartedAt,
       error: "database_unreachable",
       serverInfo: testServerInfo,
     });
@@ -366,6 +405,7 @@ describe("GET /health", () => {
         authReady: true,
         companyDeletionEnabled: false,
         serverInfo: testServerInfo,
+        bootCommit: testBootCommit,
         databaseBackupHealth: {
           enabled: true,
           backupDir,
@@ -384,6 +424,8 @@ describe("GET /health", () => {
       deploymentExposure: "public",
       localAiLoginSupported: false,
       commit: testServerInfo.git.fullSha,
+      bootCommit: testBootCommit,
+      processStartedAt: testServerInfo.processStartedAt,
       bootstrapStatus: "ready",
       bootstrapInviteActive: false,
       databaseBackup: {
@@ -430,6 +472,7 @@ describe("GET /health", () => {
         authReady: true,
         companyDeletionEnabled: false,
         serverInfo: testServerInfo,
+        bootCommit: testBootCommit,
       }),
     );
 
@@ -442,6 +485,8 @@ describe("GET /health", () => {
       deploymentExposure: "public",
       localAiLoginSupported: false,
       commit: testServerInfo.git.fullSha,
+      bootCommit: testBootCommit,
+      processStartedAt: testServerInfo.processStartedAt,
       bootstrapStatus: "ready",
       bootstrapInviteActive: false,
     });
@@ -469,6 +514,7 @@ describe("GET /health", () => {
         authReady: true,
         companyDeletionEnabled: false,
         serverInfo: testServerInfo,
+        bootCommit: testBootCommit,
       }),
     );
 
@@ -481,6 +527,8 @@ describe("GET /health", () => {
       deploymentExposure: "public",
       localAiLoginSupported: false,
       commit: testServerInfo.git.fullSha,
+      bootCommit: testBootCommit,
+      processStartedAt: testServerInfo.processStartedAt,
       bootstrapStatus: "ready",
       bootstrapInviteActive: false,
     });
@@ -512,6 +560,7 @@ describe("GET /health", () => {
         authReady: true,
         companyDeletionEnabled: false,
         serverInfo: testServerInfo,
+        bootCommit: testBootCommit,
       }),
     );
 
@@ -557,6 +606,7 @@ describe("GET /health", () => {
         authReady: true,
         companyDeletionEnabled: false,
         serverInfo: testServerInfo,
+        bootCommit: testBootCommit,
       }),
     );
 
@@ -594,6 +644,7 @@ describe("GET /health", () => {
         authReady: true,
         companyDeletionEnabled: false,
         serverInfo: testServerInfo,
+        bootCommit: testBootCommit,
       }),
     );
 
