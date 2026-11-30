@@ -637,7 +637,7 @@ export function parseProviderQuotaDatedReset(error: string, now: Date): Date | n
   }
 }
 
-function parseProviderQuotaClockReset(error: string, now: Date) {
+export function parseProviderQuotaClockReset(error: string, now: Date) {
   const match = error.match(
     /(?:try again at|resets?(?:\s+at)?)\s+(\d{1,2})(?::(\d{2}))?\s*(?:([ap])\.?\s*m\.?)?(?:\s*\(([^)]+)\)|\s+([A-Z]{2,5}))?/i,
   );

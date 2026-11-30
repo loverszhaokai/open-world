@@ -240,7 +240,7 @@ describe("IssueMonitorBanner / IssueMonitorComposerStrip rendering", () => {
     } as Issue;
     const root = createRoot(container);
     flushSync(() => root.render(<><IssueMonitorBanner issue={issue} onCheckNow={vi.fn()} /><IssueMonitorComposerStrip issue={issue} onCheckNow={vi.fn()} /></>));
-    expect(container.textContent).toContain("Pool exhausted");
+    expect(container.textContent).toContain("Waiting for AI quota — resumes in 1m");
     expect(container.textContent).toContain("Usage recheck in 1m");
     expect(container.textContent).toContain("Tasks with a selected account keep it while waiting.");
     expect(container.textContent).toContain("Work resumes when usage permits.");

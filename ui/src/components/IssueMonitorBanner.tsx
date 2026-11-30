@@ -116,9 +116,11 @@ export function buildMonitorSurfaceCopy(
     };
   }
   if (derived.source === "scheduled-retry" && scheduledRetryReason === "ai_connection_pool_wait") {
+    // Also the lane for a provider usage limit held on the agent's account (PEN-256).
+    const resumesLead = derived.state === "scheduled" || derived.state === "retrying" ? `resumes ${eta}` : eta;
     return {
-      bannerTitle: "Pool exhausted",
-      stripTitle: "Pool exhausted",
+      bannerTitle: `Waiting for AI quota — ${resumesLead}`,
+      stripTitle: `Waiting for AI quota — ${resumesLead}`,
       bannerMeta: [`Usage recheck ${eta} · ${absolute} (your time)`, "Tasks with a selected account keep it while waiting. Work resumes when usage permits."],
       stripMeta: [`Usage recheck ${eta} · ${absolute}`, "Tasks with a selected account keep it while waiting."],
       tone: "info",
