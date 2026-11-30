@@ -192,3 +192,70 @@ export interface OkrProgressReport {
   /** Live from the goals table, so always current. */
   objectives: OkrProgressObjective[];
 }
+
+/**
+ * Where a ticket stands on the release train (PEN-460):
+ * scheduled = the forecast puts it on a train within the horizon;
+ * waiting = approved and queued, but not on any train within the horizon;
+ * blocked = the train won't take it as is (no APPROVED, red line not cleared, …);
+ * not_queued = approved, but neither in QUEUE nor in_review with the release officer;
+ * merged = folded into another ticket, ships with it.
+ */
+export type ReleaseTrainTicketState = "scheduled" | "waiting" | "blocked" | "not_queued" | "merged";
+
+export interface ReleaseTrainTicket {
+  identifier: string;
+  issueId: string;
+  title: string;
+  status: string;
+  /** Approved head from the last roll call, 10 chars. */
+  head: string | null;
+  redline: string[];
+  /** `@pc-…` written in QUEUE: the earliest train it may board. */
+  queueSlot: string | null;
+  needs: string[];
+  state: ReleaseTrainTicketState;
+  /** Forecast train (also set for `merged`: the train of the ticket it was folded into). */
+  version: string | null;
+  departsAt: string | null;
+  /** Why it waits / is blocked / moved past its QUEUE slot. */
+  note: string | null;
+  /** In QUEUE but added after the last roll call, so DELIVERY / APPROVED aren't checked yet. */
+  unverified: boolean;
+}
+
+export interface ReleaseTrainSlot {
+  version: string;
+  departsAt: string;
+  /** Started but no RELEASES.md row yet. */
+  running: boolean;
+  /** A cleared red-line ticket rides alone on this one. */
+  redline: boolean;
+  tickets: string[];
+}
+
+export interface ReleaseTrainRun {
+  version: string;
+  departsAt: string;
+  outcome: "shipped" | "empty" | "not_run";
+  tickets: string[];
+  deployedAt: string | null;
+  commit: string | null;
+  /** Empty / not-run reason, cut out of the RELEASES.md result cell. */
+  reason: string | null;
+}
+
+export interface ReleaseTrainReport {
+  /** False when there is no release dir, or none of its tickets belong to this company. */
+  available: boolean;
+  generatedAt: string;
+  maxPerSlot: number;
+  horizonSlots: number;
+  /** The train whose candidates.json the approvals come from. */
+  rollCallFrom: string | null;
+  nextTrain: ReleaseTrainSlot | null;
+  upcoming: ReleaseTrainSlot[];
+  tickets: ReleaseTrainTicket[];
+  /** Newest first. */
+  recentTrains: ReleaseTrainRun[];
+}

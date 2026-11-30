@@ -42,6 +42,7 @@ import type { Agent, Issue } from "@paperclipai/shared";
 import { PluginSlotOutlet } from "@/plugins/slots";
 import { SmokeLabDashboardCard } from "../components/SmokeLabDashboardCard";
 import { GoalProgressCard } from "../components/GoalProgressCard";
+import { ReleaseTrainCard } from "../components/ReleaseTrainCard";
 
 const DASHBOARD_ACTIVITY_LIMIT = 10;
 
@@ -380,6 +381,8 @@ export function Dashboard() {
       )}
 
       {!hasNoAgents && <GoalProgressCard companyId={selectedCompanyId!} />}
+
+      {!hasNoAgents && <ReleaseTrainCard companyId={selectedCompanyId!} />}
 
       <ActiveAgentsPanel companyId={selectedCompanyId!} dedupeLinkedTasks />
 

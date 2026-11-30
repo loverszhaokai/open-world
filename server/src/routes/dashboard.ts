@@ -9,6 +9,7 @@ import {
 import { acceptedSignalsService } from "../services/accepted-signals.js";
 import { teamUtilizationService } from "../services/team-utilization.js";
 import { okrProgressService } from "../services/okr-progress.js";
+import { releaseTrainService } from "../services/release-train.js";
 import { issueReadSqlCondition } from "../services/authorization.js";
 import { assertCompanyAccess } from "./authz.js";
 
@@ -37,6 +38,7 @@ export function dashboardRoutes(db: Db) {
   const recoveryObservability = recoveryObservabilityService(db);
   const teamUtilization = teamUtilizationService(db);
   const okrProgress = okrProgressService(db);
+  const releaseTrain = releaseTrainService(db);
   const acceptedSignals = acceptedSignalsService(db);
 
   router.get("/companies/:companyId/dashboard", async (req, res) => {
@@ -98,6 +100,18 @@ export function dashboardRoutes(db: Db) {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
     const report = await okrProgress.report(companyId, {
+      readCondition: await issueReadSqlCondition(db, req.actor),
+    });
+    res.json(report);
+  });
+
+  // Release train timetable (PEN-460). Same company gate; the train files are
+  // per instance, so tickets go through the issue read condition and a
+  // company with none of them gets `available: false`.
+  router.get("/companies/:companyId/dashboard/release-train", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    const report = await releaseTrain.report(companyId, {
       readCondition: await issueReadSqlCondition(db, req.actor),
     });
     res.json(report);
