@@ -20,6 +20,7 @@ import type {
 } from "@paperclipai/shared";
 import { projectSafeChatPublication } from "./chat-publication-projection.js";
 import { publicChatTaskUrl } from "./chat-task-url.js";
+import { isSelfResolvedByWakeTarget } from "./self-resolved-interaction.js";
 import {
   chatQuestionFormActionRecords,
   createChatQuestionFormDraft,
@@ -667,7 +668,8 @@ export async function enqueueTerminalIssueInteractionChatPublications(
       !(
         resolutionOutcome === "withdrawn" &&
         interaction.resolvedByAgentId === issue.assigneeAgentId
-      )
+      ) &&
+      !isSelfResolvedByWakeTarget(interaction, issue.assigneeAgentId)
     ) {
       await db
         .insert(chatActions)

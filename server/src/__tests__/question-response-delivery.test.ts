@@ -95,6 +95,7 @@ describeEmbeddedPostgres("question response delivery", () => {
       successorStatus?: "queued" | "running";
       sourceCommentBody?: string;
       attachSourceCommentToInteraction?: boolean;
+      answeredByAgent?: "creator" | "other";
     } = {},
   ) {
     const companyId = randomUUID();
@@ -120,6 +121,20 @@ describeEmbeddedPostgres("question response delivery", () => {
       runtimeConfig: {},
       permissions: {},
     });
+    const otherAgentId = randomUUID();
+    if (args.answeredByAgent === "other") {
+      await db.insert(agents).values({
+        id: otherAgentId,
+        companyId,
+        name: "Reviewer",
+        role: "engineer",
+        status: "active",
+        adapterType: "codex_local",
+        adapterConfig: {},
+        runtimeConfig: {},
+        permissions: {},
+      });
+    }
     await db.insert(goals).values({
       id: goalId,
       companyId,
@@ -173,6 +188,22 @@ describeEmbeddedPostgres("question response delivery", () => {
         issueId,
         authorUserId: "external-user",
         body: args.sourceCommentBody!,
+      });
+    }
+
+    // The resolver's own run: the agent answered the question while working.
+    const answeringRunId = randomUUID();
+    if (args.answeredByAgent) {
+      await db.insert(heartbeatRuns).values({
+        id: answeringRunId,
+        companyId,
+        agentId: args.answeredByAgent === "other" ? otherAgentId : agentId,
+        invocationSource: "manual",
+        status: "succeeded",
+        runtimeMode: "legacy",
+        driverKind: "codex",
+        contextSnapshot: { issueId },
+        finishedAt: new Date(),
       });
     }
 
@@ -275,11 +306,16 @@ describeEmbeddedPostgres("question response delivery", () => {
           },
         ],
       },
-      { userId: "board-user" },
+      args.answeredByAgent === "creator"
+        ? { agentId, runId: answeringRunId }
+        : args.answeredByAgent === "other"
+          ? { agentId: otherAgentId, runId: answeringRunId }
+          : { userId: "board-user" },
     );
     return {
       companyId,
       agentId,
+      answeringRunId,
       issueId,
       sourceRunId,
       sourceCommentId,
@@ -597,6 +633,94 @@ describeEmbeddedPostgres("question response delivery", () => {
         interactionStatus: "answered",
       },
     });
+  });
+
+  async function insertContinuationRun(seeded: { companyId: string; agentId: string; issueId: string }) {
+    const id = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id,
+      companyId: seeded.companyId,
+      agentId: seeded.agentId,
+      invocationSource: "automation",
+      status: "queued",
+      runtimeMode: "legacy",
+      driverKind: "codex",
+      contextSnapshot: { issueId: seeded.issueId },
+    });
+    return id;
+  }
+
+  it("does not wake the assignee to consume an answer to its own question", async () => {
+    const seeded = await seed({ answeredByAgent: "creator" });
+    expect(seeded.interaction).toMatchObject({
+      createdByAgentId: seeded.agentId,
+      resolvedByAgentId: seeded.agentId,
+    });
+    const wakeup = vi.fn();
+    const outcome = await questionResponseDeliveryService(db, {
+      heartbeat: { wakeup } as never,
+    }).deliver(seeded.interaction.id);
+
+    expect(wakeup).not.toHaveBeenCalled();
+    expect(outcome).toMatchObject({
+      status: "delivered",
+      mode: null,
+      targetRunId: seeded.answeringRunId,
+      duplicate: false,
+    });
+    const [delivery] = await db.select().from(issueQuestionResponseDeliveries);
+    expect(delivery).toMatchObject({
+      status: "delivered",
+      deliveryMode: null,
+      lastErrorCode: "question_response_self_resolved",
+    });
+    expect(await db.select().from(agentWakeupRequests)).toHaveLength(0);
+    // Terminal: a later sweep or retry does not reopen it into a wake.
+    await questionResponseDeliveryService(db, {
+      heartbeat: { wakeup } as never,
+    }).deliver(seeded.interaction.id);
+    expect(wakeup).not.toHaveBeenCalled();
+  });
+
+  it("still wakes the assignee when another agent answers its question", async () => {
+    const seeded = await seed({ answeredByAgent: "other" });
+    expect(seeded.interaction.createdByAgentId).toBe(seeded.agentId);
+    expect(seeded.interaction.resolvedByAgentId).not.toBe(seeded.agentId);
+    const continuationRunId = await insertContinuationRun(seeded);
+    const wakeup = vi.fn().mockResolvedValue({ id: continuationRunId, driverKind: "codex" });
+    const outcome = await questionResponseDeliveryService(db, {
+      heartbeat: { wakeup } as never,
+    }).deliver(seeded.interaction.id);
+
+    expect(wakeup).toHaveBeenCalledTimes(1);
+    expect(wakeup).toHaveBeenCalledWith(
+      seeded.agentId,
+      expect.objectContaining({
+        reason: "issue_commented",
+        requestedByActorType: "agent",
+        requestedByActorId: seeded.interaction.resolvedByAgentId,
+        contextSnapshot: expect.objectContaining({
+          interactionId: seeded.interaction.id,
+        }),
+      }),
+    );
+    expect(outcome?.targetRunId).toBe(continuationRunId);
+  });
+
+  it("still wakes the assignee when a board user answers its question", async () => {
+    const seeded = await seed();
+    const continuationRunId = await insertContinuationRun(seeded);
+    const wakeup = vi.fn().mockResolvedValue({ id: continuationRunId, driverKind: "codex" });
+    const outcome = await questionResponseDeliveryService(db, {
+      heartbeat: { wakeup } as never,
+    }).deliver(seeded.interaction.id);
+
+    expect(wakeup).toHaveBeenCalledTimes(1);
+    expect(wakeup).toHaveBeenCalledWith(
+      seeded.agentId,
+      expect.objectContaining({ requestedByActorType: "user" }),
+    );
+    expect(outcome?.targetRunId).toBe(continuationRunId);
   });
 
   it("never steers into the source run and keeps a skipped wake retryable", async () => {

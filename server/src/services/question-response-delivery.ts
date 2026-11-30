@@ -22,6 +22,7 @@ import { logger } from "../middleware/logger.js";
 import { logActivity } from "./activity-log.js";
 import type { heartbeatService } from "./heartbeat.js";
 import { nativeSha256 } from "./native-runtime/canonical.js";
+import { isSelfResolvedByWakeTarget } from "./self-resolved-interaction.js";
 
 const DELIVERY_CLAIM_STALE_MS = 30_000;
 const DELIVERY_CLAIM_REFRESH_MS = 10_000;
@@ -29,6 +30,9 @@ const MAX_DELIVERY_ATTEMPTS = 5;
 const DELIVERY_CORRELATION_PREFIX = "question-response:";
 const QUESTION_RESPONSE_WAKE_IDEMPOTENCY_CONSTRAINT =
   "agent_wakeup_requests_question_response_delivery_idempotency_uq";
+// The assignee answered its own question in the resolving run, which already
+// holds the answer. A continuation wake would only fail in the native bridge.
+const SELF_RESOLVED_DELIVERY_CODE = "question_response_self_resolved";
 
 class DeliveryClaimUnavailableError extends Error {
   constructor() {
@@ -569,7 +573,8 @@ export function questionResponseDeliveryService(
     if (updated) {
       getTelemetryClient()?.trackDynamic("question_response.delivery", {
         adapter: input.adapter,
-        outcome: input.mode ?? "failed",
+        outcome:
+          input.mode ?? (input.status === "failed" ? "failed" : "self_resolved"),
       });
     }
     return {
@@ -1143,6 +1148,28 @@ export function questionResponseDeliveryService(
     // steer another active turn. Only the queue's explicit Steer action delivers it.
     const steeringErrorCode = successorRunning && externalChatBoundary
       ? "steering_external_chat_context_incompatible" : null;
+
+    if (isSelfResolvedByWakeTarget(interaction, assigneeAgentId)) {
+      logger.info(
+        {
+          deliveryId: claimed.id,
+          interactionId,
+          issueId: interaction.issueId,
+          agentId: assigneeAgentId,
+          resolvedByRunId: interaction.resolvedByRunId,
+        },
+        "skipping question response continuation: the assignee answered its own question",
+      );
+      return recordTerminal({
+        delivery: claimed,
+        interaction,
+        status: "delivered",
+        mode: null,
+        targetRunId: interaction.resolvedByRunId ?? null,
+        adapter,
+        errorCode: SELF_RESOLVED_DELIVERY_CODE,
+      });
+    }
 
     const actor = actorForInteraction(interaction);
     // This is a new, migration-fenced namespace. The partial unique index on
