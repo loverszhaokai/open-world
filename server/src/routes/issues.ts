@@ -9271,7 +9271,13 @@ export function issueRoutes(
         ? timing.time("inbox", async () => {
           const [archiveFields, userState] = await Promise.all([
             svc.getActiveInboxArchiveFields(issue, req.actor.userId!),
-            svc.getUserState(issue.companyId, issue.id, req.actor.userId!),
+            // Seen state only feeds `mySeenAt`; a failure here must not take down the detail read.
+            Promise.resolve()
+              .then(() => svc.getUserState(issue.companyId, issue.id, req.actor.userId!))
+              .catch((err) => {
+                logger.warn({ err, issueId: issue.id }, "failed to load issue user state for detail read");
+                return null;
+              }),
           ]);
           return { ...archiveFields, mySeenAt: userState?.seenAt ?? null };
         })
