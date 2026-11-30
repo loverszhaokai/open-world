@@ -6156,6 +6156,8 @@ registry.registerPath({
   path: "/api/companies/{companyId}/attention",
   tags: ["inbox"],
   summary: "List decision-only attention feed items",
+  description:
+    "`summary` aggregates the company's pending interactions in SQL (same predicate as `GET /api/companies/{companyId}/interactions`), independent of feed filters and pagination. Issue-linked interaction and approval rows carry `blockedWorkCount`.",
   request: {
     params: z.object({ companyId: z.string() }),
     query: z.object({
@@ -8051,7 +8053,7 @@ registry.registerPath({
   tags: ["issues"],
   summary: "List the company's pending issue thread interactions",
   description:
-    "Pending interactions across every issue the caller can read, longest wait first. Pending rows on done/cancelled issues are excluded (they read as expired per issue). Agents and board users may call it.",
+    "Pending interactions across every issue the caller can read, longest wait first. Pending rows on done/cancelled issues are excluded (they read as expired per issue). The response carries `summary` (byKind, byAgeBucket lt24h/h24to72/gt72h, oldestAgeHours) over the returned items. Agents and board users may call it.",
   request: {
     params: z.object({ companyId: z.string() }),
     query: z.object({

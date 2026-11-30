@@ -258,6 +258,63 @@ export interface AttentionItem {
    * kind, whose decisions are not governed by a resolver policy.
    */
   resolverAudience?: AttentionResolverAudience | null;
+  /**
+   * Open downstream work held behind this row's issue: issues it `blocks`,
+   * followed transitively through further dependents and children. Set for
+   * issue-linked interaction and approval rows; absent elsewhere.
+   */
+  blockedWorkCount?: number | null;
+}
+
+/** Wait buckets for pending interactions: `<24h`, `24–72h`, `>72h`. */
+export const PENDING_INTERACTION_AGE_BUCKETS = ["lt24h", "h24to72", "gt72h"] as const;
+
+export type PendingInteractionAgeBucket = (typeof PENDING_INTERACTION_AGE_BUCKETS)[number];
+
+/**
+ * Company-wide pending-interaction load, aggregated with the same predicate as
+ * `GET /companies/:companyId/interactions?status=pending` (PEN-183): pending
+ * rows on issues that are not done/cancelled and that the caller can read.
+ */
+export interface PendingInteractionSummary {
+  total: number;
+  byKind: Record<string, number>;
+  byAgeBucket: Record<PendingInteractionAgeBucket, number>;
+  /** Wait of the oldest pending row in hours (one decimal), or null when empty. */
+  oldestAgeHours: number | null;
+}
+
+/** Both the 24h and the 72h boundary fall in `h24to72`. */
+export function pendingInteractionAgeBucket(ageHours: number): PendingInteractionAgeBucket {
+  if (ageHours < 24) return "lt24h";
+  if (ageHours <= 72) return "h24to72";
+  return "gt72h";
+}
+
+export function roundWaitingHours(ageMs: number) {
+  return Math.round((ageMs / 3_600_000) * 10) / 10;
+}
+
+export function summarizePendingInteractions(
+  rows: ReadonlyArray<{ kind: string; createdAt: Date | string }>,
+  now: number,
+): PendingInteractionSummary {
+  const summary: PendingInteractionSummary = {
+    total: 0,
+    byKind: {},
+    byAgeBucket: { lt24h: 0, h24to72: 0, gt72h: 0 },
+    oldestAgeHours: null,
+  };
+  let oldest = Number.POSITIVE_INFINITY;
+  for (const row of rows) {
+    const createdAt = new Date(row.createdAt).getTime();
+    summary.total += 1;
+    summary.byKind[row.kind] = (summary.byKind[row.kind] ?? 0) + 1;
+    summary.byAgeBucket[pendingInteractionAgeBucket((now - createdAt) / 3_600_000)] += 1;
+    if (createdAt < oldest) oldest = createdAt;
+  }
+  if (summary.total > 0) summary.oldestAgeHours = roundWaitingHours(now - oldest);
+  return summary;
 }
 
 export interface AttentionFeed {
@@ -273,5 +330,11 @@ export interface AttentionFeed {
   deskBadgeCount: number;
   nextCursor: string | null;
   countsBySourceKind: Record<AttentionSourceKind, number>;
+  /**
+   * Pending-interaction load, aggregated in SQL independently of feed filters,
+   * dismissals and pagination so it equals the PEN-183 company queue. Absent
+   * from servers that predate it.
+   */
+  summary?: PendingInteractionSummary;
   items: AttentionItem[];
 }

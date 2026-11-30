@@ -271,6 +271,18 @@ export const AttentionQueueRow = memo(function AttentionQueueRow({
               </Link>
             </>
           )}
+          {item.blockedWorkCount != null && item.blockedWorkCount > 0 && (
+            <>
+              <EyebrowSeparator />
+              <span
+                className="text-(length:--text-nano) font-medium text-amber-700 dark:text-amber-400"
+                data-attention-blocked-work={item.blockedWorkCount}
+                title="Open downstream tasks waiting on this decision"
+              >
+                Blocks {item.blockedWorkCount} {item.blockedWorkCount === 1 ? "task" : "tasks"}
+              </span>
+            </>
+          )}
           {item.decideBy && (
             <>
               <EyebrowSeparator />

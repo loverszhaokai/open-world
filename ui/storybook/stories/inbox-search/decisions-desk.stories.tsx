@@ -8,6 +8,7 @@ import type {
   AttentionSeverity,
   AttentionSourceKind,
 } from "@paperclipai/shared";
+import { summarizePendingInteractions } from "@paperclipai/shared";
 import { Routes, Route } from "@/lib/router";
 import { WhatNeedsMe } from "@/pages/WhatNeedsMe";
 import { DecisionQueuePage } from "@/pages/DecisionQueuePage";
@@ -155,6 +156,12 @@ function feed(items: AttentionItem[]): AttentionFeed {
     deskBadgeCount,
     nextCursor: null,
     countsBySourceKind: {} as AttentionFeed["countsBySourceKind"],
+    summary: summarizePendingInteractions(
+      items
+        .filter((it) => it.sourceKind === "issue_thread_interaction")
+        .map((it) => ({ kind: String(it.subject.metadata?.kind ?? "request_confirmation"), createdAt: it.createdAt })),
+      NOW,
+    ),
     items,
   };
 }
@@ -443,6 +450,57 @@ const INTERACTION_AUDIENCE_ITEMS: AttentionItem[] = [
   }),
 ];
 
+/** Pending interactions of mixed kind and wait, some holding up downstream work. */
+function pendingRow(
+  id: string,
+  kind: string,
+  title: string,
+  hoursAgo: number,
+  blockedWorkCount: number,
+  identifier: string,
+): AttentionItem {
+  const at = iso(NOW - hoursAgo * HOUR);
+  return item(id, "issue_thread_interaction", "medium", title, "Decision requested on an issue thread.", {
+    inlineResolvable: true,
+    createdAt: at,
+    activityAt: at,
+    updatedAt: at,
+    blockedWorkCount,
+    subject: {
+      kind: "interaction",
+      id,
+      companyId,
+      title,
+      identifier: null,
+      status: "pending",
+      href: `/PAP/issues/${identifier}#interaction-${id}`,
+      metadata: { kind, issueId: `issue-${id}` },
+    },
+    relatedIssue: {
+      kind: "issue",
+      id: `issue-${id}`,
+      companyId,
+      title,
+      identifier,
+      status: "in_progress",
+      href: `/PAP/issues/${identifier}`,
+    },
+    decisionVerbs: [
+      { id: "accept", label: "Accept", description: null },
+      { id: "reject", label: "Reject", description: null },
+    ],
+  });
+}
+
+const PENDING_SUMMARY_ITEMS: AttentionItem[] = [
+  pendingRow("pending-1", "ask_user_questions", "Which attribution window for the Q4 readout?", 117, 4, "PAP-20"),
+  pendingRow("pending-2", "request_confirmation", "Confirm the release-gate rule", 80, 0, "PAP-41"),
+  pendingRow("pending-3", "request_confirmation", "Merge the pending-interactions API?", 50, 6, "PAP-183"),
+  pendingRow("pending-4", "suggest_tasks", "Split the W2 plan into tasks", 30, 1, "PAP-175"),
+  pendingRow("pending-5", "ask_user_questions", "Keep the 30-day aging threshold?", 26, 0, "PAP-88"),
+  pendingRow("pending-6", "request_confirmation", "Restart the gateway after config change?", 3, 2, "PAP-219"),
+];
+
 const meta: Meta = {
   id: "pages-decisions-desk",
   title: "Tasks and conversations/Inbox, decisions, and search/Pages/Decisions Desk",
@@ -486,6 +544,21 @@ export const DeskClearToday: Story = {
   render: () => (
     <PrimeDeskFixtures items={CLEAR_TODAY_ITEMS}>
       <div className="p-6">
+        <WhatNeedsMe />
+      </div>
+    </PrimeDeskFixtures>
+  ),
+};
+
+/**
+ * Screen 1 variant (PEN-224) — the pending summary bar: total, wait buckets,
+ * oldest wait, and kind chips. A chip narrows the desk to that kind ordered by
+ * "Blocks N tasks". Check at 390×844.
+ */
+export const PendingDecisionsSummary: Story = {
+  render: () => (
+    <PrimeDeskFixtures items={PENDING_SUMMARY_ITEMS}>
+      <div className="p-4 sm:p-6">
         <WhatNeedsMe />
       </div>
     </PrimeDeskFixtures>
