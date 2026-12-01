@@ -1,7 +1,15 @@
 import type { Issue } from "@paperclipai/shared";
 
 /** Context never promotes an unrelated or orphaned automated task to a result. */
-export function includeIssueHierarchyContext(matches: Issue[], context: Issue[]): Issue[] {
+/**
+ * `descendants: false` keeps only ancestors, for lists that already hold every
+ * child and must not re-add sub-tasks hidden by a client-side filter.
+ */
+export function includeIssueHierarchyContext(
+  matches: Issue[],
+  context: Issue[],
+  { descendants = true }: { descendants?: boolean } = {},
+): Issue[] {
   const byId = new Map([...context, ...matches].map((issue) => [issue.id, issue]));
   const result = new Map(matches.map((issue) => [issue.id, issue]));
   for (const match of matches) {
@@ -15,6 +23,7 @@ export function includeIssueHierarchyContext(matches: Issue[], context: Issue[])
       parentId = parent.parentId;
     }
   }
+  if (!descendants) return [...result.values()];
   // Descendants are rooted at matches, not at contextual ancestors.
   const descendantIds = new Set(matches.map((issue) => issue.id));
   let changed = true;

@@ -2387,7 +2387,7 @@ describe("IssuesList", () => {
     });
   });
 
-  it("places separators around expanded nested rows in visible order", async () => {
+  it("keeps sub-tasks under their parent when their dates fall in another group", async () => {
     const now = new Date();
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);
     const threeDaysAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 3, 12);
@@ -2413,14 +2413,114 @@ describe("IssuesList", () => {
       const visibleOrder = Array.from(
         container.querySelectorAll("[data-testid='issue-row'], [data-issues-date-separator]"),
       ).map((element) => element.getAttribute("aria-label") ?? element.firstElementChild?.textContent);
+      // PEN-626: separators only group root rows; the child follows its parent.
       expect(visibleOrder).toEqual([
         "Today",
         "Recent parent",
-        "Earlier",
         "Older child",
+        "Earlier",
         "Old root",
       ]);
     });
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it("never splits a parent from children updated on other days", async () => {
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12);
+    const tenDaysAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 10, 12);
+
+    const { root } = renderWithQueryClient(
+      <IssuesList
+        issues={[
+          createIssue({ id: "issue-today-root", identifier: "PAP-5", title: "Today root", updatedAt: today }),
+          createIssue({ id: "issue-parent", identifier: "PAP-1", title: "Parent", updatedAt: tenDaysAgo }),
+          createIssue({ id: "issue-child-today", identifier: "PAP-2", parentId: "issue-parent", title: "Child today", updatedAt: today }),
+          createIssue({ id: "issue-child-yesterday", identifier: "PAP-3", parentId: "issue-parent", title: "Child yesterday", updatedAt: yesterday }),
+          createIssue({ id: "issue-grandchild", identifier: "PAP-4", parentId: "issue-child-today", title: "Grandchild", updatedAt: tenDaysAgo }),
+        ]}
+        agents={[]}
+        projects={[]}
+        viewStateKey="paperclip:test-issues"
+        rowPresentation="task"
+        onUpdateIssue={() => undefined}
+      />,
+      container,
+    );
+
+    await waitForAssertion(() => {
+      const visibleOrder = Array.from(
+        container.querySelectorAll("[data-testid='issue-row'], [data-issues-date-separator]"),
+      ).map((element) => element.getAttribute("aria-label") ?? element.firstElementChild?.textContent);
+      expect(visibleOrder).toEqual([
+        "Today",
+        "Today root",
+        "Earlier",
+        "Parent",
+        "Child today",
+        "Grandchild",
+        "Child yesterday",
+      ]);
+    });
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it("nests sub-tasks under a parent missing from the loaded page when agent-created tasks are shown", async () => {
+    const collectionKey = "paperclip:test-issues";
+    localStorage.setItem(
+      taskCollectionPreferencesStorageKey({ companyId: "company-1", collectionKey }),
+      JSON.stringify({
+        version: 1,
+        companyId: "company-1",
+        collectionKey,
+        viewState: { showAgentCreatedTasks: true },
+      }),
+    );
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);
+    const threeDaysAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 3, 12);
+    const parent = createIssue({ id: "issue-parent", identifier: "PAP-1", title: "Unloaded parent", updatedAt: threeDaysAgo });
+    mockIssuesApi.get.mockReset();
+    mockIssuesApi.get.mockImplementation(async (id: string) => {
+      if (id === "issue-parent") return parent;
+      throw new Error(`unexpected get ${id}`);
+    });
+
+    const { root } = renderWithQueryClient(
+      <IssuesList
+        issues={[
+          createIssue({ id: "issue-child", identifier: "PAP-2", parentId: "issue-parent", title: "Loaded child", updatedAt: today }),
+          createIssue({ id: "issue-other", identifier: "PAP-3", title: "Other root", updatedAt: today }),
+        ]}
+        agents={[]}
+        projects={[]}
+        viewStateKey={collectionKey}
+        rowPresentation="task"
+        enableAgentCreatedVisibilityFilter
+        onUpdateIssue={() => undefined}
+      />,
+      container,
+    );
+
+    await waitForAssertion(() => {
+      const rows = Array.from(container.querySelectorAll("[data-testid='issue-row']")).map((row) => [
+        row.firstElementChild?.textContent,
+        row.getAttribute("data-tree-guides"),
+      ]);
+      expect(rows).toEqual([
+        ["Other root", "0"],
+        ["Unloaded parent", "0"],
+        ["Loaded child", "1"],
+      ]);
+    });
+    expect(mockIssuesApi.get).toHaveBeenCalledTimes(1);
 
     act(() => {
       root.unmount();

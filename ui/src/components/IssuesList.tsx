@@ -1305,11 +1305,16 @@ function StreamlinedIssuesList({
     || viewState.boardColdLaneMode !== "auto"
     || viewState.boardColumnPageSize !== KANBAN_COLUMN_DEFAULT_PAGE_SIZE;
 
-  const hierarchyEnabled = enableAgentCreatedVisibilityFilter && !viewState.showAgentCreatedTasks && viewState.nestingEnabled && viewState.viewMode === "list";
+  // Missing ancestors are always loaded so sub-tasks nest under their parent
+  // instead of flattening to the root level (PEN-626). Children only need a
+  // separate read while agent-created tasks are hidden from the main list.
+  const hierarchyEnabled = enableAgentCreatedVisibilityFilter && viewState.nestingEnabled && viewState.viewMode === "list";
+  const hierarchyChildrenEnabled = hierarchyEnabled && !viewState.showAgentCreatedTasks;
   const hierarchy = useIssueHierarchyContext(
     selectedCompanyId, filtered.slice(0, renderedIssueRowLimit), viewState.collapsedParents,
     hierarchyEnabled,
     hierarchyRowBudget,
+    { loadedIssues: issues, includeChildren: hierarchyChildrenEnabled },
   );
   const baseGroupedContent = useMemo(() => {
     if (viewState.groupBy === "none") {
@@ -1405,10 +1410,15 @@ function StreamlinedIssuesList({
   ]);
   const groupedContent = useMemo(() => baseGroupedContent.map((group) => ({
     ...group,
-    items: enableAgentCreatedVisibilityFilter && !viewState.showAgentCreatedTasks && viewState.nestingEnabled && viewState.viewMode === "list"
-      ? includeIssueHierarchyContext(group.items, [...issues, ...hierarchy.issues])
+    // Re-sort so contextual ancestors take their own place among the roots
+    // rather than trailing the group.
+    items: hierarchyEnabled
+      ? sortIssues(
+        includeIssueHierarchyContext(group.items, [...issues, ...hierarchy.issues], { descendants: hierarchyChildrenEnabled }),
+        viewState,
+      )
       : group.items,
-  })), [baseGroupedContent, hierarchy.issues, issues, enableAgentCreatedVisibilityFilter, viewState.showAgentCreatedTasks, viewState.nestingEnabled, viewState.viewMode]);
+  })), [baseGroupedContent, hierarchy.issues, issues, hierarchyEnabled, hierarchyChildrenEnabled, viewState]);
   const visibleListRowCount = groupedContent.reduce((total, group) => total + group.items.length, 0);
 
 
@@ -2515,8 +2525,11 @@ function StreamlinedIssuesList({
                   // Skip rows the render budget dropped so separators never
                   // dangle above an unrendered (or absent) row.
                   if (node === null) return;
-                  if (separatorField && rowPresentation === "task") {
-                    const currentDateGroup = taskDateGroup(issue[separatorField], separatorNow);
+                  // Only root rows open a date group; sub-tasks stay with their
+                  // parent so a separator never splits a tree (PEN-626).
+                  const rootSeparatorField = depth === 0 ? separatorField : null;
+                  if (rootSeparatorField && rowPresentation === "task") {
+                    const currentDateGroup = taskDateGroup(issue[rootSeparatorField], separatorNow);
                     const separatorLabel = taskDateGroupSeparator(previousDateGroup, currentDateGroup);
                     if (separatorLabel) {
                       nodes.push(
@@ -2527,8 +2540,8 @@ function StreamlinedIssuesList({
                       );
                     }
                     previousDateGroup = currentDateGroup;
-                  } else if (separatorField) {
-                    const currentAgeBucket = issueAgeBucket(issue[separatorField], separatorNow.getTime());
+                  } else if (rootSeparatorField) {
+                    const currentAgeBucket = issueAgeBucket(issue[rootSeparatorField], separatorNow.getTime());
                     for (const crossedBucket of previousAgeBucket === null
                       ? []
                       : issueAgeBucketsCrossed(previousAgeBucket, currentAgeBucket)) {
