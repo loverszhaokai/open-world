@@ -634,6 +634,7 @@ export {
 
 export {
   createGoalSchema,
+  GOAL_STATUS_NOTE_MAX_LENGTH,
   updateGoalSchema,
   type CreateGoal,
   type UpdateGoal,

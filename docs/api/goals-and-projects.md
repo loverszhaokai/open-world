@@ -45,6 +45,30 @@ PATCH /api/goals/{goalId}
 
 Valid status values: `planned`, `active`, `achieved`, `cancelled`.
 
+#### Key-result tracking fields
+
+Goals also carry optional key-result tracking fields, shown as columns in the
+parent goal's Sub-Goals list. Send `null` or an empty string to clear a field.
+
+| Field | Type | Rule |
+|---|---|---|
+| `progressPct` | integer or `null` | 0–100 |
+| `statusNote` | string or `null` | at most 40 characters |
+| `confidence` | integer or `null` | 1–10 |
+| `blockers` | string or `null` | dependencies or blockers, free text |
+| `blocked` | boolean | defaults to `false`; `true` marks the goal blocked |
+
+```
+PATCH /api/goals/{goalId}
+{
+  "progressPct": 60,
+  "statusNote": "Rollout at 3 of 5 teams",
+  "confidence": 7,
+  "blockers": "Waiting on PEN-123 data export",
+  "blocked": true
+}
+```
+
 ## Projects
 
 Projects group related issues toward a deliverable. They can be linked to goals and have workspaces (repository/directory configurations).

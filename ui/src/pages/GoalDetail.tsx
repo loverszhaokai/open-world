@@ -200,7 +200,7 @@ export function GoalDetail() {
           {childGoals.length === 0 ? (
             <p className="text-sm text-muted-foreground">No sub-goals.</p>
           ) : (
-            <GoalTree goals={childGoals} goalLink={(g) => `/goals/${g.id}`} />
+            <GoalTree goals={childGoals} goalLink={(g) => `/goals/${g.id}`} showKeyResults />
           )}
         </TabsContent>
 
