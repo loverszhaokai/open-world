@@ -2174,6 +2174,79 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
     await expect(svc.countUnreadTouchedByUser(companyId, userId, ["todo", "in_progress"])).resolves.toBe(1);
   });
 
+  it("holds comment unread while a fresh run is queued or running on the issue", async () => {
+    const companyId = randomUUID();
+    const userId = "board-user";
+    const agentId = randomUUID();
+    const runningIssueId = randomUUID();
+    const queuedIssueId = randomUUID();
+    const finishedIssueId = randomUUID();
+    const staleIssueId = randomUUID();
+    const pendingCardIssueId = randomUUID();
+    const issueIds = [runningIssueId, queuedIssueId, finishedIssueId, staleIssueId, pendingCardIssueId];
+
+    await seedIssueCompany(db, companyId);
+    await seedCodexCoder(db, companyId, agentId);
+    await db.insert(issues).values(issueIds.map((id, index) => ({
+      id,
+      companyId,
+      title: `Run hold ${index}`,
+      status: "in_progress",
+      priority: "medium",
+      createdByUserId: userId,
+      assigneeAgentId: agentId,
+    })));
+    await db.insert(issueComments).values(issueIds.map((issueId) => ({
+      companyId,
+      issueId,
+      authorAgentId: agentId,
+      body: "Picked this up, working on it now.",
+    })));
+    const now = Date.now();
+    await db.insert(heartbeatRuns).values([
+      { companyId, agentId, issueId: runningIssueId, status: "running", startedAt: new Date(now - 5 * 60_000) },
+      { companyId, agentId, issueId: queuedIssueId, status: "queued" },
+      {
+        companyId,
+        agentId,
+        issueId: finishedIssueId,
+        status: "succeeded",
+        startedAt: new Date(now - 10 * 60_000),
+        finishedAt: new Date(now - 60_000),
+      },
+      { companyId, agentId, issueId: staleIssueId, status: "running", startedAt: new Date(now - 3 * 60 * 60_000) },
+      { companyId, agentId, issueId: pendingCardIssueId, status: "running", startedAt: new Date(now - 5 * 60_000) },
+    ]);
+    await db.insert(issueThreadInteractions).values({
+      companyId,
+      issueId: pendingCardIssueId,
+      kind: "request_confirmation",
+      status: "pending",
+      createdByAgentId: agentId,
+      addresseeUserId: userId,
+      payload: { version: 1, prompt: "Proceed?" },
+    });
+
+    const expectedUnread = [finishedIssueId, staleIssueId, pendingCardIssueId].sort();
+    const touched = await svc.list(companyId, { touchedByUserId: userId });
+    const unreadById = new Map(touched.map((issue) => [issue.id, issue.isUnreadForMe]));
+    expect(unreadById.get(runningIssueId)).toBe(false);
+    expect(unreadById.get(queuedIssueId)).toBe(false);
+    expect(unreadById.get(finishedIssueId)).toBe(true);
+    expect(unreadById.get(staleIssueId)).toBe(true);
+    expect(unreadById.get(pendingCardIssueId)).toBe(true);
+    expect((await svc.list(companyId, { unreadForUserId: userId })).map((issue) => issue.id).sort())
+      .toEqual(expectedUnread);
+    await expect(svc.countUnreadTouchedByUser(companyId, userId)).resolves.toBe(expectedUnread.length);
+
+    // Once the run ends, the comment posted during the run surfaces as unread.
+    await db.update(heartbeatRuns)
+      .set({ status: "succeeded", finishedAt: new Date() })
+      .where(eq(heartbeatRuns.issueId, runningIssueId));
+    expect((await svc.list(companyId, { unreadForUserId: userId })).map((issue) => issue.id))
+      .toContain(runningIssueId);
+  });
+
   it("accepts array-form status filters in list and count", async () => {
     const companyId = randomUUID();
     const todoIssueId = randomUUID();

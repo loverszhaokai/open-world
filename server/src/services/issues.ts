@@ -2928,6 +2928,37 @@ function issueCanonicalLastActivityAtExpr(companyId: string) {
   `;
 }
 
+// While a run is queued or running on the issue, the issue page still shows a
+// spinner (live-runs uses the same queued/running + issue_id scope), so a new
+// comment is progress rather than a result. Hold the comment-based unread signal
+// until the run ends. The cap is measured from run start (queued runs: from
+// creation) instead of last output, because adapters emit output irregularly and
+// an output-based window would flip unread on and off during quiet stretches; a
+// stuck run stops holding unread once it is older than the cap.
+export const UNREAD_LIVE_RUN_HOLD_MS = 2 * 60 * 60 * 1000;
+
+export function liveRunHoldsUnread(
+  liveRunStartedAt: Date | string | null | undefined,
+  now: Date = new Date(),
+) {
+  if (!liveRunStartedAt) return false;
+  const startedAt = liveRunStartedAt instanceof Date ? liveRunStartedAt : new Date(liveRunStartedAt);
+  if (Number.isNaN(startedAt.getTime())) return false;
+  return now.getTime() - startedAt.getTime() < UNREAD_LIVE_RUN_HOLD_MS;
+}
+
+function issueHasUnreadHoldingRunCondition(companyId: string) {
+  return sql<boolean>`EXISTS (
+    SELECT 1
+    FROM ${heartbeatRuns}
+    WHERE ${heartbeatRuns.companyId} = ${companyId}
+      AND ${heartbeatRuns.issueId} = ${issues.id}
+      AND ${heartbeatRuns.status} IN ('queued', 'running')
+      AND COALESCE(${heartbeatRuns.startedAt}, ${heartbeatRuns.createdAt})
+        > now() - interval '${sql.raw(String(UNREAD_LIVE_RUN_HOLD_MS))} milliseconds'
+  )`;
+}
+
 function unreadForUserCondition(companyId: string, userId: string) {
   const touchedCondition = touchedByUserCondition(companyId, userId);
   const myLastTouchAt = myLastTouchAtExpr(companyId, userId);
@@ -2938,7 +2969,7 @@ function unreadForUserCondition(companyId: string, userId: string) {
   return sql<boolean>`
     (
       ${touchedCondition}
-      AND (EXISTS (
+      AND ((EXISTS (
         SELECT 1
         FROM ${issueComments}
         WHERE ${issueComments.issueId} = ${issues.id}
@@ -2948,7 +2979,8 @@ function unreadForUserCondition(companyId: string, userId: string) {
             OR ${issueComments.authorUserId} <> ${userId}
           )
           AND ${issueComments.createdAt} > ${myLastTouchAt}
-      ) OR ${pendingUserRequestCondition(companyId, userId, myLastRequestReadAt)})
+      ) AND NOT ${issueHasUnreadHoldingRunCondition(companyId)})
+      OR ${pendingUserRequestCondition(companyId, userId, myLastRequestReadAt)})
     )
   `;
 }
@@ -3047,9 +3079,11 @@ export function deriveIssueUserContext(
         myLastCommentAt: Date | string | null;
         myLastReadAt: Date | string | null;
         lastExternalCommentAt: Date | string | null;
+        liveRunStartedAt?: Date | string | null;
       }
     | null
     | undefined,
+  now: Date = new Date(),
 ) {
   const normalizeDate = (value: Date | string | null | undefined) => {
     if (!value) return null;
@@ -3075,7 +3109,8 @@ export function deriveIssueUserContext(
   const isUnreadForMe = stats?.isUnreadForMe ?? Boolean(
     myLastTouchAt &&
     lastExternalCommentAt &&
-    lastExternalCommentAt.getTime() > myLastTouchAt.getTime(),
+    lastExternalCommentAt.getTime() > myLastTouchAt.getTime() &&
+    !liveRunHoldsUnread(stats?.liveRunStartedAt, now),
   );
 
   return {
