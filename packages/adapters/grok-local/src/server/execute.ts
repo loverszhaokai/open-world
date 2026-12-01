@@ -75,6 +75,11 @@ function renderPaperclipEnvNote(env: Record<string, string>): string {
     "Paperclip runtime note:",
     `The following PAPERCLIP_* environment variables are available in this run: ${paperclipKeys.join(", ")}`,
     "Do not assume these variables are missing without checking your shell environment.",
+    ...(env.PAPERCLIP_TASK_SCRATCH_DIR
+      ? [
+          "PAPERCLIP_TASK_SCRATCH_DIR is the same per-run directory as PAPERCLIP_RUN_SCRATCH_DIR and is deleted when this run ends; the next run on this task starts with an empty one. Put anything a later run must reuse in an issue document (PUT /api/issues/{issueId}/documents/{key}) or the working directory (PAPERCLIP_WORKSPACE_CWD).",
+        ]
+      : []),
     "",
     "",
   ].join("\n");
