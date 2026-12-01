@@ -44,8 +44,6 @@ import {
   trackRecentAssignee,
   trackRecentAssigneeUser,
 } from "../../lib/recent-assignees";
-import { getRecentProjectIds } from "../../lib/recent-projects";
-import { orderItemsBySelectedAndRecent } from "../../lib/recent-selections";
 import { formatAssigneeUserLabel, formatUserLabel } from "../../lib/assignees";
 import { buildExecutionPolicy, stageParticipantValues } from "../../lib/issue-execution-policy";
 import { useExecutionPolicy } from "../../hooks/useExecutionPolicy";
@@ -112,6 +110,7 @@ import {
   toDateTimeLocalValue,
 } from "./helpers";
 import { PropertyPicker } from "./property-picker";
+import { ProjectPickerOptions } from "./project-picker-options";
 import { PropertyChip, PropertyRow, PropertySection } from "./primitives";
 import {
   buildWorkspaceSelectionUpdate,
@@ -368,7 +367,6 @@ export function IssueProperties({
     track?: () => void;
   } | null>(null);
   const [projectOpen, setProjectOpen] = useState(false);
-  const [projectSearch, setProjectSearch] = useState("");
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   const [workspacePickerStep, setWorkspacePickerStep] = useState<"mode" | "reuse">("mode");
   const [workspaceSearch, setWorkspaceSearch] = useState("");
@@ -715,7 +713,6 @@ export function IssueProperties({
     () => sortAgentsByRecency((agents ?? []).filter(isAgentTaskTarget), recentAssigneeIds),
     [agents, recentAssigneeIds],
   );
-  const recentProjectIds = useMemo(() => getRecentProjectIds(), [projectOpen]);
   const userLabelMap = useMemo(
     () => buildCompanyUserLabelMap(companyMembers?.users),
     [companyMembers?.users],
@@ -1979,61 +1976,16 @@ export function IssueProperties({
   ) : (
     <span className="text-sm text-muted-foreground">None</span>
   );
-  const projectPickerOptions = orderItemsBySelectedAndRecent(
-    [
-      { id: "", kind: "none" as const, name: "No project", color: null as string | null },
-      ...orderedProjects.map((project) => ({
-        id: project.id,
-        kind: "project" as const,
-        project,
-        name: project.name,
-        color: project.color ?? null,
-      })),
-    ],
-    issue.projectId ?? "",
-    recentProjectIds,
-  );
-
   const projectContent = (
-    <>
-      <input
-        className="w-full px-2 py-1.5 text-xs bg-transparent outline-none border-b border-border mb-1 placeholder:text-muted-foreground/50"
-        placeholder="Search projects..."
-        value={projectSearch}
-        onChange={(e) => setProjectSearch(e.target.value)}
-        autoFocus={!inline}
-      />
-      <div className="max-h-48 overflow-y-auto overscroll-contain">
-        {projectPickerOptions
-          .filter((option) => {
-            if (!projectSearch.trim()) return true;
-            const q = projectSearch.toLowerCase();
-            return option.name.toLowerCase().includes(q);
-          })
-          .map((option) => (
-            <button
-              key={option.id || "__none__"}
-              className={cn(
-                "flex items-center gap-2 w-full px-2 py-1.5 text-xs rounded hover:bg-accent/50 whitespace-nowrap",
-                option.id === (issue.projectId ?? "") && "bg-accent",
-              )}
-              onClick={() => {
-                onUpdate({ projectId: option.kind === "project" ? option.project.id : null });
-                setProjectOpen(false);
-              }}
-            >
-              {option.kind === "project" ? (
-                <ProjectTile
-                  color={option.project.color ?? null}
-                  icon={option.project.icon ?? null}
-                  size="xs"
-                />
-              ) : null}
-              {option.name}
-            </button>
-          ))}
-      </div>
-    </>
+    <ProjectPickerOptions
+      projects={orderedProjects}
+      selectedProjectId={issue.projectId ?? null}
+      autoFocus={!inline}
+      onSelect={(projectId) => {
+        onUpdate({ projectId });
+        setProjectOpen(false);
+      }}
+    />
   );
 
   const blockedByIds = issue.blockedBy?.map((relation) => relation.id) ?? [];
@@ -2398,7 +2350,7 @@ export function IssueProperties({
           inline={inline}
           label="Project"
           open={projectOpen}
-          onOpenChange={(open) => { setProjectOpen(open); if (!open) setProjectSearch(""); }}
+          onOpenChange={setProjectOpen}
           triggerContent={projectTrigger}
           triggerClassName="min-w-0 max-w-full"
           popoverClassName="w-fit min-w-(--sz-11rem)"
