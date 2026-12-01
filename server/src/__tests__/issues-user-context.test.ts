@@ -124,4 +124,39 @@ describe("deriveIssueUserContext", () => {
     expect(context.lastExternalCommentAt?.toISOString()).toBe("2026-03-06T11:00:00.000Z");
     expect(context.isUnreadForMe).toBe(true);
   });
+
+  it("holds the fallback unread signal while a run started within the cap is live", () => {
+    const stats = {
+      myLastCommentAt: new Date("2026-03-06T12:00:00.000Z"),
+      myLastReadAt: null,
+      lastExternalCommentAt: new Date("2026-03-06T13:00:00.000Z"),
+    };
+    const issue = makeIssue({ createdByUserId: "user-1" });
+    const now = new Date("2026-03-06T13:05:00.000Z");
+
+    expect(deriveIssueUserContext(issue, "user-1", { ...stats, liveRunStartedAt: "2026-03-06T12:30:00.000Z" }, now)
+      .isUnreadForMe).toBe(false);
+    expect(deriveIssueUserContext(issue, "user-1", { ...stats, liveRunStartedAt: null }, now)
+      .isUnreadForMe).toBe(true);
+    // A run older than the cap is treated as stuck and no longer holds unread.
+    expect(deriveIssueUserContext(issue, "user-1", { ...stats, liveRunStartedAt: "2026-03-06T10:00:00.000Z" }, now)
+      .isUnreadForMe).toBe(true);
+  });
+
+  it("keeps an explicit server unread result over the fallback", () => {
+    const context = deriveIssueUserContext(
+      makeIssue({ createdByUserId: "user-1" }),
+      "user-1",
+      {
+        isUnreadForMe: true,
+        myLastCommentAt: new Date("2026-03-06T12:00:00.000Z"),
+        myLastReadAt: null,
+        lastExternalCommentAt: new Date("2026-03-06T13:00:00.000Z"),
+        liveRunStartedAt: "2026-03-06T12:30:00.000Z",
+      },
+      new Date("2026-03-06T13:05:00.000Z"),
+    );
+
+    expect(context.isUnreadForMe).toBe(true);
+  });
 });
