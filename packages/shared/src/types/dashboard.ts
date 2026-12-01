@@ -171,6 +171,66 @@ export interface OkrProgressAcquisitionBlock extends OkrProgressBlockBase {
   table: OkrProgressTable | null;
 }
 
+/** `现状` in the kai-requests table; the writer only uses these four (PEN-528). */
+export type KaiRequestStatus = "待做" | "在做" | "已上线" | "不做";
+
+export interface KaiRequestItem {
+  /** `单号` as written, e.g. "PEN-140" or "PEN-135 / 153". */
+  identifier: string;
+  summary: string;
+  proposedOn: string;
+  status: KaiRequestStatus;
+  /** `上线日` "MM-DD", null while not shipped. */
+  shippedOn: string | null;
+  /** `提出→上线天数`, null while not shipped. */
+  days: number | null;
+}
+
+/** O2: Kai's own requests (PEN-529), from the `kai-requests` document on PEN-528. */
+export interface OkrProgressKaiRequestsBlock extends OkrProgressBlockBase {
+  /** This block's own threshold: the document is refreshed daily at 07:00 UTC. */
+  staleAfterHours: number;
+  /** Rows whose status is 待做 or 在做, counted from the table. */
+  openCount: number | null;
+  /** Median `提出→上线天数` over 已上线 rows, counted from the table. */
+  medianDays: number | null;
+  /** Open rows first, then the rest in document order. */
+  items: KaiRequestItem[];
+}
+
+/** An "a / b" cell; null when the cell isn't two whole numbers. */
+export interface OkrProgressFraction {
+  done: number;
+  total: number;
+}
+
+/** One row of the report's "目标完成度" table (PEN-544), header names in comments. */
+export interface OkrProgressGoalCompletionRow {
+  /** `目标` as written, e.g. "26Q4 O2". */
+  goal: string;
+  /** O1/O2 read out of `目标`; null when neither. */
+  key: "O1" | "O2" | null;
+  /** `指标到线` "8 / 18"; null for "不在本仪表盘" and the like. */
+  metrics: OkrProgressFraction | null;
+  /** `单做完 / 接`. */
+  issues: OkrProgressFraction;
+  /** `非例行做完 / 接`. */
+  nonRoutine: OkrProgressFraction | null;
+  /** `例行做完 / 接`. */
+  routine: OkrProgressFraction | null;
+  /** `近 7 天做完`. */
+  done7d: number | null;
+  /** `近 7 天上线`. */
+  shipped7d: number | null;
+  /** `里程碑` as written ("W1（11-30）9 / 12；…"); null when "无". */
+  milestones: string | null;
+}
+
+/** "完成了多少" per goal (PEN-545), from the same dashboard report as the O2 block. */
+export interface OkrProgressGoalCompletionBlock extends OkrProgressBlockBase {
+  rows: OkrProgressGoalCompletionRow[];
+}
+
 export interface OkrProgressGoal {
   id: string;
   title: string;
@@ -189,6 +249,8 @@ export interface OkrProgressReport {
   staleAfterHours: number;
   o2: OkrProgressPlatformBlock;
   o1: OkrProgressAcquisitionBlock;
+  kaiRequests: OkrProgressKaiRequestsBlock;
+  goalCompletion: OkrProgressGoalCompletionBlock;
   /** Live from the goals table, so always current. */
   objectives: OkrProgressObjective[];
 }
