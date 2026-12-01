@@ -484,7 +484,8 @@ describe("IssuesList", () => {
       expect(row?.getAttribute("data-show-identifier")).toBe("true");
       expect(row?.getAttribute("data-trailing-meta")).toMatch(/\S/);
       expect(row?.getAttribute("data-trailing-meta")).not.toContain("Updated");
-      expect(row?.getAttribute("data-has-desktop-trailing")).toBe("false");
+      // The default columns include Project (PEN-549), the only trailing cell here.
+      expect(row?.getAttribute("data-has-desktop-trailing")).toBe("true");
       expect(row?.querySelector('[data-slot="task-row-disclosure-spacer"]')).not.toBeNull();
     });
 

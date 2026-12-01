@@ -47,9 +47,10 @@ import {
   getAvailableInboxIssueColumns,
   normalizeInboxIssueColumns,
   resolveIssueWorkspaceName,
+  upgradeStoredInboxIssueColumns,
   type InboxIssueColumn,
 } from "../lib/inbox";
-import { cn, formatDurationMs, formatTokens } from "../lib/utils";
+import { cn, formatDurationMs, formatTokens, projectUrl } from "../lib/utils";
 import { SHOW_TASK_PRIORITY_UI } from "../lib/ui-flags";
 import { collectSubtreeLiveCounts } from "../lib/liveIssueIds";
 import {
@@ -281,6 +282,7 @@ function loadIssueCollectionPreferences(
     defaultColumns: DEFAULT_INBOX_ISSUE_COLUMNS,
     normalizeViewState: normalizeIssueViewState,
     normalizeColumns: (value) => normalizeInboxIssueColumns(Array.isArray(value) ? value : []),
+    upgradeColumns: upgradeStoredInboxIssueColumns,
   });
 }
 
@@ -1122,8 +1124,10 @@ function StreamlinedIssuesList({
 
   const visibleIssueColumnSet = useMemo(() => new Set(visibleIssueColumns), [visibleIssueColumns]);
   const availableIssueColumns = useMemo(
-    () => getAvailableInboxIssueColumns(isolatedWorkspacesEnabled),
-    [isolatedWorkspacesEnabled],
+    // Inside a project every row shares the same project, so the column is noise there.
+    () => getAvailableInboxIssueColumns(isolatedWorkspacesEnabled)
+      .filter((column) => !(projectId && column === "project")),
+    [isolatedWorkspacesEnabled, projectId],
   );
   const availableIssueColumnSet = useMemo(() => new Set(availableIssueColumns), [availableIssueColumns]);
   const subtreeLiveCounts = useMemo(
@@ -2371,6 +2375,7 @@ function StreamlinedIssuesList({
                               columns={visibleTrailingIssueColumns}
                               projectName={issueProject?.name ?? null}
                               projectColor={issueProject?.color ?? null}
+                              onOpenProject={issueProject && issue.projectId ? () => navigate(projectUrl({ id: issue.projectId!, name: issueProject.name })) : undefined}
                               workspaceId={resolveIssueFilterWorkspaceId(issue, issueFilterWorkspaceContext)}
                               workspaceName={resolveIssueWorkspaceName(issue, {
                                 executionWorkspaceById,

@@ -236,3 +236,58 @@ describe("InboxIssueTrailingColumns attribution", () => {
     expect(text).not.toContain("Unknown");
   });
 });
+
+describe("InboxIssueTrailingColumns project column (PEN-549)", () => {
+  const baseProps = {
+    issue: makeIssue({ updatedAt: new Date("2026-04-06T12:00:00.000Z") }),
+    columns: ["project"] as const,
+    workspaceName: null,
+    assigneeName: null,
+    currentUserId: "user-1",
+    parentIdentifier: null,
+    parentTitle: null,
+  };
+
+  it("shows a dash when the task has no project", () => {
+    const text = renderLeading(
+      <InboxIssueTrailingColumns {...baseProps} columns={[...baseProps.columns]} projectName={null} projectColor={null} />,
+    );
+    expect(text).toBe("—");
+    expect(container?.querySelector("button")).toBeNull();
+  });
+
+  it("opens the project without following the row link", () => {
+    const onOpenProject = vi.fn();
+    const onRowClick = vi.fn();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => root!.render(
+      <TooltipProvider>
+        <div onClick={onRowClick}>
+          <InboxIssueTrailingColumns
+            {...baseProps}
+            columns={[...baseProps.columns]}
+            projectName="Penguins"
+            projectColor="#22c55e"
+            onOpenProject={onOpenProject}
+          />
+        </div>
+      </TooltipProvider>,
+    ));
+
+    const button = container.querySelector<HTMLButtonElement>('button[title="Open project Penguins"]');
+    expect(button?.textContent).toBe("Penguins");
+    act(() => button?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
+    expect(onOpenProject).toHaveBeenCalledTimes(1);
+    expect(onRowClick).not.toHaveBeenCalled();
+  });
+
+  it("renders the project name as plain text when no navigation is wired", () => {
+    const text = renderLeading(
+      <InboxIssueTrailingColumns {...baseProps} columns={[...baseProps.columns]} projectName="Penguins" projectColor={null} />,
+    );
+    expect(text).toBe("Penguins");
+    expect(container?.querySelector("button")).toBeNull();
+  });
+});

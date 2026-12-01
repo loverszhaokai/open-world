@@ -50,7 +50,11 @@ export const inboxIssueColumns = [
   "updated",
 ] as const;
 export type InboxIssueColumn = (typeof inboxIssueColumns)[number];
-export const DEFAULT_INBOX_ISSUE_COLUMNS: InboxIssueColumn[] = ["status", "id", "updated"];
+export const DEFAULT_INBOX_ISSUE_COLUMNS: InboxIssueColumn[] = ["status", "id", "project", "updated"];
+/** Defaults before `project` joined them (PEN-549); stored choices equal to this were never customized. */
+const PRE_PROJECT_DEFAULT_INBOX_ISSUE_COLUMNS: readonly InboxIssueColumn[] = ["status", "id", "updated"];
+/** Column-set revision that introduced `project` as a default; pairs with TASK_COLLECTION_COLUMNS_REVISION. */
+export const INBOX_ISSUE_COLUMNS_PROJECT_DEFAULT_REVISION = 2;
 export interface InboxFilterPreferences {
   allCategoryFilter: InboxCategoryFilter;
   allApprovalFilter: InboxApprovalFilter;
@@ -370,6 +374,21 @@ export function saveReadInboxItems(ids: Set<string>) {
 export function normalizeInboxIssueColumns(columns: Iterable<string | InboxIssueColumn>): InboxIssueColumn[] {
   const selected = new Set(columns);
   return inboxIssueColumns.filter((column) => selected.has(column));
+}
+
+/**
+ * Upgrades columns stored before `project` became a default. Only a selection
+ * identical to the old default set gains `project`; anything the user changed
+ * (including one saved at the current revision) is returned untouched.
+ */
+export function upgradeStoredInboxIssueColumns(
+  columns: InboxIssueColumn[],
+  storedRevision: number,
+): InboxIssueColumn[] {
+  if (storedRevision >= INBOX_ISSUE_COLUMNS_PROJECT_DEFAULT_REVISION) return columns;
+  const isOldDefault = columns.length === PRE_PROJECT_DEFAULT_INBOX_ISSUE_COLUMNS.length
+    && PRE_PROJECT_DEFAULT_INBOX_ISSUE_COLUMNS.every((column) => columns.includes(column));
+  return isOldDefault ? normalizeInboxIssueColumns([...columns, "project"]) : columns;
 }
 
 export function getAvailableInboxIssueColumns(enableWorkspaceColumn: boolean): InboxIssueColumn[] {
