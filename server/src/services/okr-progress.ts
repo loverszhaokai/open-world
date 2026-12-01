@@ -5,8 +5,11 @@ import type {
   KaiRequestItem,
   KaiRequestStatus,
   OkrProgressAcquisitionBlock,
+  OkrProgressFraction,
   OkrProgressKaiRequestsBlock,
   OkrProgressGoal,
+  OkrProgressGoalCompletionBlock,
+  OkrProgressGoalCompletionRow,
   OkrProgressObjective,
   OkrProgressPlatformBlock,
   OkrProgressReport,
@@ -27,6 +30,13 @@ const PLATFORM_MAIN_REQUIRED = ["#", "指标", "本期", "对比"];
 // The target column is named after its date ("12-22 目标"), so match the suffix.
 const PLATFORM_TARGET_SUFFIX = "目标";
 const PLATFORM_AUX_REQUIRED = ["#", "指标", "本期"];
+// Per-goal "完成了多少" (PEN-545): the first table under "### 目标完成度" in the
+// same report, one row per goal. Contract in PEN-544 report §4; "a / b" cells
+// split on " / ", 里程碑 is "无" when there is no plan checklist.
+const GOAL_COMPLETION_HEADING = "目标完成度";
+const GOAL_COMPLETION_REQUIRED = [
+  "目标", "指标到线", "单做完 / 接", "非例行做完 / 接", "例行做完 / 接", "近 7 天做完", "近 7 天上线", "里程碑",
+];
 
 // O1: HoPG's fixed daily-reading issue, document `o1-daily`, first table.
 export const O1_DAILY_ISSUE_IDENTIFIER = "PEN-445";
@@ -47,6 +57,8 @@ const KAI_REQUEST_STATUSES: readonly KaiRequestStatus[] = ["待做", "在做", "
 const KAI_REQUEST_OPEN: readonly KaiRequestStatus[] = ["待做", "在做"];
 
 const OBJECTIVE_KEYS = ["O1", "O2"] as const;
+/** "26Q4 O2 · …" matches O2; "O2.1" or "KO2" don't. */
+const objectivePattern = (key: string) => new RegExp(`(^|[^A-Za-z0-9])${key}([^A-Za-z0-9.]|$)`);
 const HOUR_MS = 60 * 60 * 1000;
 
 type SourceDocument = {
@@ -291,6 +303,67 @@ export function parsePlatformReport(doc: SourceDocument | null, now: Date): OkrP
   }
 }
 
+/** "81 / 101" → { done: 81, total: 101 }; anything else → null. */
+export function parseFraction(cell: string): OkrProgressFraction | null {
+  const match = cell.trim().match(/^(\d+)\s*\/\s*(\d+)$/);
+  return match ? { done: Number(match[1]), total: Number(match[2]) } : null;
+}
+
+function parseCount(cell: string): number | null {
+  return /^\d+$/.test(cell.trim()) ? Number(cell.trim()) : null;
+}
+
+function objectiveKeyOf(title: string): OkrProgressGoalCompletionRow["key"] {
+  return OBJECTIVE_KEYS.find((key) => objectivePattern(key).test(title)) ?? null;
+}
+
+/** The "目标完成度" table of the dashboard report; same source and age as the O2 block. */
+export function parseGoalCompletion(doc: SourceDocument | null, now: Date): OkrProgressGoalCompletionBlock {
+  if (!doc) {
+    return { state: "missing", source: null, rows: [], readAt: null, stale: true, note: "还没有 done 的「OKR 仪表盘」单" };
+  }
+  const source = sourceOf(doc);
+  if (doc.body == null) {
+    return { state: "missing", source, rows: [], readAt: null, stale: true, note: `${doc.identifier ?? "该单"} 上没有 report 文档` };
+  }
+  const readAt = parseReportWindowEnd(doc.body) ?? doc.documentUpdatedAt;
+  const base = { source, readAt: readAt?.toISOString() ?? null, stale: isStale(readAt, now) };
+  try {
+    const lines = doc.body.split(/\r?\n/);
+    const heading = lines.findIndex((line) => /^#{1,6}\s/.test(line) && line.includes(GOAL_COMPLETION_HEADING));
+    if (heading < 0) {
+      return { ...base, state: "missing", rows: [], note: "report 里还没有「目标完成度」块" };
+    }
+    const table = parseMarkdownTables(doc.body).find((candidate) => candidate.startLine > heading);
+    if (!table || !hasHeaders(table, GOAL_COMPLETION_REQUIRED)) {
+      return { ...base, state: "unparsed", rows: [], note: "「目标完成度」表头和约定不一致" };
+    }
+    const cell = (row: string[], name: string) => row[table.headers.indexOf(name)] ?? "";
+    const rows: OkrProgressGoalCompletionRow[] = [];
+    for (const row of table.rows) {
+      const issueCounts = parseFraction(cell(row, "单做完 / 接"));
+      if (!issueCounts) {
+        return { ...base, state: "unparsed", rows: [], note: `「单做完 / 接」读不出：${cell(row, "单做完 / 接")}` };
+      }
+      const milestones = cell(row, "里程碑").trim();
+      rows.push({
+        goal: cell(row, "目标"),
+        key: objectiveKeyOf(cell(row, "目标")),
+        metrics: parseFraction(cell(row, "指标到线")),
+        issues: issueCounts,
+        nonRoutine: parseFraction(cell(row, "非例行做完 / 接")),
+        routine: parseFraction(cell(row, "例行做完 / 接")),
+        done7d: parseCount(cell(row, "近 7 天做完")),
+        shipped7d: parseCount(cell(row, "近 7 天上线")),
+        milestones: milestones === "" || milestones === "无" || milestones === "—" ? null : milestones,
+      });
+    }
+    return { ...base, state: "ok", rows, note: null };
+  } catch {
+    return { ...base, state: "unparsed", rows: [], note: "解析出错" };
+  }
+}
+
 export function parseAcquisitionDaily(doc: SourceDocument | null, now: Date): OkrProgressAcquisitionBlock {
   if (!doc) {
     return { state: "missing", source: null, table: null, readAt: null, stale: true, note: `找不到 ${O1_DAILY_ISSUE_IDENTIFIER}` };
@@ -348,7 +421,7 @@ export function buildObjectives(rows: GoalRow[]): OkrProgressObjective[] {
     ({ id, title, status, ownerAgentId, ownerName });
   const objectives: OkrProgressObjective[] = [];
   for (const key of OBJECTIVE_KEYS) {
-    const pattern = new RegExp(`(^|[^A-Za-z0-9])${key}([^A-Za-z0-9.]|$)`);
+    const pattern = objectivePattern(key);
     const root = rows.find((row) => row.parentId == null && pattern.test(row.title));
     if (!root) continue;
     const keyResults = rows
@@ -458,6 +531,7 @@ export function okrProgressService(db: Db) {
         o2: parsePlatformReport(platform, now),
         o1: parseAcquisitionDaily(acquisition, now),
         kaiRequests: parseKaiRequests(kaiRequests, now),
+        goalCompletion: parseGoalCompletion(platform, now),
         objectives: buildObjectives(goalRows),
       };
     },

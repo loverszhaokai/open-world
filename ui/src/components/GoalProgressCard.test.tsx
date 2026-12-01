@@ -12,6 +12,7 @@ import type {
 } from "@paperclipai/shared";
 import {
   GoalProgressCard,
+  goalCompletionParts,
   goalProgressHeadline,
   goalTag,
   kaiRequestsSummary,
@@ -66,6 +67,25 @@ const report: OkrProgressReport = {
       { identifier: "PEN-529", summary: "首页看到我提的需求办到哪了", proposedOn: "11-30", status: "在做", shippedOn: null, days: null },
       { identifier: "PEN-140", summary: "名人顾问蒸馏成 agent", proposedOn: "11-22", status: "已上线", shippedOn: "11-22", days: 0 },
       { identifier: "PEN-135 / 153", summary: "双层报告", proposedOn: "11-22", status: "已上线", shippedOn: "11-29", days: 7 },
+    ],
+  },
+  goalCompletion: {
+    state: "ok",
+    source: source("PEN-415", "report"),
+    readAt: "2026-11-29T07:00:00.000Z",
+    stale: false,
+    note: null,
+    rows: [
+      {
+        goal: "26Q4 O1", key: "O1", metrics: null,
+        issues: { done: 53, total: 63 }, nonRoutine: { done: 52, total: 62 }, routine: { done: 1, total: 1 },
+        done7d: 65, shipped7d: 0, milestones: null,
+      },
+      {
+        goal: "26Q4 O2", key: "O2", metrics: { done: 8, total: 18 },
+        issues: { done: 81, total: 101 }, nonRoutine: { done: 57, total: 77 }, routine: { done: 24, total: 24 },
+        done7d: 97, shipped7d: 18, milestones: "W1（11-30）9 / 12；W2（12-07）2 / 4",
+      },
     ],
   },
   objectives: [
@@ -249,5 +269,51 @@ describe("GoalProgressCard", () => {
     expect(o2).not.toContain("看每一条");
     expect(o2).toMatch(/class="[^"]*bg-amber-500\/10[^"]*" data-testid="okr-kai-requests"/);
     expect(kaiRequestsSummary({ ...report.kaiRequests, medianDays: 2.5 })).toBe("还没上线 1 条 · 提出→上线中位 2.5 天");
+  });
+
+  it("opens each goal block with how much is done, before the utilization", () => {
+    const markup = render(report);
+    const o2 = goalBlock(markup, 1);
+    expect(o2).toContain("完成了多少");
+    expect(o2.indexOf('data-testid="goal-completion"')).toBeLessThan(o2.indexOf('data-testid="goal-team-utilization"'));
+    expect(goalCompletionParts(report.goalCompletion.rows[1]!)).toEqual([
+      { label: "指标", value: "到线 8 / 18" },
+      { label: "单", value: "做完 / 接 81 / 101（非例行 57 / 77，例行 24 / 24）" },
+      { label: "近 7 天", value: "做完 97、上线 18" },
+      { label: "里程碑", value: "W1（11-30）9 / 12；W2（12-07）2 / 4" },
+    ]);
+    // O1 isn't measured by this dashboard and has no milestone list: both parts are left out.
+    const o1 = goalBlock(markup, 0);
+    expect(goalCompletionParts(report.goalCompletion.rows[0]!).map((part) => part.label)).toEqual(["单", "近 7 天"]);
+    expect(o1).toContain("做完 / 接 53 / 63（非例行 52 / 62，例行 1 / 1）");
+    expect(o1).not.toContain("到线");
+    expect(o1).not.toContain("里程碑");
+    expect(o1).not.toMatch(/class="[^"]*bg-amber-500\/10[^"]*" data-testid="goal-completion"/);
+  });
+
+  it("turns the done line yellow when stale, unreadable or missing the goal", () => {
+    const stale = render({ ...report, goalCompletion: { ...report.goalCompletion, stale: true } });
+    expect(goalBlock(stale, 1)).toContain("过期（超过 36h）");
+    expect(goalBlock(stale, 1)).toContain("到线 8 / 18");
+    expect(goalBlock(stale, 1)).toMatch(/class="[^"]*bg-amber-500\/10[^"]*" data-testid="goal-completion"/);
+
+    const missing = render({
+      ...report,
+      goalCompletion: { ...report.goalCompletion, state: "missing", rows: [], note: "report 里还没有「目标完成度」块" },
+    });
+    expect(goalBlock(missing, 1)).toContain("数据不可用：report 里还没有「目标完成度」块");
+    expect(goalBlock(missing, 1)).not.toContain("到线");
+    expect(goalBlock(missing, 1)).toMatch(/class="[^"]*bg-amber-500\/10[^"]*" data-testid="goal-completion"/);
+
+    const onlyO2 = render({ ...report, goalCompletion: { ...report.goalCompletion, rows: [report.goalCompletion.rows[1]!] } });
+    expect(goalBlock(onlyO2, 0)).toContain("数据不可用：report 里没有这个目标");
+    expect(goalBlock(onlyO2, 1)).toContain("到线 8 / 18");
+  });
+
+  it("leaves the line out when the server doesn't send it yet", () => {
+    const { goalCompletion: _omitted, ...older } = report;
+    const markup = render(older as OkrProgressReport);
+    expect(markup).not.toContain("完成了多少");
+    expect(goalBlock(markup, 1)).toContain("13/16");
   });
 });

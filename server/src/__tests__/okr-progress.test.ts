@@ -13,6 +13,8 @@ import {
   median,
   okrProgressService,
   parseAcquisitionDaily,
+  parseFraction,
+  parseGoalCompletion,
   parseKaiRequests,
   parseKaiRequestsUpdatedAt,
   parseMarkdownTables,
@@ -29,6 +31,13 @@ const REPORT = readFileSync(new URL("./fixtures/okr-dashboard-report-2026-11-29.
 
 // The kai-requests document exactly as the iteration bot published it on PEN-528 (revision 1).
 const KAI_REQUESTS = readFileSync(new URL("./fixtures/kai-requests-2026-11-30.md", import.meta.url), "utf8");
+
+// The front half of the 11-30 07:00 report as PEN-544 §5 printed it: main table
+// with the 达标 column, then the "目标完成度" block (O1 + O2 rows, milestone detail).
+const GOAL_COMPLETION_REPORT = readFileSync(
+  new URL("./fixtures/okr-dashboard-goal-completion-2026-11-30.md", import.meta.url),
+  "utf8",
+);
 
 const O1_DAILY = `说明一行。
 
@@ -117,6 +126,69 @@ describe("parsePlatformReport", () => {
     const noDoc = parsePlatformReport(doc(null), new Date());
     expect(noDoc.state).toBe("missing");
     expect(noDoc.source?.identifier).toBe("PEN-415");
+  });
+});
+
+describe("parseGoalCompletion", () => {
+  const at = new Date("2026-11-30T20:00:00.000Z");
+
+  it("reads one row per goal from the 目标完成度 table", () => {
+    const block = parseGoalCompletion(doc(GOAL_COMPLETION_REPORT), at);
+    expect(block.state).toBe("ok");
+    expect(block.readAt).toBe("2026-11-30T07:00:00.000Z");
+    expect(block.stale).toBe(false);
+    expect(block.source?.href).toBe("/issues/PEN-415#document-report");
+    expect(block.rows).toEqual([
+      {
+        goal: "26Q4 O1", key: "O1", metrics: null,
+        issues: { done: 53, total: 63 }, nonRoutine: { done: 52, total: 62 }, routine: { done: 1, total: 1 },
+        done7d: 65, shipped7d: 0, milestones: null,
+      },
+      {
+        goal: "26Q4 O2", key: "O2", metrics: { done: 8, total: 18 },
+        issues: { done: 81, total: 101 }, nonRoutine: { done: 57, total: 77 }, routine: { done: 24, total: 24 },
+        done7d: 97, shipped7d: 18, milestones: "W1（11-30）9 / 12；W2（12-07）2 / 4",
+      },
+    ]);
+  });
+
+  it("leaves the main table to parsePlatformReport", () => {
+    const block = parsePlatformReport(doc(GOAL_COMPLETION_REPORT), at);
+    expect(block.main!.headers.at(-1)).toBe("达标");
+    expect(block.main!.rows).toHaveLength(19);
+  });
+
+  it("goes stale 36h after the window end, like the O2 block", () => {
+    expect(parseGoalCompletion(doc(GOAL_COMPLETION_REPORT), new Date("2026-12-01T19:00:00.000Z")).stale).toBe(false);
+    expect(parseGoalCompletion(doc(GOAL_COMPLETION_REPORT), new Date("2026-12-01T19:01:00.000Z")).stale).toBe(true);
+  });
+
+  it("says the block isn't there yet on a report from before PEN-544", () => {
+    const block = parseGoalCompletion(doc(REPORT), at);
+    expect(block.state).toBe("missing");
+    expect(block.rows).toEqual([]);
+    expect(block.note).toContain("目标完成度");
+    expect(block.source?.identifier).toBe("PEN-415");
+  });
+
+  it("shows no numbers when the header contract or a count breaks", () => {
+    const renamed = parseGoalCompletion(doc(GOAL_COMPLETION_REPORT.replace("| 单做完 / 接 |", "| 单 |")), at);
+    expect(renamed.state).toBe("unparsed");
+    expect(renamed.rows).toEqual([]);
+    const garbled = parseGoalCompletion(doc(GOAL_COMPLETION_REPORT.replace("| 81 / 101 |", "| 81 |")), at);
+    expect(garbled.state).toBe("unparsed");
+    expect(garbled.note).toContain("81");
+  });
+
+  it("reports a missing issue or document as stale", () => {
+    expect(parseGoalCompletion(null, at)).toMatchObject({ state: "missing", stale: true, rows: [] });
+    expect(parseGoalCompletion(doc(null), at)).toMatchObject({ state: "missing", stale: true, rows: [] });
+  });
+
+  it("splits only whole-number fractions", () => {
+    expect(parseFraction("8 / 18")).toEqual({ done: 8, total: 18 });
+    expect(parseFraction("不在本仪表盘")).toBeNull();
+    expect(parseFraction("8 / 18（另 1 项）")).toBeNull();
   });
 });
 
@@ -287,7 +359,7 @@ describeEmbeddedPostgres("okr progress service", () => {
       await db.insert(issueDocuments).values({ companyId: company, issueId, documentId, key });
     };
     await attach(older.id, companyId, "report", REPORT.replace("2026-11-29 07:00", "2026-11-28 07:00"), new Date("2026-11-28T07:01:00.000Z"));
-    await attach(latest.id, companyId, "report", REPORT, new Date("2026-11-29T07:01:50.000Z"));
+    await attach(latest.id, companyId, "report", `${REPORT}\n${GOAL_COMPLETION_REPORT.slice(GOAL_COMPLETION_REPORT.indexOf("### 目标完成度"))}`, new Date("2026-11-29T07:01:50.000Z"));
     await attach(lookalike.id, companyId, "report", "| x |\n|---|\n| y |\n", now);
     await attach(foreign.id, otherCompanyId, "report", "foreign", now);
     await attach(o1Daily.id, companyId, "o1-daily", O1_DAILY, new Date("2026-11-29T01:00:00.000Z"));
@@ -309,6 +381,9 @@ describeEmbeddedPostgres("okr progress service", () => {
     expect(report.kaiRequests.state).toBe("ok");
     expect(report.kaiRequests.source?.identifier).toBe("PEN-528");
     expect(report.kaiRequests.openCount).toBe(3);
+    expect(report.goalCompletion.state).toBe("ok");
+    expect(report.goalCompletion.source?.identifier).toBe("PEN-415");
+    expect(report.goalCompletion.rows.map((row) => row.key)).toEqual(["O1", "O2"]);
     expect(report.objectives).toHaveLength(1);
     expect(report.objectives[0]!.keyResults).toEqual([
       expect.objectContaining({ title: "KR2 · 预算调整", ownerName: "HoPG", status: "active" }),
@@ -322,5 +397,7 @@ describeEmbeddedPostgres("okr progress service", () => {
     expect(hidden.o1.source).toBeNull();
     expect(hidden.kaiRequests.state).toBe("missing");
     expect(hidden.kaiRequests.items).toEqual([]);
+    expect(hidden.goalCompletion.state).toBe("missing");
+    expect(hidden.goalCompletion.rows).toEqual([]);
   });
 });

@@ -2,6 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import { CheckCircle2, XCircle } from "lucide-react";
 import type {
   OkrProgressAcquisitionBlock,
+  OkrProgressFraction,
+  OkrProgressGoalCompletionBlock,
+  OkrProgressGoalCompletionRow,
   OkrProgressKaiRequestsBlock,
   OkrProgressObjective,
   OkrProgressPlatformBlock,
@@ -256,6 +259,88 @@ function KaiRequestsBlock({ block }: { block: OkrProgressKaiRequestsBlock }) {
   );
 }
 
+function fraction({ done, total }: OkrProgressFraction): string {
+  return `${done} / ${total}`;
+}
+
+/**
+ * "完成了多少" for one goal (PEN-545), one part per kind of work:
+ * 指标 到线 8 / 18 · 单 做完 81 / 101（非例行 57 / 77，例行 24 / 24）· 近 7 天做完 97、上线 18 · 里程碑 ….
+ * 指标 is left out when the report doesn't measure the goal, 里程碑 when it says 无.
+ */
+export function goalCompletionParts(row: OkrProgressGoalCompletionRow): { label: string; value: string }[] {
+  const split = [
+    row.nonRoutine && `非例行 ${fraction(row.nonRoutine)}`,
+    row.routine && `例行 ${fraction(row.routine)}`,
+  ].filter(Boolean);
+  const recent = [
+    row.done7d != null && `做完 ${row.done7d}`,
+    row.shipped7d != null && `上线 ${row.shipped7d}`,
+  ].filter(Boolean);
+  return [
+    row.metrics && { label: "指标", value: `到线 ${fraction(row.metrics)}` },
+    { label: "单", value: `做完 / 接 ${fraction(row.issues)}${split.length > 0 ? `（${split.join("，")}）` : ""}` },
+    recent.length > 0 && { label: "近 7 天", value: recent.join("、") },
+    row.milestones && { label: "里程碑", value: row.milestones },
+  ].filter((part): part is { label: string; value: string } => Boolean(part));
+}
+
+/** The goal's row in the report's 目标完成度 table, matched by O1/O2. */
+export function goalCompletionRow(
+  block: OkrProgressGoalCompletionBlock,
+  entry: { title: string; objective?: OkrProgressObjective },
+): OkrProgressGoalCompletionRow | null {
+  const key = entry.objective?.key ?? goalTag(entry.title);
+  return block.rows.find((row) => row.key === key) ?? null;
+}
+
+/** First line of a goal block, next to the utilization: how much of the goal's work is done. Yellow when stale or unreadable. */
+function GoalCompletionLine({ block, row, staleAfterHours }: {
+  block: OkrProgressGoalCompletionBlock;
+  row: OkrProgressGoalCompletionRow | null;
+  staleAfterHours: number;
+}) {
+  const ok = block.state === "ok" && row != null;
+  const warn = block.stale || !ok;
+  const why = block.state !== "ok" ? block.note : row == null ? "report 里没有这个目标" : null;
+  return (
+    <div className={cn(blockClass(warn), "space-y-1 py-2")} data-testid="goal-completion">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+        <h4 className="text-xs font-semibold">完成了多少</h4>
+        <span
+          className={cn(
+            "text-(length:--text-nano) tabular-nums",
+            warn ? "font-medium text-amber-700 dark:text-amber-400" : "text-muted-foreground",
+          )}
+          data-testid="goal-completion-read-at"
+        >
+          读数 {okrReadAtLabel(block.readAt)}
+          {block.stale && block.readAt && ` · 过期（超过 ${staleAfterHours}h）`}
+          {block.source && (
+            <>
+              {" · "}
+              <SourceLink source={block.source} />
+            </>
+          )}
+        </span>
+      </div>
+      {ok ? (
+        <p className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs tabular-nums" data-testid="goal-completion-parts">
+          {goalCompletionParts(row).map((part) => (
+            <span key={part.label}>
+              <span className="text-muted-foreground">{part.label}</span> <span className="font-medium">{part.value}</span>
+            </span>
+          ))}
+        </p>
+      ) : (
+        <p className="text-xs font-medium text-amber-700 dark:text-amber-400" data-testid="goal-completion-unavailable">
+          数据不可用{why && `：${why}`}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function KeyResults({ objective }: { objective: OkrProgressObjective }) {
   if (objective.keyResults.length === 0) return null;
   return (
@@ -464,6 +549,13 @@ export function GoalProgressView({ report, okr, okrError = null }: {
                   : "没有负责人，不算团队利用率"}
               </span>
             </div>
+            {okr?.goalCompletion && (
+              <GoalCompletionLine
+                block={okr.goalCompletion}
+                row={goalCompletionRow(okr.goalCompletion, entry)}
+                staleAfterHours={okr.staleAfterHours}
+              />
+            )}
             {entry.team && (
               <TeamUtilization
                 team={entry.team}
