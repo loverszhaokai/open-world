@@ -7,6 +7,7 @@ import type { AdapterExecutionTarget } from "./execution-target.js";
 import type { RuntimeStatusSink } from "./runtime-progress.js";
 import type { AdapterExecutionPhaseSink } from "./execution-phase.js";
 import type { ExecutionContinuationEnvelope, NativeFinalizationResult } from "@paperclipai/shared";
+import type { ContextBreakdown } from "./context-breakdown.js";
 
 export interface AdapterAgent {
   id: string;
@@ -189,6 +190,8 @@ export interface AdapterInvocationMeta {
   env?: Record<string, string>;
   prompt?: string;
   promptMetrics?: Record<string, number>;
+  /** Estimated section sizes only; see `context-breakdown.ts`. */
+  contextBreakdown?: ContextBreakdown;
   context?: Record<string, unknown>;
 }
 

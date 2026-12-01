@@ -64,6 +64,27 @@ describePostgres("heartbeat output through adapter dispatch and finalization", (
     return { finished, entries };
   }
 
+  it("persists estimated context sizes into usageJson without section text", async () => {
+    const secret = "context-breakdown-canary";
+    const f = await seed(async input => {
+      await input.onMeta?.({
+        adapterType, command: "fixture", prompt: `fixture prompt ${secret}`,
+        contextBreakdown: {
+          version: 1, estimated: true, unit: "tokens", method: "cjk1_other3.5", resumedSession: false, skillCount: 4,
+          totalTokens: 0,
+          segments: { instructions: 1200, runtimeSkills: 800, wakePayload: 3000, threadHistory: 1500, other: 500 },
+          chars: { instructions: 4200, runtimeSkills: 2800, wakePayload: 10500, threadHistory: 5250, other: 1750 },
+          wakeText: secret,
+        } as never,
+      });
+    });
+    const { finished } = await execute(f);
+    const breakdown = (finished!.usageJson as Record<string, unknown>).contextBreakdown as Record<string, unknown>;
+    expect(breakdown).toMatchObject({ estimated: true, skillCount: 4, totalTokens: 7000 });
+    expect(breakdown.segments).toEqual({ instructions: 1200, runtimeSkills: 800, wakePayload: 3000, threadHistory: 1500, other: 500 });
+    expect(JSON.stringify(finished!.usageJson)).not.toContain(secret);
+  });
+
   it("redacts stored and live chunks, preserves sequence, and flushes the last output at completion", async () => {
     const secret = "output-test-bearer-canary";
     const f = await seed(async input => {

@@ -45,6 +45,7 @@ import type { providerTraceStore } from "../provider-trace-store.js";
 import type { createAgentIdentityRedactor } from "../agent-identity-redaction.js";
 import type { CurrentUserRedactionOptions } from "../../log-redaction.js";
 import type { AdapterExecutionResult } from "@paperclipai/adapter-utils";
+import type { ContextBreakdown } from "@paperclipai/adapter-utils/context-breakdown";
 import type { getRunLogStore, RunLogHandle } from "../run-log-store.js";
 import type { createHeartbeatRunState, getAdapterSessionCodec } from "./run-state.js";
 import type { EffectiveRunSessionConfigMetadata } from "./workspaces.js";
@@ -87,6 +88,8 @@ interface RunCompletionOutput {
   // Getters in the executor retain output that arrives while finalization awaits I/O.
   readonly stdoutExcerpt: string;
   readonly stderrExcerpt: string;
+  /** Estimated prompt section sizes reported by the adapter, if any. */
+  readonly contextBreakdown?: ContextBreakdown | null;
 }
 
 interface RunCompletionSession {
@@ -609,6 +612,7 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
       billingType: normalizeLedgerBillingType(
         adapterResult.billingType,
       ),
+      ...(output.contextBreakdown ? { contextBreakdown: output.contextBreakdown } : {}),
     };
 
     const persistedResultJson = cancellationResultJson(latestRun ?? run, outcome, mergeHeartbeatRunResultJson(

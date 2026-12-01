@@ -41,7 +41,7 @@ import { agentDisplayAdapterType, getAdapterDisplay } from "../adapters/adapter-
 import { adapterLabels, roleLabels, help } from "../components/agent-config-primitives";
 import { ToggleSwitch } from "@/components/ui/toggle-switch";
 import { useAdapterCapabilities } from "@/adapters/use-adapter-capabilities";
-import { redactCommandText as redactCommandSecretText } from "@paperclipai/adapter-utils";
+import { redactCommandText as redactCommandSecretText, sanitizeContextBreakdown } from "@paperclipai/adapter-utils";
 import { MarkdownEditor } from "../components/MarkdownEditor";
 import { assetsApi } from "../api/assets";
 import { toolsApi } from "../api/tools";
@@ -3449,6 +3449,63 @@ export function RunAccountingMetrics({ run }: { run: HeartbeatRun }) {
   );
 }
 
+const CONTEXT_SEGMENT_LABELS = [
+  ["instructions", "Instructions"],
+  ["runtimeSkills", "Runtime skills"],
+  ["wakePayload", "Wake payload"],
+  ["threadHistory", "Thread history"],
+  ["other", "Other"],
+] as const;
+
+/** Estimated prompt section sizes recorded at prompt build (usageJson.contextBreakdown). */
+export function RunContextBreakdown({ run }: { run: HeartbeatRun }) {
+  const breakdown = sanitizeContextBreakdown(asRecord(run.usageJson)?.contextBreakdown);
+  if (!breakdown) return null;
+  const total = breakdown.totalTokens;
+  return (
+    <div className="border-t border-border px-4 py-3 space-y-2" data-testid="run-context-breakdown">
+      <div className="flex flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground">
+        <span className="font-medium text-foreground">Prompt context</span>
+        <span>estimated · ~{formatTokens(total)} tokens</span>
+        {breakdown.resumedSession && <span>· resumed session (earlier turns not counted)</span>}
+      </div>
+      {total > 0 && (
+        <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-muted">
+          {CONTEXT_SEGMENT_LABELS.map(([key], index) => {
+            const tokens = breakdown.segments[key];
+            if (tokens <= 0) return null;
+            return (
+              <div
+                key={key}
+                className="h-full"
+                style={{ width: `${(tokens / total) * 100}%`, opacity: 1 - index * 0.17, backgroundColor: "currentColor" }}
+                title={`${key}: ~${formatTokens(tokens)}`}
+              />
+            );
+          })}
+        </div>
+      )}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-x-4 gap-y-2 tabular-nums">
+        {CONTEXT_SEGMENT_LABELS.map(([key, label]) => {
+          const tokens = breakdown.segments[key];
+          return (
+            <div key={key}>
+              <div className="text-xs text-muted-foreground">
+                {label}
+                {key === "runtimeSkills" && breakdown.skillCount > 0 ? ` (${breakdown.skillCount})` : ""}
+              </div>
+              <div className="text-sm font-medium font-mono">
+                ~{formatTokens(tokens)}
+                {total > 0 && <span className="ml-1 text-xs text-muted-foreground">{Math.round((tokens / total) * 100)}%</span>}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function RunDetail({ run: initialRun, agentRouteId, adapterType, adapterConfig }: { run: HeartbeatRun; agentRouteId: string; adapterType: string; adapterConfig: Record<string, unknown> }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -3890,6 +3947,8 @@ function RunDetail({ run: initialRun, agentRouteId, adapterType, adapterConfig }
 
           <RunAccountingMetrics run={run} />
         </div>
+
+        <RunContextBreakdown run={run} />
 
         {/* Collapsible session row */}
         {hasSession && (
