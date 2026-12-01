@@ -68,6 +68,7 @@ import {
   getIssuePresenceInActiveInboxCaches,
   removeIssueFromInboxCaches,
   restoreIssueToInboxCaches,
+  setIssuesUnreadInInboxCaches,
   snapshotInboxIssueCaches,
   type InboxIssueCacheSnapshot,
   useLocalInboxArchiveIssueIds,
@@ -2023,13 +2024,15 @@ function StreamlinedInbox({
 
   const markReadMutation = useMutation({
     mutationFn: (id: string) => issuesApi.markRead(id),
-    onMutate: (id) => {
+    onMutate: async (id) => {
       setFadingOutIssues((prev) => new Set(prev).add(id));
-    },
-    onSuccess: () => {
-      invalidateInboxIssueQueryCaches();
+      if (!selectedCompanyId) return;
+      // A poll already in flight would land the stale unread flag back.
+      await cancelInboxIssueQueries(queryClient, selectedCompanyId);
+      setIssuesUnreadInInboxCaches(queryClient, selectedCompanyId, [id], false);
     },
     onSettled: (_data, _error, id) => {
+      invalidateInboxIssueQueryCaches();
       setTimeout(() => {
         setFadingOutIssues((prev) => {
           const next = new Set(prev);
@@ -2044,17 +2047,18 @@ function StreamlinedInbox({
     mutationFn: async (issueIds: string[]) => {
       await Promise.all(issueIds.map((issueId) => issuesApi.markRead(issueId)));
     },
-    onMutate: (issueIds) => {
+    onMutate: async (issueIds) => {
       setFadingOutIssues((prev) => {
         const next = new Set(prev);
         for (const issueId of issueIds) next.add(issueId);
         return next;
       });
-    },
-    onSuccess: () => {
-      invalidateInboxIssueQueryCaches();
+      if (!selectedCompanyId) return;
+      await cancelInboxIssueQueries(queryClient, selectedCompanyId);
+      setIssuesUnreadInInboxCaches(queryClient, selectedCompanyId, issueIds, false);
     },
     onSettled: (_data, _error, issueIds) => {
+      invalidateInboxIssueQueryCaches();
       setTimeout(() => {
         setFadingOutIssues((prev) => {
           const next = new Set(prev);
@@ -2067,7 +2071,12 @@ function StreamlinedInbox({
 
   const markUnreadMutation = useMutation({
     mutationFn: (id: string) => issuesApi.markUnread(id),
-    onSuccess: () => {
+    onMutate: async (id) => {
+      if (!selectedCompanyId) return;
+      await cancelInboxIssueQueries(queryClient, selectedCompanyId);
+      setIssuesUnreadInInboxCaches(queryClient, selectedCompanyId, [id], true);
+    },
+    onSettled: () => {
       invalidateInboxIssueQueryCaches();
     },
   });
