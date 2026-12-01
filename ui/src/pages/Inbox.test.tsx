@@ -116,8 +116,10 @@ vi.mock("../context/BreadcrumbContext", () => ({
   useBreadcrumbs: () => ({ setBreadcrumbs: vi.fn() }),
 }));
 
+const toastMocks = vi.hoisted(() => ({ pushToast: vi.fn() }));
+
 vi.mock("../context/ToastContext", () => ({
-  useToastActions: () => ({ pushToast: vi.fn() }),
+  useToastActions: () => ({ pushToast: toastMocks.pushToast }),
 }));
 
 vi.mock("../context/DialogContext", () => ({
@@ -1545,6 +1547,7 @@ describe("Inbox inline row edits", () => {
   beforeEach(() => {
     localStorage.clear();
     resetInboxApiMocks();
+    toastMocks.pushToast.mockReset();
     routerMock.location.pathname = "/inbox/mine";
     apiMocks.agentsList.mockResolvedValue(agents);
     localStorage.setItem(
@@ -1683,6 +1686,74 @@ describe("Inbox inline row edits", () => {
         expect(queryClient.getQueryState(queryKeys.issues.detail(issue.id))?.isInvalidated).toBe(true);
       });
       expect(routerMock.navigate).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+      queryClient.clear();
+    }
+  });
+
+  async function openStatusPicker(currentLabel: string) {
+    const trigger = await vi.waitFor(() => {
+      const button = container.querySelector<HTMLButtonElement>(
+        `button[aria-label="Change status (current: ${currentLabel})"]`,
+      );
+      expect(button).not.toBeNull();
+      return button!;
+    });
+    openPicker(trigger);
+    await vi.waitFor(() => expect(document.body.querySelector("[data-radix-popper-content-wrapper]")).not.toBeNull());
+  }
+
+  it("marks a task done from the row icon: status updates in place, task not opened (PEN-619)", async () => {
+    const issue = createIssue({ title: "Finish from inbox", status: "todo" });
+    const finished = { ...issue, status: "done" as const };
+    apiMocks.issuesList.mockResolvedValue([issue]);
+    apiMocks.issuesUpdate.mockImplementation(async () => {
+      apiMocks.issuesList.mockResolvedValue([finished]);
+      return finished;
+    });
+    const { queryClient, root } = await renderInbox(issue);
+    try {
+      await openStatusPicker("Todo");
+      await clickPortalButton("Done");
+      expect(apiMocks.issuesUpdate).toHaveBeenCalledWith(issue.id, { status: "done" });
+      // Mine lists done tasks, so the row stays and shows the new status; no undo toast.
+      await vi.waitFor(() => {
+        expect(container.querySelector('button[aria-label="Change status (current: Done)"]')).not.toBeNull();
+      });
+      expect(container.textContent).toContain("Finish from inbox");
+      expect(toastMocks.pushToast).not.toHaveBeenCalled();
+      expect(routerMock.navigate).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+      queryClient.clear();
+    }
+  });
+
+  it("offers an undo toast when the new status drops the row out of the tab (PEN-619)", async () => {
+    const issue = createIssue({ title: "Cancel from inbox", status: "todo" });
+    apiMocks.issuesList.mockResolvedValue([issue]);
+    apiMocks.issuesUpdate.mockImplementation(async (_id: string, data: { status: Issue["status"] }) => {
+      // The inbox query never returns cancelled tasks.
+      apiMocks.issuesList.mockResolvedValue(data.status === "cancelled" ? [] : [{ ...issue, status: data.status }]);
+      return { ...issue, status: data.status };
+    });
+    const { queryClient, root } = await renderInbox(issue);
+    try {
+      await openStatusPicker("Todo");
+      await clickPortalButton("Cancelled");
+      expect(apiMocks.issuesUpdate).toHaveBeenCalledWith(issue.id, { status: "cancelled" });
+      await vi.waitFor(() => expect(toastMocks.pushToast).toHaveBeenCalledTimes(1));
+      const toast = toastMocks.pushToast.mock.calls[0]![0];
+      expect(toast.title).toBe(`${issue.identifier} moved to Cancelled`);
+      expect(toast.action.label).toBe("Undo");
+      expect(routerMock.navigate).not.toHaveBeenCalled();
+
+      await act(async () => toast.action.onClick());
+      expect(apiMocks.issuesUpdate).toHaveBeenLastCalledWith(issue.id, { status: "todo" });
+      await vi.waitFor(() => {
+        expect(container.querySelector('button[aria-label="Change status (current: Todo)"]')).not.toBeNull();
+      });
     } finally {
       act(() => root.unmount());
       queryClient.clear();

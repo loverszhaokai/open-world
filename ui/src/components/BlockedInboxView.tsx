@@ -1,5 +1,5 @@
 import { AgentIdentity } from "@/components/AgentIdentity";
-import { useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2 } from "lucide-react";
 import type { Issue } from "@paperclipai/shared";
@@ -44,6 +44,8 @@ interface BlockedInboxViewProps {
   showIdentifierColumn: boolean;
   showUpdatedColumn: boolean;
   presentation?: IssueRowPresentation;
+  /** Inline status edit from the row status icon; without it the icon is display-only. */
+  onStatusChange?: (issue: Issue, status: string) => void;
 }
 
 const BLOCKED_LIST_LIMIT = 200;
@@ -66,6 +68,7 @@ export function BlockedInboxView({
   showIdentifierColumn,
   showUpdatedColumn,
   presentation = "legacy",
+  onStatusChange,
 }: BlockedInboxViewProps) {
   const [collapsedVariants, setCollapsedVariants] = useState<Set<string>>(() => new Set());
 
@@ -231,6 +234,7 @@ export function BlockedInboxView({
               showIdentifierColumn={showIdentifierColumn}
               showUpdatedColumn={showUpdatedColumn}
               presentation={presentation}
+              onStatusChange={onStatusChange}
             />
           ))
         ) : (
@@ -261,6 +265,7 @@ export function BlockedInboxView({
                         showIdentifierColumn={showIdentifierColumn}
                         showUpdatedColumn={showUpdatedColumn}
                         presentation={presentation}
+                        onStatusChange={onStatusChange}
                       />
                     ))}
                   </div>
@@ -286,6 +291,7 @@ interface BlockedInboxRowProps {
   showIdentifierColumn: boolean;
   showUpdatedColumn: boolean;
   presentation: IssueRowPresentation;
+  onStatusChange?: (issue: Issue, status: string) => void;
 }
 
 function resolveOwnerName(
@@ -316,6 +322,7 @@ function BlockedInboxRow({
   showIdentifierColumn,
   showUpdatedColumn,
   presentation,
+  onStatusChange,
 }: BlockedInboxRowProps) {
   const { label: ownerName, isAgent } = resolveOwnerName(row, agentNameById, userLabelById);
   const stoppedAge = formatStoppedAge(row.attention.stoppedSinceAt);
@@ -323,6 +330,12 @@ function BlockedInboxRow({
     isLive: liveIssueIds.has(row.issue.id),
     loadedSubtreeLiveCount: subtreeLiveCounts.get(row.issue.id) ?? 0,
   });
+
+  // Same behavior as the task list: the icon opens the status picker and the click
+  // never reaches the row link.
+  const statusIcon = (
+    <BlockedRowStatusIcon issue={row.issue} blockerAttention={blockerAttention} onStatusChange={onStatusChange} />
+  );
 
   const desktopTrailing = (
     <span className="flex shrink-0 items-center gap-3 text-xs">
@@ -376,21 +389,21 @@ function BlockedInboxRow({
       showDivider={presentation === "legacy"}
       statusSlot={presentation === "task"
         ? showStatusColumn
-          ? <StatusIcon status={row.issue.status} blockerAttention={blockerAttention} />
+          ? statusIcon
           : <span className="inline-flex size-4" aria-hidden="true" />
         : undefined}
       showIdentifier={presentation === "task" ? showIdentifierColumn : undefined}
       desktopMetaLeading={presentation === "legacy" ? (
         <BlockedRowDesktopMeta
           row={row}
-          blockerAttention={blockerAttention}
+          statusIcon={statusIcon}
           showStatusColumn={showStatusColumn}
           showIdentifierColumn={showIdentifierColumn}
         />
       ) : undefined}
       mobileLeading={
         <span className="flex shrink-0 items-center gap-1.5 pt-px">
-          <StatusIcon status={row.issue.status} blockerAttention={blockerAttention} />
+          {statusIcon}
         </span>
       }
       titleSuffix={
@@ -408,21 +421,42 @@ function BlockedInboxRow({
   );
 }
 
+function BlockedRowStatusIcon({
+  issue,
+  blockerAttention,
+  onStatusChange,
+}: {
+  issue: Issue;
+  blockerAttention: Issue["blockerAttention"] | null;
+  onStatusChange?: (issue: Issue, status: string) => void;
+}) {
+  if (!onStatusChange) return <StatusIcon status={issue.status} blockerAttention={blockerAttention} />;
+  return (
+    <span className="inline-flex items-center" onClick={(e) => { e.preventDefault(); e.stopPropagation(); }}>
+      <StatusIcon
+        status={issue.status}
+        blockerAttention={blockerAttention}
+        onChange={(status) => onStatusChange(issue, status)}
+      />
+    </span>
+  );
+}
+
 function BlockedRowDesktopMeta({
   row,
-  blockerAttention,
+  statusIcon,
   showStatusColumn,
   showIdentifierColumn,
 }: {
   row: BlockedInboxIssueRow;
-  blockerAttention: Issue["blockerAttention"] | null;
+  statusIcon: ReactNode;
   showStatusColumn: boolean;
   showIdentifierColumn: boolean;
 }) {
   const identifier = row.issue.identifier ?? row.issue.id.slice(0, 8);
   return (
     <span className="hidden shrink-0 items-center gap-2 sm:inline-flex">
-      {showStatusColumn ? <StatusIcon status={row.issue.status} blockerAttention={blockerAttention} /> : null}
+      {showStatusColumn ? statusIcon : null}
       {showIdentifierColumn ? <span className="font-mono text-xs text-muted-foreground">{identifier}</span> : null}
     </span>
   );

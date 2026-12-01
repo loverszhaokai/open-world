@@ -92,7 +92,8 @@ import { SwipeToArchive } from "../components/SwipeToArchive";
 import { useStreamlinedUiEnabled } from "../hooks/useStreamlinedUiEnabled";
 import { Inbox as LegacyInbox } from "./LegacyInbox";
 
-import { StatusIcon } from "../components/StatusIcon";
+import { StatusIcon, statusLabel } from "../components/StatusIcon";
+import { inboxRowStaysVisibleAfterStatusChange, type InboxInlineStatusScope } from "../lib/inbox-inline-status";
 import { IssueAssigneeInlinePicker } from "../components/IssueAssigneeInlinePicker";
 import { cn, projectUrl } from "../lib/utils";
 import { StatusBadge } from "../components/StatusBadge";
@@ -2107,6 +2108,31 @@ function StreamlinedInbox({
     },
   });
 
+  // If the new status drops the row out of the current tab, say so and offer an
+  // undo instead of letting the row silently vanish on the next refetch.
+  const changeIssueStatusInline = useCallback(
+    (issue: Issue, status: string, scope: InboxInlineStatusScope) => {
+      if (status === issue.status) return;
+      const previousStatus = issue.status;
+      const staysVisible = inboxRowStaysVisibleAfterStatusChange(status, scope, issueFilters.statuses);
+      updateIssueMutation.mutate({ issue, data: { status } }, {
+        onSuccess: () => {
+          if (staysVisible) return;
+          pushToast({
+            title: `${issue.identifier ?? "Task"} moved to ${statusLabel(status)}`,
+            body: "It no longer shows in this view.",
+            tone: "info",
+            action: {
+              label: "Undo",
+              onClick: () => updateIssueMutation.mutate({ issue, data: { status: previousStatus } }),
+            },
+          });
+        },
+      });
+    },
+    [issueFilters.statuses, pushToast, updateIssueMutation],
+  );
+
   const handleMarkNonIssueRead = useCallback((key: string) => {
     setFadingNonIssueItems((prev) => new Set(prev).add(key));
     markItemRead(key);
@@ -2831,6 +2857,7 @@ function StreamlinedInbox({
           showIdentifierColumn={visibleIssueColumnSet.has("id") && availableIssueColumnSet.has("id")}
           showUpdatedColumn={visibleIssueColumnSet.has("updated") && availableIssueColumnSet.has("updated")}
           presentation={streamlinedUiEnabled ? "task" : "legacy"}
+          onStatusChange={(issue, status) => changeIssueStatusInline(issue, status, "blocked")}
         />
         </div>
       ) : null}
@@ -2917,7 +2944,7 @@ function StreamlinedInbox({
                         externalConversationState={issue.externalConversationState}
                         blockerAttention={blockerAttention}
                         size="md"
-                        onChange={(status) => updateIssueMutation.mutate({ issue, data: { status } })}
+                        onChange={(status) => changeIssueStatusInline(issue, status, "inbox")}
                       />
                     </span>
                   );
