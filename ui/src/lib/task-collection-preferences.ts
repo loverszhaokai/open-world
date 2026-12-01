@@ -2,6 +2,13 @@ export const TASK_COLLECTION_PREFERENCES_CHANGED = "paperclip:task-collection-pr
 
 export const TASK_COLLECTION_PREFERENCES_VERSION = 1 as const;
 
+/**
+ * Bumped when a collection's default columns change. Envelopes saved before
+ * the field existed count as revision 1, so `upgradeColumns` can tell a stored
+ * old default apart from a choice the user made after the change.
+ */
+export const TASK_COLLECTION_COLUMNS_REVISION = 2;
+
 type StorageLike = Pick<Storage, "getItem" | "setItem">;
 
 export interface TaskCollectionPreferenceEnvelope<TViewState, TColumn extends string> {
@@ -11,6 +18,7 @@ export interface TaskCollectionPreferenceEnvelope<TViewState, TColumn extends st
   viewState: TViewState;
   viewStateSource?: "stored" | "default";
   columns: TColumn[];
+  columnsRevision?: number;
 }
 
 export interface TaskCollectionPreferenceLocation {
@@ -27,6 +35,7 @@ export interface LoadTaskCollectionPreferenceOptions<TViewState, TColumn extends
   defaultColumns: TColumn[];
   normalizeViewState: (value: unknown) => TViewState;
   normalizeColumns: (value: unknown) => TColumn[];
+  upgradeColumns?: (columns: TColumn[], storedRevision: number) => TColumn[];
 }
 
 function browserStorage(): StorageLike | null {
@@ -77,6 +86,7 @@ export function saveTaskCollectionPreferences<TViewState, TColumn extends string
     viewState: value.viewState,
     viewStateSource: value.viewStateSource ?? "stored",
     columns: value.columns,
+    columnsRevision: TASK_COLLECTION_COLUMNS_REVISION,
   };
 
   try {
@@ -103,6 +113,7 @@ export function loadTaskCollectionPreferences<TViewState, TColumn extends string
   defaultColumns,
   normalizeViewState,
   normalizeColumns,
+  upgradeColumns,
   ...location
 }: LoadTaskCollectionPreferenceOptions<TViewState, TColumn>): {
   viewState: TViewState;
@@ -114,11 +125,16 @@ export function loadTaskCollectionPreferences<TViewState, TColumn extends string
     return { viewState: defaultViewState, columns: defaultColumns, migrated: false, source: "default" };
   }
 
+  const upgradeStoredColumns = (columns: TColumn[], storedRevision: number) =>
+    upgradeColumns && storedRevision < TASK_COLLECTION_COLUMNS_REVISION
+      ? upgradeColumns(columns, storedRevision)
+      : columns;
+
   const current = parseStoredJson(storage, taskCollectionPreferencesStorageKey(location));
   if (isCurrentEnvelope<TViewState, TColumn>(current, location)) {
     return {
       viewState: normalizeViewState(current.viewState),
-      columns: normalizeColumns(current.columns),
+      columns: upgradeStoredColumns(normalizeColumns(current.columns), current.columnsRevision ?? 1),
       migrated: false,
       source: current.viewStateSource === "default" ? "default" : "current",
     };
@@ -129,7 +145,7 @@ export function loadTaskCollectionPreferences<TViewState, TColumn extends string
   const hasLegacyState = legacyView !== null || legacyColumns !== null;
   const preferences = {
     viewState: legacyView === null ? defaultViewState : normalizeViewState(legacyView),
-    columns: legacyColumns === null ? defaultColumns : normalizeColumns(legacyColumns),
+    columns: legacyColumns === null ? defaultColumns : upgradeStoredColumns(normalizeColumns(legacyColumns), 1),
   };
 
   if (hasLegacyState) {

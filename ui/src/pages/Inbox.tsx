@@ -92,7 +92,7 @@ import { useStreamlinedUiEnabled } from "../hooks/useStreamlinedUiEnabled";
 import { Inbox as LegacyInbox } from "./LegacyInbox";
 
 import { StatusIcon } from "../components/StatusIcon";
-import { cn } from "../lib/utils";
+import { cn, projectUrl } from "../lib/utils";
 import { StatusBadge } from "../components/StatusBadge";
 import { approvalLabel, defaultTypeIcon, typeIcon } from "../components/ApprovalPayload";
 import { timeAgo } from "../lib/timeAgo";
@@ -149,6 +149,7 @@ import {
   loadInboxNesting,
   loadInboxWorkItemGroupBy,
   normalizeInboxIssueColumns,
+  upgradeStoredInboxIssueColumns,
   resolveInboxNestingEnabled,
   shouldResetInboxWorkspaceGrouping,
   resolveIssueWorkspaceName,
@@ -259,6 +260,7 @@ function loadInboxCollectionPreferences(companyId: string | null | undefined) {
     normalizeColumns: (value) => Array.isArray(value)
       ? normalizeInboxIssueColumns(value)
       : DEFAULT_INBOX_ISSUE_COLUMNS,
+    upgradeColumns: upgradeStoredInboxIssueColumns,
   });
 }
 
@@ -2989,6 +2991,7 @@ function StreamlinedInbox({
                             columns={streamlinedUiEnabled ? visibleTaskDataColumns : visibleTrailingIssueColumns}
                             projectName={project?.name ?? null}
                             projectColor={project?.color ?? null}
+                            onOpenProject={project && issue.projectId ? () => navigate(projectUrl({ id: issue.projectId!, name: project.name })) : undefined}
                             workspaceName={resolveIssueWorkspaceName(issue, {
                               executionWorkspaceById,
                               projectWorkspaceById,
