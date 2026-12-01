@@ -34,6 +34,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type ComponentProps,
   type DragEvent,
   type ReactNode,
   type Ref,
@@ -236,6 +237,10 @@ import {
   IssueProperties,
   type IssuePropertiesDocumentDeepLink,
 } from "../components/IssueProperties";
+import {
+  AssigneePickerOptions,
+  type AssigneeSelection,
+} from "../components/issue-properties";
 import { TaskSidePanel, type TaskSidePanelProps } from "../components/task-side-panel";
 import { SidePanelToggleButton } from "../components/side-panel";
 import {
@@ -725,6 +730,62 @@ function attributionInitials(name: string): string {
   return name.slice(0, 2).toUpperCase();
 }
 
+function AttributionAvatarFace({
+  actor,
+  size,
+}: {
+  actor: AttributionActor;
+  size: "xs" | "sm";
+}) {
+  if (actor.kind === "agent") {
+    return <AgentAvatar agent={actor} size={size === "xs" ? 20 : 32} />;
+  }
+  return (
+    <Avatar
+      size={size}
+      className={size === "xs" ? "ring-2 ring-background" : "ring-1 ring-background/30"}
+    >
+      {actor.avatarUrl ? <AvatarImage src={actor.avatarUrl} alt="" /> : null}
+      <AvatarFallback>{attributionInitials(actor.name)}</AvatarFallback>
+    </Avatar>
+  );
+}
+
+function AttributionTooltipContent({
+  label,
+  actor,
+  via,
+}: {
+  label: "Assignee" | "Originating";
+  actor: AttributionActor;
+  via?: string | null;
+}) {
+  return (
+    <TooltipContent side="top" sideOffset={6} className="px-2 py-1.5">
+      <div
+        className="flex items-center gap-2"
+        data-testid={`issue-${label.toLowerCase()}-tooltip`}
+      >
+        <AttributionAvatarFace actor={actor} size="sm" />
+        <div className="min-w-0">
+          <div className="text-(length:--text-nano) font-medium uppercase leading-none text-background/70">
+            {label}
+          </div>
+          <div className="max-w-48 truncate text-xs font-medium leading-4 text-background">
+            {actor.name}
+          </div>
+          {via ? (
+            <div className="max-w-48 truncate text-(length:--text-nano) leading-3 text-background/60">
+              via {via}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </TooltipContent>
+  );
+}
+
+/** Read-only avatar: the originator can't be changed, so no hover or pointer. */
 function AttributionAvatar({
   label,
   actor,
@@ -737,47 +798,113 @@ function AttributionAvatar({
   const accessibleLabel = via
     ? `${label}: ${actor.name} · via ${via}`
     : `${label}: ${actor.name}`;
-  const testIdLabel = label.toLowerCase();
 
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <span aria-label={accessibleLabel} data-testid={`issue-${testIdLabel}-avatar`}>
-          {actor.kind === "agent" ? <AgentAvatar agent={actor} size={20} /> : (
-            <Avatar size="xs" className="ring-2 ring-background">
-              {actor.avatarUrl ? <AvatarImage src={actor.avatarUrl} alt="" /> : null}
-              <AvatarFallback>{attributionInitials(actor.name)}</AvatarFallback>
-            </Avatar>
-          )}
+        <span
+          aria-label={accessibleLabel}
+          data-testid={`issue-${label.toLowerCase()}-avatar`}
+          className="cursor-default"
+        >
+          <AttributionAvatarFace actor={actor} size="xs" />
         </span>
       </TooltipTrigger>
-      <TooltipContent side="top" sideOffset={6} className="px-2 py-1.5">
-        <div
-          className="flex items-center gap-2"
-          data-testid={`issue-${testIdLabel}-tooltip`}
-        >
-          {actor.kind === "agent" ? <AgentAvatar agent={actor} size={32} /> : (
-            <Avatar size="sm" className="ring-1 ring-background/30">
-              {actor.avatarUrl ? <AvatarImage src={actor.avatarUrl} alt="" /> : null}
-              <AvatarFallback>{attributionInitials(actor.name)}</AvatarFallback>
-            </Avatar>
-          )}
-          <div className="min-w-0">
-            <div className="text-(length:--text-nano) font-medium uppercase leading-none text-background/70">
-              {label}
-            </div>
-            <div className="max-w-48 truncate text-xs font-medium leading-4 text-background">
-              {actor.name}
-            </div>
-            {via ? (
-              <div className="max-w-48 truncate text-(length:--text-nano) leading-3 text-background/60">
-                via {via}
-              </div>
-            ) : null}
-          </div>
-        </div>
-      </TooltipContent>
+      <AttributionTooltipContent label={label} actor={actor} via={via} />
     </Tooltip>
+  );
+}
+
+export type IssueAssigneePickerProps = {
+  agents: Agent[] | undefined;
+  users: ComponentProps<typeof AssigneePickerOptions>["users"];
+  currentUserId: string | null | undefined;
+  companyId: string | null | undefined;
+  hasActiveRun: boolean;
+  onChange: (next: AssigneeSelection) => void;
+};
+
+/**
+ * Assignee avatar under the task title. Clicking it opens the same picker as
+ * the properties panel's Assignee row and saves through the same update; with
+ * no assignee it shows a dashed "+ Assignee" placeholder instead.
+ */
+function AssigneeAvatarPicker({
+  issue,
+  actor,
+  picker,
+}: {
+  issue: Issue;
+  actor: AttributionActor | null;
+  picker: IssueAssigneePickerProps;
+}) {
+  const [open, setOpen] = useState(false);
+  const content = (
+    <PopoverContent className="p-1 w-52" align="start" collisionPadding={16}>
+      <AssigneePickerOptions
+        agents={picker.agents}
+        users={picker.users}
+        currentUserId={picker.currentUserId}
+        companyId={picker.companyId}
+        requesterUserId={issue.createdByUserId}
+        selectedAgentId={issue.assigneeAgentId}
+        selectedUserId={issue.assigneeUserId}
+        hasActiveRun={picker.hasActiveRun}
+        onApply={(next) => {
+          setOpen(false);
+          picker.onChange(next);
+        }}
+        onDismiss={() => setOpen(false)}
+      />
+    </PopoverContent>
+  );
+
+  if (!actor) {
+    return (
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            aria-label="Set assignee"
+            data-testid="issue-assignee-placeholder"
+            className={cn(
+              "inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 rounded-full border border-dashed border-muted-foreground/50 pl-1 pr-1.5 text-xs text-muted-foreground transition-colors",
+              "hover:border-foreground/40 hover:bg-accent/50 hover:text-foreground",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            )}
+          >
+            <Plus className="h-3 w-3" aria-hidden />
+            Assignee
+          </button>
+        </PopoverTrigger>
+        {content}
+      </Popover>
+    );
+  }
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              aria-label={`Assignee: ${actor.name}`}
+              data-testid="issue-assignee-avatar"
+              className={cn(
+                "relative inline-flex cursor-pointer rounded-full transition-shadow",
+                "hover:z-10 hover:ring-2 hover:ring-primary/50",
+                "focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              )}
+            >
+              <AttributionAvatarFace actor={actor} size="xs" />
+            </button>
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <AttributionTooltipContent label="Assignee" actor={actor} />
+      </Tooltip>
+      {content}
+    </Popover>
   );
 }
 
@@ -786,6 +913,7 @@ function IssueAttributionByline({
   agentMap,
   userProfileMap,
   userLabelMap,
+  assigneePicker,
 }: {
   issue: Issue;
   agentMap: Map<string, Agent>;
@@ -794,6 +922,7 @@ function IssueAttributionByline({
     import("../lib/company-members").CompanyUserProfile
   >;
   userLabelMap: ReadonlyMap<string, string>;
+  assigneePicker: IssueAssigneePickerProps;
 }) {
   const assignee: AttributionActor | null = issue.assigneeAgentId
     ? {
@@ -838,26 +967,32 @@ function IssueAttributionByline({
     originatingActor?.kind === "user" && originatingActor.viaAgentId
       ? (agentMap.get(originatingActor.viaAgentId)?.name ?? "Unknown agent")
       : null;
-  if (!assignee && !originator) return null;
 
   return (
     <TooltipProvider>
-      <AvatarGroup
-        className="-space-x-1.5"
-        aria-label="Task people"
-        data-testid="issue-attribution-avatar-stack"
-      >
-        {assignee ? (
-          <AttributionAvatar label="Assignee" actor={assignee} />
-        ) : null}
-        {originator ? (
-          <AttributionAvatar
-            label="Originating"
-            actor={originator}
-            via={originatorVia}
-          />
-        ) : null}
-      </AvatarGroup>
+      {/* No assignee: the dashed placeholder sits beside the stack rather than
+          overlapping the originator avatar. */}
+      {!assignee ? (
+        <AssigneeAvatarPicker issue={issue} actor={null} picker={assigneePicker} />
+      ) : null}
+      {assignee || originator ? (
+        <AvatarGroup
+          className="-space-x-1.5"
+          aria-label="Task people"
+          data-testid="issue-attribution-avatar-stack"
+        >
+          {assignee ? (
+            <AssigneeAvatarPicker issue={issue} actor={assignee} picker={assigneePicker} />
+          ) : null}
+          {originator ? (
+            <AttributionAvatar
+              label="Originating"
+              actor={originator}
+              via={originatorVia}
+            />
+          ) : null}
+        </AvatarGroup>
+      ) : null}
     </TooltipProvider>
   );
 }
@@ -7458,6 +7593,14 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
           agentMap={agentMap}
           userProfileMap={userProfileMap}
           userLabelMap={userLabelMap}
+          assigneePicker={{
+            agents,
+            users: companyMembers?.users,
+            currentUserId,
+            companyId: issue.companyId ?? selectedCompanyId,
+            hasActiveRun: resolvedHasActiveRun,
+            onChange: (next) => updateIssue.mutate(next),
+          }}
         />
 
         {!streamlinedTaskDetailEnabled && (issue.labels ?? []).length > 0 && (

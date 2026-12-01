@@ -41,8 +41,6 @@ import { useProjectOrder } from "../../hooks/useProjectOrder";
 import {
   getRecentAssigneeIds,
   sortAgentsByRecency,
-  trackRecentAssignee,
-  trackRecentAssigneeUser,
 } from "../../lib/recent-assignees";
 import { formatAssigneeUserLabel, formatUserLabel } from "../../lib/assignees";
 import { buildExecutionPolicy, stageParticipantValues } from "../../lib/issue-execution-policy";
@@ -86,12 +84,7 @@ import { IssuePropertiesPlansTab } from "./IssuePropertiesPlansTab";
 import { IssuePropertiesArtifactsTab } from "./IssuePropertiesArtifactsTab";
 import { User, ArrowUpRight, Plus, X, GitBranch, FolderOpen, HardDrive, Check, Clock, RotateCcw, Loader2, CheckCircle2, ArchiveRestore, ChevronLeft } from "lucide-react";
 import { InlineEntitySelector, type InlineEntityOption } from "../InlineEntitySelector";
-import {
-  AssigneeRunningBanner,
-  InterruptAssignConfirm,
-  type HandoffChipResolvers,
-} from "../interrupt-handoff/InterruptHandoffViews";
-import { describeReassignInterrupt } from "../../lib/interrupt-handoff";
+import { AssigneePickerOptions } from "./assignee-picker-options";
 import {
   buildWorkspaceRuntimeControlSections,
   WorkspaceRuntimeQuickControls,
@@ -357,15 +350,6 @@ export function IssueProperties({
     });
   }, [documentDeepLink]);
   const [assigneeOpen, setAssigneeOpen] = useState(false);
-  const [assigneeSearch, setAssigneeSearch] = useState("");
-  /** When a run is live, a selection is staged here until the operator confirms
-   * the interrupt rather than applying it immediately. */
-  const [pendingAssignee, setPendingAssignee] = useState<{
-    assigneeAgentId: string | null;
-    assigneeUserId: string | null;
-    label: string;
-    track?: () => void;
-  } | null>(null);
   const [projectOpen, setProjectOpen] = useState(false);
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   const [workspacePickerStep, setWorkspacePickerStep] = useState<"mode" | "reuse">("mode");
@@ -959,56 +943,6 @@ export function IssueProperties({
     originatingActor?.kind === "user" && originatingActor.viaAgentId
       ? agentName(originatingActor.viaAgentId) ?? originatingActor.viaAgentId.slice(0, 8)
       : null;
-  const selectedAssigneeValue = issue.assigneeAgentId
-    ? `agent:${issue.assigneeAgentId}`
-    : issue.assigneeUserId
-      ? `user:${issue.assigneeUserId}`
-      : "";
-
-  // --- Interrupt-handoff clarity for the assignee picker (design surface 2) ---
-  const handoffResolvers: HandoffChipResolvers = useMemo(
-    () => ({
-      agentMap: new Map((agents ?? []).map((agent) => [agent.id, agent])),
-      resolveUserLabel: (id) => userLabel(id),
-    }),
-    // userLabel closes over userLabelMap + currentUserId, both reflected here.
-    [agents, userLabelMap, currentUserId],
-  );
-  const reassignInterruptCopy = useMemo(
-    () => describeReassignInterrupt({ runningAgentName: assignee?.name ?? null }),
-    [assignee?.name],
-  );
-  const closeAssigneePicker = () => {
-    setAssigneeOpen(false);
-    setAssigneeSearch("");
-    setPendingAssignee(null);
-  };
-  const applyAssignee = (next: { assigneeAgentId: string | null; assigneeUserId: string | null }, track?: () => void) => {
-    track?.();
-    onUpdate(next);
-    closeAssigneePicker();
-  };
-  /** Apply a selection immediately, or stage it for confirmation while a run is live. */
-  const selectAssignee = (
-    next: { assigneeAgentId: string | null; assigneeUserId: string | null },
-    label: string,
-    track?: () => void,
-  ) => {
-    const nextValue = next.assigneeAgentId
-      ? `agent:${next.assigneeAgentId}`
-      : next.assigneeUserId
-        ? `user:${next.assigneeUserId}`
-        : "";
-    if (nextValue === selectedAssigneeValue) {
-      closeAssigneePicker();
-      return;
-    }
-    if (hasActiveRun) {
-      setPendingAssignee({ ...next, label, track });
-      return;
-    }
-    applyAssignee(next, track);
-  };
   const updateExecutionPolicy = (nextReviewers: string[], nextApprovers: string[]) => {
     if (!policyAvailable) return;
     onUpdate({
@@ -1726,152 +1660,6 @@ export function IssueProperties({
     <span className="text-sm text-muted-foreground">Unassigned</span>
   );
 
-  // Grouped picker options (design surface 2): a board-users section and an
-  // agents section, plus the "No assignee" reset. Agents stay recency-sorted
-  // within their group via `sortedAgents`.
-  const userAssigneeOptions = [
-    ...(currentUserId
-      ? [{
-          kind: "user" as const,
-          value: `user:${currentUserId}`,
-          userId: currentUserId,
-          label: "Assign to me",
-          searchText: userLabel(currentUserId) ?? "",
-        }]
-      : []),
-    ...(issue.createdByUserId && issue.createdByUserId !== currentUserId
-      ? [{
-          kind: "user" as const,
-          value: `user:${issue.createdByUserId}`,
-          userId: issue.createdByUserId,
-          label: creatorUserLabel ? `Assign to ${creatorUserLabel}` : "Assign to requester",
-          searchText: creatorUserLabel ?? "requester",
-        }]
-      : []),
-    ...otherUserOptions.map((option) => ({
-      kind: "user" as const,
-      value: option.id,
-      userId: option.id.slice("user:".length),
-      label: option.label,
-      searchText: option.searchText ?? "",
-    })),
-  ];
-  const agentAssigneeOptions = sortedAgents.map((agent) => ({
-    kind: "agent" as const,
-    value: `agent:${agent.id}`,
-    agent,
-    label: agent.name,
-    searchText: `${agent.name} ${agent.role} ${agent.title ?? ""}`,
-  }));
-
-  const matchesAssigneeSearch = (label: string, searchText: string) => {
-    if (!assigneeSearch.trim()) return true;
-    return `${label} ${searchText}`.toLowerCase().includes(assigneeSearch.toLowerCase());
-  };
-
-  type AssigneeOptionLike =
-    | { kind: "none"; value: string; label: string; searchText: string }
-    | { kind: "user"; value: string; userId: string; label: string; searchText: string }
-    | { kind: "agent"; value: string; agent: (typeof agentAssigneeOptions)[number]["agent"]; label: string; searchText: string };
-
-  const renderAssigneeOption = (option: AssigneeOptionLike) => (
-    <button
-      key={option.value || "__none__"}
-      className={cn(
-        "flex items-center gap-2 w-full px-2 py-1.5 text-xs rounded hover:bg-accent/50 text-left",
-        option.value === selectedAssigneeValue && "bg-accent",
-      )}
-      onClick={() => {
-        if (option.kind === "agent") {
-          selectAssignee({ assigneeAgentId: option.agent.id, assigneeUserId: null }, option.label, () =>
-            trackRecentAssignee(option.agent.id, companyId ?? undefined),
-          );
-        } else if (option.kind === "user") {
-          selectAssignee({ assigneeAgentId: null, assigneeUserId: option.userId }, option.label, () =>
-            trackRecentAssigneeUser(option.userId, companyId ?? undefined),
-          );
-        } else {
-          selectAssignee({ assigneeAgentId: null, assigneeUserId: null }, option.label);
-        }
-      }}
-    >
-      {option.kind === "agent" ? (
-        <AgentAvatar agent={option.agent} size={16} className="shrink-0 h-3 w-3 text-muted-foreground"/>
-      ) : option.kind === "user" ? (
-        <User className="h-3 w-3 shrink-0 text-muted-foreground" />
-      ) : null}
-      <span className="min-w-0 flex-1 truncate">{option.label}</span>
-      {option.value === selectedAssigneeValue ? (
-        <Check className="ml-auto h-3.5 w-3.5 shrink-0 text-foreground" aria-hidden="true" />
-      ) : null}
-    </button>
-  );
-
-  const visibleUserOptions = userAssigneeOptions.filter((option) =>
-    matchesAssigneeSearch(option.label, option.searchText),
-  );
-  const visibleAgentOptions = agentAssigneeOptions.filter((option) =>
-    matchesAssigneeSearch(option.label, option.searchText),
-  );
-  const showNoAssigneeOption = matchesAssigneeSearch("No assignee", "");
-  const sectionHeader = (text: string) => (
-    <div className="px-2 pb-0.5 pt-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-      {text}
-    </div>
-  );
-
-  const assigneeContent = pendingAssignee ? (
-    <div className="space-y-2 p-1">
-      <InterruptAssignConfirm
-        copy={reassignInterruptCopy}
-        to={{ agentId: pendingAssignee.assigneeAgentId, userId: pendingAssignee.assigneeUserId }}
-        resolvers={handoffResolvers}
-        onConfirm={() =>
-          applyAssignee(
-            { assigneeAgentId: pendingAssignee.assigneeAgentId, assigneeUserId: pendingAssignee.assigneeUserId },
-            pendingAssignee.track,
-          )
-        }
-        onCancel={() => setPendingAssignee(null)}
-      />
-    </div>
-  ) : (
-    <>
-      {hasActiveRun ? (
-        <div className="px-1 pt-1">
-          <AssigneeRunningBanner copy={reassignInterruptCopy} />
-        </div>
-      ) : null}
-      <input
-        className="w-full px-2 py-1.5 text-xs bg-transparent outline-none border-b border-border mb-1 placeholder:text-muted-foreground/50"
-        placeholder="Search assignees..."
-        value={assigneeSearch}
-        onChange={(e) => setAssigneeSearch(e.target.value)}
-        autoFocus={!inline}
-      />
-      <div className="max-h-56 overflow-y-auto overscroll-contain">
-        {showNoAssigneeOption
-          ? renderAssigneeOption({ kind: "none", value: "", label: "No assignee", searchText: "" })
-          : null}
-        {visibleAgentOptions.length > 0 ? (
-          <>
-            {sectionHeader("Agents")}
-            {visibleAgentOptions.map((option) => renderAssigneeOption(option))}
-          </>
-        ) : null}
-        {visibleUserOptions.length > 0 ? (
-          <>
-            {sectionHeader("Board users")}
-            {visibleUserOptions.map((option) => renderAssigneeOption(option))}
-          </>
-        ) : null}
-        {!showNoAssigneeOption && visibleAgentOptions.length === 0 && visibleUserOptions.length === 0 ? (
-          <div className="px-2 py-2 text-xs text-muted-foreground">No matches.</div>
-        ) : null}
-      </div>
-    </>
-  );
-
   const executionParticipantsContent = (
     stageType: "review" | "approval",
     values: string[],
@@ -2316,7 +2104,7 @@ export function IssueProperties({
           inline={inline}
           label="Assignee"
           open={assigneeOpen}
-          onOpenChange={(open) => { setAssigneeOpen(open); if (!open) { setAssigneeSearch(""); setPendingAssignee(null); } }}
+          onOpenChange={setAssigneeOpen}
           triggerContent={assigneeTrigger}
           popoverClassName="w-52"
           extra={issue.assigneeAgentId ? (
@@ -2329,7 +2117,22 @@ export function IssueProperties({
             </Link>
           ) : undefined}
         >
-          {assigneeContent}
+          <AssigneePickerOptions
+            agents={agents}
+            users={companyMembers?.users}
+            currentUserId={currentUserId}
+            companyId={companyId}
+            requesterUserId={issue.createdByUserId}
+            selectedAgentId={issue.assigneeAgentId}
+            selectedUserId={issue.assigneeUserId}
+            hasActiveRun={hasActiveRun}
+            onApply={(next) => {
+              onUpdate(next);
+              setAssigneeOpen(false);
+            }}
+            onDismiss={() => setAssigneeOpen(false)}
+            autoFocus={!inline}
+          />
         </PropertyPicker>
 
         {showAssigneeAdapterOptions ? (
