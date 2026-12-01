@@ -308,6 +308,23 @@ describeEmbeddedPostgres("GET /companies/:companyId/interactions (routes + postg
     }
   });
 
+  it("does not resolve a creator name from another company's agent", async () => {
+    const { companyId, agentId } = await seedCompany("PIH");
+    const issueId = await seedIssue(companyId, "PIH");
+    const other = await seedCompany("PII");
+    // Corrupt row: createdByAgentId already points across the company boundary.
+    const crossed = await seedInteraction({ companyId, issueId, agentId: other.agentId, hoursAgo: 4 });
+    const own = await seedInteraction({ companyId, issueId, agentId, hoursAgo: 1 });
+
+    const res = await request(app(agentActor(companyId, agentId)))
+      .get(`/api/companies/${companyId}/interactions`);
+    expect(res.status).toBe(200);
+    expect(res.body.items.map((item: { id: string }) => item.id)).toEqual([crossed, own]);
+    expect(res.body.items[0].createdBy).toEqual({ type: "agent", agentId: other.agentId, name: null });
+    expect(res.body.items[1].createdBy).toMatchObject({ name: "PIH Asker" });
+    expect(JSON.stringify(res.body)).not.toContain("PII Asker");
+  });
+
   it("returns 401 to unauthenticated callers", async () => {
     const { companyId } = await seedCompany("PIG");
     const issueId = await seedIssue(companyId, "PIG");

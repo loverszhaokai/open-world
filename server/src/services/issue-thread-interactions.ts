@@ -3128,7 +3128,13 @@ export function issueThreadInteractionService(
         })
         .from(issueThreadInteractions)
         .innerJoin(issues, eq(issues.id, issueThreadInteractions.issueId))
-        .leftJoin(agents, eq(agents.id, issueThreadInteractions.createdByAgentId))
+        .leftJoin(
+          agents,
+          and(
+            eq(agents.id, issueThreadInteractions.createdByAgentId),
+            eq(agents.companyId, companyId),
+          ),
+        )
         .where(and(...conditions))
         .orderBy(
           asc(issueThreadInteractions.createdAt),
