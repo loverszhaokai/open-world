@@ -85,6 +85,7 @@ import {
   hydrateFreshSessionHandoff,
   selectInitialCommunicationGuidance,
   selectPaperclipPromptSections,
+  selectPaperclipWakePromptParts,
   resolveLegacyPaperclipDesiredSkillNames,
   removeMaintainerOnlySkillSymlinks,
   rewriteWorkspaceCwdEnvVarsForExecution,
@@ -92,6 +93,7 @@ import {
   type PaperclipSkillEntry,
 } from "@paperclipai/adapter-utils/server-utils";
 import { shellQuote } from "@paperclipai/adapter-utils/ssh";
+import { buildContextBreakdown, type ContextBreakdown } from "@paperclipai/adapter-utils/context-breakdown";
 import { createEphemeralSessionEnvironmentStore } from "./ephemeral-session-environment.js";
 import {
   createAcpRuntime,
@@ -3102,9 +3104,15 @@ function renderApiAccessNote(env: Record<string, string>): string {
   return lines.join("\n");
 }
 
-async function buildPrompt(ctx: AdapterExecutionContext, resumedSession: boolean, env: Record<string, string>): Promise<{
+async function buildPrompt(
+  ctx: AdapterExecutionContext,
+  resumedSession: boolean,
+  env: Record<string, string>,
+  skills: { promptInstructions: string; count: number },
+): Promise<{
   prompt: string;
   promptMetrics: Record<string, number>;
+  contextBreakdown: ContextBreakdown;
   commandNotes: string[];
 }> {
   const { agent, runId, config, context, onLog } = ctx;
@@ -3166,10 +3174,11 @@ async function buildPrompt(ctx: AdapterExecutionContext, resumedSession: boolean
   const sessionHandoffNote = asString(context.paperclipSessionHandoffMarkdown, "").trim();
   const paperclipEnvNote = externalChatTurn ? "" : renderPaperclipEnvNote(env);
   const apiAccessNote = externalChatTurn ? "" : renderApiAccessNote(env);
+  const communicationGuidance = selectInitialCommunicationGuidance(context, { resumedSession });
   const prompt = joinPromptSections([
     promptInstructionsPrefix,
     renderedBootstrapPrompt,
-    selectInitialCommunicationGuidance(context, { resumedSession }),
+    communicationGuidance,
     wakePrompt,
     sessionHandoffNote,
     taskContextNote,
@@ -3178,9 +3187,28 @@ async function buildPrompt(ctx: AdapterExecutionContext, resumedSession: boolean
     renderedPrompt,
   ]);
 
+  // Thread messages and connector skills are rendered inside the wake prompt;
+  // count them in their own sections instead.
+  const wakeParts = wakePrompt
+    ? selectPaperclipWakePromptParts(context.paperclipWake, { resumedSession })
+    : { threadHistory: [], connectorSkills: "" };
+  const contextBreakdown = buildContextBreakdown({
+    resumedSession,
+    skillCount: skills.count,
+    segments: {
+      instructions: [promptInstructionsPrefix, renderedBootstrapPrompt],
+      runtimeSkills: [skills.promptInstructions, wakeParts.connectorSkills],
+      wakePayload: [wakePrompt, taskContextNote],
+      threadHistory: [...wakeParts.threadHistory, sessionHandoffNote],
+      other: [communicationGuidance, paperclipEnvNote, apiAccessNote, renderedPrompt],
+    },
+    subtract: { wakePayload: [...wakeParts.threadHistory, wakeParts.connectorSkills] },
+  });
+
   return {
     prompt,
     commandNotes,
+    contextBreakdown,
     promptMetrics: {
       promptChars: prompt.length,
       instructionsChars: promptInstructionsPrefix.length,
@@ -4985,7 +5013,10 @@ export function createAcpxEngineExecutor(deps: AcpxEngineExecutorOptions = {}) {
         // boundary. A failure here returns an error result with phase
         // `prepare_turn`.
         preparePhaseStart = now();
-        const { prompt, promptMetrics, commandNotes } = await buildPrompt(ctx, resumedSession, prepared.env);
+        const { prompt, promptMetrics, contextBreakdown, commandNotes } = await buildPrompt(ctx, resumedSession, prepared.env, {
+          promptInstructions: prepared.skillPromptInstructions,
+          count: Array.isArray(prepared.skillsIdentity.selectedSkills) ? prepared.skillsIdentity.selectedSkills.length : 0,
+        });
         runPrompt = joinPromptSections([prepared.skillPromptInstructions, prompt]);
         await emitAcpxLog(ctx, {
           type: "acpx.session",
@@ -5029,6 +5060,7 @@ export function createAcpxEngineExecutor(deps: AcpxEngineExecutorOptions = {}) {
             env: prepared.loggedEnv,
             prompt: runPrompt,
             promptMetrics,
+            contextBreakdown,
             context: ctx.context,
           });
         }

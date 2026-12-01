@@ -49,6 +49,7 @@ import {
 import { sessionCodec } from "./session-codec.js";
 import { runChildProcess } from "../server-utils.js";
 import { createPromptContextFixture } from "../test-fixtures/prompt-context.js";
+import { estimateTokens, type ContextBreakdown } from "../context-breakdown.js";
 import { setExpensiveWorkspaceGitExecutor } from "../git-workspace-sync.js";
 import { createWorkspaceRestoreTeardown } from "../workspace-restore-teardown.js";
 import { withWorkspaceRestoreDiagnostics, withWorkspaceRestoreStep } from "../workspace-restore-diagnostics.js";
@@ -833,6 +834,29 @@ describe("shared ACPX engine runtime behavior", () => {
     expect(resetPrompt).toContain("Connection tools:");
     expect(resetPrompt).toContain(context.paperclipTaskMarkdownAssignment);
     expect(resetPrompt).not.toContain("Execution contract:");
+  });
+
+  it("reports estimated prompt section sizes without section text", async () => {
+    const root = await makeTempRoot();
+    const instructionsFilePath = path.join(root, "AGENTS.md");
+    await fs.writeFile(instructionsFilePath, "Agent instructions marker. ".repeat(40), "utf8");
+    const context = createPromptContextFixture();
+    const { meta } = await runExecutor(
+      { agent: "claude", agentCommand: "node ./fixture-acp.js", cwd: root, stateDir: path.join(root, "state"), instructionsFilePath },
+      { context },
+    );
+    const breakdown = meta[0]?.contextBreakdown as ContextBreakdown | undefined;
+    expect(breakdown).toMatchObject({ estimated: true, unit: "tokens", resumedSession: false });
+    expect(breakdown?.segments.instructions).toBeGreaterThan(200);
+    expect(breakdown?.segments.wakePayload).toBeGreaterThan(0);
+    expect(breakdown?.segments.threadHistory).toBeGreaterThan(0);
+    expect(breakdown?.segments.other).toBeGreaterThan(0);
+    // Sections are measured separately, so the sum stays close to the whole prompt.
+    const whole = estimateTokens(String(meta[0]?.prompt ?? ""));
+    expect(Math.abs((breakdown?.totalTokens ?? 0) - whole)).toBeLessThan(whole * 0.1);
+    const serialized = JSON.stringify(breakdown);
+    expect(serialized).not.toContain("Agent instructions marker");
+    expect(serialized).not.toContain("comment-first");
   });
 
   it("includes Paperclip env and API access notes in the ACPX prompt without leaking the token", async () => {

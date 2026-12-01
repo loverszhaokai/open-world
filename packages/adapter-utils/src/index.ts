@@ -71,6 +71,14 @@ export {
   redactCommandText,
   redactDiagnosticText,
 } from "./command-redaction.js";
+export {
+  buildContextBreakdown,
+  CONTEXT_BREAKDOWN_SEGMENTS,
+  estimateTokens,
+  sanitizeContextBreakdown,
+  type ContextBreakdown,
+  type ContextBreakdownSegment,
+} from "./context-breakdown.js";
 export { buildSandboxNpmInstallCommand } from "./sandbox-install-command.js";
 export {
   buildAdapterEnvConfig,

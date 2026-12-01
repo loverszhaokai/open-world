@@ -2261,6 +2261,47 @@ export function renderPaperclipWakePrompt(
   ]);
 }
 
+/**
+ * The thread messages the wake renderer shows: continuation messages (the
+ * resume delta on a resumed session) plus inline comments not already shown
+ * there with the same body.
+ */
+function selectRenderedWakeThread(normalized: PaperclipWakePayload, resumedSession: boolean) {
+  const continuation = normalized.executionContinuation;
+  const messages = continuation && resumedSession && continuation.resumeDelta
+    ? continuation.resumeDelta.messages
+    : continuation?.messages ?? [];
+  const comments = normalized.comments.filter((comment) => {
+    if (!continuation || continuation.issueId !== normalized.issue?.id) return true;
+    const message = messages.find(
+      (candidate) => candidate.id === comment.id && !candidate.deleted,
+    );
+    return !message || message.body.trim() !== comment.body.trim();
+  });
+  return { messages, comments };
+}
+
+/**
+ * Text of the thread history and connector-skill sections inside the wake
+ * prompt, for size estimates only. Callers must not persist the text.
+ */
+export function selectPaperclipWakePromptParts(
+  value: unknown,
+  options: { resumedSession?: boolean } = {},
+): { threadHistory: string[]; connectorSkills: string } {
+  const connectorSkills = asString(parseObject(value).connectorSkillInstructions, "").trim();
+  const normalized = normalizePaperclipWakePayload(value);
+  if (!normalized) return { threadHistory: [], connectorSkills };
+  const { messages, comments } = selectRenderedWakeThread(normalized, options.resumedSession === true);
+  return {
+    threadHistory: [
+      ...messages.filter((message) => !message.deleted).map((message) => message.body),
+      ...comments.map((comment) => comment.body),
+    ],
+    connectorSkills,
+  };
+}
+
 function renderPaperclipWakePromptBody(
   value: unknown,
   options: {
@@ -3135,18 +3176,7 @@ function renderPaperclipWakePromptBody(
       lines.push("");
     }
   };
-  const continuation = normalized.executionContinuation;
-  const continuationMessages = continuation && resumedSession && continuation.resumeDelta
-    ? continuation.resumeDelta.messages
-    : continuation?.messages ?? [];
-  const comments = normalized.comments
-    .filter((comment) => {
-      if (!continuation || continuation.issueId !== normalized.issue?.id) return true;
-      const message = continuationMessages.find(
-        (candidate) => candidate.id === comment.id && !candidate.deleted,
-      );
-      return !message || message.body.trim() !== comment.body.trim();
-    })
+  const comments = selectRenderedWakeThread(normalized, resumedSession).comments
     .map((comment, index) => ({
     index,
     comment,
