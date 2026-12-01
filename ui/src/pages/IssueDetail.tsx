@@ -144,6 +144,7 @@ import {
   getIssuePresenceInActiveInboxCaches,
   removeIssueFromInboxCaches,
   restoreIssueToInboxCaches,
+  setIssuesUnreadInInboxCaches,
   snapshotInboxIssueCaches,
   type InboxIssueCacheSnapshot,
 } from "../lib/inboxArchiveCache";
@@ -4268,20 +4269,16 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
 
   const markIssueRead = useMutation({
     mutationFn: (id: string) => issuesApi.markRead(id),
-    onSuccess: () => {
+    // Clear the dot in the cached inbox lists now, so going back to the Inbox
+    // (or the sidebar badge) doesn't show it until the refetch lands (PEN-558).
+    onMutate: async (id) => {
+      if (!selectedCompanyId) return;
+      await cancelInboxIssueQueries(queryClient, selectedCompanyId);
+      setIssuesUnreadInInboxCaches(queryClient, selectedCompanyId, [id], false);
+    },
+    onSettled: () => {
       if (selectedCompanyId) {
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.issues.listMineByMe(selectedCompanyId),
-        });
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.issues.listTouchedByMe(selectedCompanyId),
-        });
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.issues.listUnreadTouchedByMe(selectedCompanyId),
-        });
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.sidebarBadges(selectedCompanyId),
-        });
+        invalidateInboxIssueQueries(queryClient, selectedCompanyId);
       }
     },
   });
