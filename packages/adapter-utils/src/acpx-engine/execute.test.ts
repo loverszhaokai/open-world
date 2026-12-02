@@ -2209,6 +2209,20 @@ describe("shared ACPX engine runtime behavior", () => {
     expect(fp(sameEnvNewWake)).toBe(fp(first));
   });
 
+  it("tells the agent that task scratch is deleted when the run ends", async () => {
+    const root = await makeTempRoot();
+    const dir = path.join(root, "run-1");
+    const config = { agentCommand: "node ./fake-acp.js", stateDir: path.join(root, "state") };
+    const withScratch = await runExecutor(
+      { ...config, env: { PAPERCLIP_RUN_SCRATCH_DIR: dir, PAPERCLIP_TASK_SCRATCH_DIR: dir } },
+      { context: { taskId: "issue-1" } },
+    );
+    const withoutScratch = await runExecutor(config, { context: { taskId: "issue-1" } });
+    const note = "PAPERCLIP_TASK_SCRATCH_DIR is the same per-run directory as PAPERCLIP_RUN_SCRATCH_DIR and is deleted when this run ends";
+    expect(String(withScratch.meta[0]?.prompt ?? "")).toContain(note);
+    expect(String(withoutScratch.meta[0]?.prompt ?? "")).not.toContain(note);
+  });
+
   it("keeps rotated run scratch paths out of session identity while retaining user temp overrides", async () => {
     const root = await makeTempRoot();
     const config = { agentCommand: "node ./fake-acp.js", stateDir: path.join(root, "state") };

@@ -561,7 +561,7 @@ If you are asked to create or manage routines you MUST read:
 
 ## Task Files and Workspace Choices
 
-Use the task's provided working directory for task files. `AGENT_HOME` holds personal instructions and memory; provider home is runtime-managed. A task does not need a project or Git repository. Do not clone unrelated repositories or place task output in home to compensate for a missing project.
+Use the task's provided working directory for task files. `PAPERCLIP_TASK_SCRATCH_DIR` is currently the same per-run directory as `PAPERCLIP_RUN_SCRATCH_DIR` / `PAPERCLIP_SCRATCH_DIR` / `PAPERCLIP_TMPDIR` (`paperclip-run-<issue>-<runId>-…`) and is deleted when the run ends; the next run on the same task gets a new, empty one. Use it only for throwaway files. Anything a later run must reuse (scripts, extracts, drafts, reports) goes in an issue document (`PUT /api/issues/{issueId}/documents/{key}`) or the task's working directory (`PAPERCLIP_WORKSPACE_CWD`). `AGENT_HOME` holds personal instructions and memory; provider home is runtime-managed. A task does not need a project or Git repository. Do not clone unrelated repositories or place task output in home to compensate for a missing project.
 
 Use `get_workspace` to inspect the current folder, pending selection, and capabilities. Use `list_workspaces` for authorized existing folders and `list_project_repositories` for repository choices. `select_workspace` and `prepare_repository` express intent; the harness validates and prepares it. Respect `next_normal_admission` responses: keep the current root, do not claim the requested checkout exists, and do not retry in a loop or interrupt the run. Project assignment alone does not relocate files. See `references/issue-workspaces.md` for the API equivalents.
 
