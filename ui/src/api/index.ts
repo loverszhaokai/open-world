@@ -20,5 +20,6 @@ export { sidebarBadgesApi } from "./sidebarBadges";
 export { sidebarPreferencesApi } from "./sidebarPreferences";
 export { resourceMembershipsApi } from "./resourceMemberships";
 export { inboxDismissalsApi } from "./inboxDismissals";
+export { inboxReadItemsApi } from "./inboxReadItems";
 export { companySkillsApi } from "./companySkills";
 export { chatEndpointsApi } from "./chatEndpoints";

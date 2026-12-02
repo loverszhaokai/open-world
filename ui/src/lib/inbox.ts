@@ -363,6 +363,33 @@ export function loadReadInboxItems(): Set<string> {
   }
 }
 
+/** Companies whose legacy local read marks were uploaded to the server (PEN-664). */
+export const READ_ITEMS_MIGRATED_KEY = "paperclip:inbox:read-items-migrated";
+
+function loadMigratedReadItemCompanies(): string[] {
+  try {
+    const raw = localStorage.getItem(READ_ITEMS_MIGRATED_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function isReadItemsMigrated(companyId: string): boolean {
+  return loadMigratedReadItemCompanies().includes(companyId);
+}
+
+export function markReadItemsMigrated(companyId: string) {
+  try {
+    const companies = loadMigratedReadItemCompanies();
+    if (companies.includes(companyId)) return;
+    localStorage.setItem(READ_ITEMS_MIGRATED_KEY, JSON.stringify([...companies, companyId]));
+  } catch {
+    // Ignore localStorage failures; the upload is idempotent and simply reruns.
+  }
+}
+
 /** Same-tab signal: the `storage` event only reaches other tabs, but the sidebar badge shares this tab with the Inbox. */
 export const READ_ITEMS_CHANGED = "paperclip:inbox:read-items-changed";
 
