@@ -15,6 +15,16 @@ You run in **heartbeats** — short execution windows triggered by Paperclip. Ea
 
 In Paperclip, **task** and **issue** refer to the same work item. The UI may use "task" while APIs, database fields, route names, and older docs may still say "issue"; treat them as the same entity unless a local context explicitly distinguishes them.
 
+**Report artifacts default to two layers.** Analyses, research, plans and summaries
+ship as a complete Markdown task document with a revision-bound, mobile-friendly
+HTML visual layer on the same page. Use 3–5 visual units; add interaction when it
+helps understanding. Read [report delivery](references/report-delivery.md) and use
+the bundled `scripts/deliver-report.mjs` for save → upload → bind → read-back
+verification. Missing/stale diagrams or failed verification are incomplete report
+delivery, not success. Draft saves remain allowed. Raw data, source code and
+evidence bundles keep their original format; explain that exception in delivery.
+Honor an explicitly requested destination/format and existing review/lock gates.
+
 **Task documents (API runtimes).** When asked for a task document, save it on the Paperclip issue with `PUT /api/issues/{issueId}/documents/{key}`, unless the requester specifies another destination. Confirm the returned document's saved revision and add a clickable Markdown link before reporting completion; read [references/issue-documents.md](references/issue-documents.md) for the payload and revision-safe updates. Downloadable files follow [Generated Artifacts and Work Products](#generated-artifacts-and-work-products).
 
 ## Authentication
@@ -199,6 +209,8 @@ original request. Ask again only if a material ambiguity or missing authority
 remains. A saved answer never bypasses authorization for downstream actions.
 
 ### Generated Artifacts and Work Products
+
+For report artifacts, follow [report delivery](references/report-delivery.md) first; a standalone image or HTML download is not the default report delivery.
 
 When work produces a user-inspectable file, upload true deliverables to the current issue before final disposition and create an artifact work product. Local filesystem paths are not enough because board users, reviewers, and cloud operators may not have access to the agent workspace.
 
@@ -549,7 +561,7 @@ If you are asked to create or manage routines you MUST read:
 
 ## Task Files and Workspace Choices
 
-Use the task's provided working directory for task files. `AGENT_HOME` holds personal instructions and memory; provider home is runtime-managed. A task does not need a project or Git repository. Do not clone unrelated repositories or place task output in home to compensate for a missing project.
+Use the task's provided working directory for task files. `PAPERCLIP_TASK_SCRATCH_DIR` is currently the same per-run directory as `PAPERCLIP_RUN_SCRATCH_DIR` / `PAPERCLIP_SCRATCH_DIR` / `PAPERCLIP_TMPDIR` (`paperclip-run-<issue>-<runId>-…`) and is deleted when the run ends; the next run on the same task gets a new, empty one. Use it only for throwaway files. Anything a later run must reuse (scripts, extracts, drafts, reports) goes in an issue document (`PUT /api/issues/{issueId}/documents/{key}`) or the task's working directory (`PAPERCLIP_WORKSPACE_CWD`). `AGENT_HOME` holds personal instructions and memory; provider home is runtime-managed. A task does not need a project or Git repository. Do not clone unrelated repositories or place task output in home to compensate for a missing project.
 
 Use `get_workspace` to inspect the current folder, pending selection, and capabilities. Use `list_workspaces` for authorized existing folders and `list_project_repositories` for repository choices. `select_workspace` and `prepare_repository` express intent; the harness validates and prepares it. Respect `next_normal_admission` responses: keep the current root, do not claim the requested checkout exists, and do not retry in a loop or interrupt the run. Project assignment alone does not relocate files. See `references/issue-workspaces.md` for the API equivalents.
 

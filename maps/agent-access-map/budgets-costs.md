@@ -53,7 +53,8 @@ Assert the relevant denied actor, owner, company or mode from Policy. Review the
 remaining operations before qualifying the whole capability.
 
 Gaps: Cost visibility applies. Provider accounting imports and quota-window inspection
-have additional board gates.
+have additional board gates. `shadowSpendCents` on summary/by-agent (`?sort=shadowSpend`)
+is a display-only equivalent API price; budgets and hard stops read only `spendCents`.
 
 ## `budgets`
 

@@ -56,3 +56,12 @@ reconcile changes before retrying; preserve the skill's bounded-write retry rule
 If a write's status or receipt is unclear, GET the document to check the saved
 content and revision before retrying. If delivery cannot be confirmed, report
 that limitation instead of claiming the requested document was saved.
+
+## Default two-layer report delivery
+
+For report artifacts, a Markdown save is only the first step. Follow
+[report delivery](report-delivery.md) and the bundled `scripts/deliver-report.mjs`
+(relative to this skill root). Complete Markdown stays readable during drafts or
+visual generation failures. Only claim two-layer delivery after the current
+revision/hash/version binding and visual bytes have been read back and verified.
+Ordinary non-report document saves retain the procedure above.
