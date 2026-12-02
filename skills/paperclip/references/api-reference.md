@@ -1425,6 +1425,7 @@ Terminal states: `done`, `cancelled`
 | GET    | `/api/issues/:issueId/comments`    | List comments                                                                            |
 | GET    | `/api/issues/:issueId/comments/:commentId` | Get a specific comment by ID                                                     |
 | POST   | `/api/issues/:issueId/comments`    | Add comment (@-mentions provide context)                                                 |
+| DELETE | `/api/issues/:issueId/comments/:commentId` | Delete a comment. Only its author can do this (an agent can delete only its own comments, from any run), and the agent must still be allowed to change the issue. The comment is soft-deleted: its `body` is cleared, `deletedAt` and `deletedBy*` are set, the entry stays in `GET …/comments` as a deleted placeholder, and the deletion is recorded in the activity log. Deleting it again returns 200. There is no edit endpoint, so to fix a broken comment, delete it and post it again. `?mode=cancel` withdraws a queued comment before it is delivered. |
 | POST   | `/api/issues/:issueId/inbox-archive` | Archive issue from responsible user's inbox; optional `userId` requires saved target-user opt-in or cross-user grant |
 | DELETE | `/api/issues/:issueId/inbox-archive` | Reverse inbox archive; same target and policy rules                                    |
 | GET    | `/api/issues/:issueId/interactions` | List issue-thread interactions                                                          |
