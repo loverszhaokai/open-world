@@ -2335,6 +2335,23 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
       });
     }
 
+    // Real route shape for a PATCH that resends the current status: _previous holds only the
+    // fields that changed (here executionRunId), or is missing when nothing else changed.
+    async function resendStatus(
+      companyId: string,
+      issueId: string,
+      status: string,
+      actor: { actorType: "agent" | "user"; actorId: string },
+      createdAt: Date,
+    ) {
+      await db.insert(activityLog).values([
+        { companyId, ...actor, action: "issue.updated", entityType: "issue", entityId: issueId,
+          details: { status, _previous: { executionRunId: null } }, createdAt },
+        { companyId, ...actor, action: "issue.updated", entityType: "issue", entityId: issueId,
+          details: { status }, createdAt: new Date(createdAt.getTime() + 1000) },
+      ]);
+    }
+
     it("② lights human comments and @mentions during a live run, holds agent comments", async () => {
       const companyId = randomUUID();
       const agentId = randomUUID();
@@ -2463,6 +2480,10 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
 
       await svc.markRead(companyId, reviewerIssueId, userId, new Date(Date.now() + 1000));
       expect(await unreadIds(companyId)).toEqual([assignedIssueId]);
+
+      // The agent resends status in_review with execution updates: not a new hand-off.
+      await resendStatus(companyId, reviewerIssueId, "in_review", { actorType: "agent", actorId: agentId }, new Date(Date.now() + 5000));
+      expect(await unreadIds(companyId)).toEqual([assignedIssueId]);
     });
 
     it("⑤ lights a task you created once per real completion by someone else", async () => {
@@ -2481,14 +2502,14 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
       ]);
       await logStatusChange(companyId, issueId, "in_progress", "done", { actorType: "agent", actorId: agentId }, new Date(start + 60_000));
       await logStatusChange(companyId, selfDoneIssueId, "in_progress", "done", { actorType: "user", actorId: userId }, new Date(start + 60_000));
-      // A later non-status update must not count as another completion.
-      await db.insert(activityLog).values({
-        companyId, actorType: "agent", actorId: agentId, action: "issue.updated", entityType: "issue",
-        entityId: issueId, details: { status: "done", _previous: { status: "done" } }, createdAt: new Date(start + 5 * 60_000),
-      });
+      // A later PATCH that resends status "done" is not another completion. Routes record
+      // _previous only for changed fields, so it has no _previous.status (or no _previous).
+      await resendStatus(companyId, issueId, "done", { actorType: "agent", actorId: agentId }, new Date(start + 5 * 60_000));
 
       expect(await unreadIds(companyId)).toEqual([issueId]);
       await svc.markRead(companyId, issueId, userId, new Date(start + 2 * 60_000));
+      expect(await unreadIds(companyId)).toEqual([]);
+      await resendStatus(companyId, issueId, "done", { actorType: "agent", actorId: agentId }, new Date(start + 6 * 60_000));
       expect(await unreadIds(companyId)).toEqual([]);
 
       // Reopened and finished again: lights once more.

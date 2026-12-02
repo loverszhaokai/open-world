@@ -3027,7 +3027,11 @@ function inboxParticipationCondition(companyId: string, userId: string) {
   )`;
 }
 
-/** A real status transition into `status`, made by someone other than the user, after `after`. */
+/**
+ * A real status transition into `status`, made by someone other than the user, after `after`.
+ * Routes record `_previous` only for fields that changed, so a PATCH that resends the
+ * current status has no `_previous.status` and is not a transition.
+ */
 function statusTransitionByOtherAfterCondition(
   companyId: string,
   userId: string,
@@ -3042,7 +3046,8 @@ function statusTransitionByOtherAfterCondition(
       AND ${activityLog.entityId} = ${issues.id}::text
       AND ${activityLog.action} = 'issue.updated'
       AND ${activityLog.details}->>'status' = ${status}
-      AND ${activityLog.details}->'_previous'->>'status' IS DISTINCT FROM ${status}
+      AND ${activityLog.details}->'_previous'->>'status' IS NOT NULL
+      AND ${activityLog.details}->'_previous'->>'status' <> ${status}
       AND NOT (${activityLog.actorType} = 'user' AND ${activityLog.actorId} = ${userId})
       AND ${activityLog.createdAt} > ${after}
   )`;
