@@ -2972,6 +2972,7 @@ function toCompactIssue(issue: any): CompactIssue {
     ...(issue.hasPendingRequestForMe !== undefined
       ? { hasPendingRequestForMe: issue.hasPendingRequestForMe }
       : {}),
+    ...(issue.subtreeAttention ? { subtreeAttention: issue.subtreeAttention } : {}),
     activeRecoveryAction: issue.activeRecoveryAction ?? null,
     interruption: issue.interruption ?? null,
     successfulRunHandoff: issue.successfulRunHandoff ?? null,
@@ -4475,6 +4476,102 @@ export function issueRoutes(
     if (value === true || value === "true" || value === "1") return true;
     if (value === false || value === "false" || value === "0") return false;
     return null;
+  }
+
+  /**
+   * Tasks attention sort params (PEN-708), shared by list and count.
+   * `contextUserId` accepts only `me` from a signed-in board user. It fills
+   * unread / needs-me fields and never filters, so it is kept apart from the
+   * touched / unread / archived user filters that lift the idle-Slack filter.
+   */
+  function parseIssueAttentionTreeQuery(req: Request):
+    | { filters: Pick<IssueFilters, "statsUserId" | "subtreeOpen" | "rootsOnly" | "includeSubtreeAttention"> }
+    | { status: number; error: string } {
+    const rawContextUserId = req.query.contextUserId;
+    let statsUserId: string | undefined;
+    if (rawContextUserId !== undefined) {
+      if (rawContextUserId !== "me") {
+        return { status: 400, error: "contextUserId only accepts 'me'" };
+      }
+      if (req.actor.type !== "board" || !req.actor.userId) {
+        return { status: 403, error: "contextUserId=me requires board authentication" };
+      }
+      statsUserId = req.actor.userId;
+    }
+    const subtreeOpen = parseOptionalBooleanQuery(req.query.subtreeOpen);
+    if (subtreeOpen === null) {
+      return { status: 400, error: "subtreeOpen must be true or false when provided" };
+    }
+    const rootsOnly = parseOptionalBooleanQuery(req.query.rootsOnly);
+    if (rootsOnly === null) {
+      return { status: 400, error: "rootsOnly must be true or false when provided" };
+    }
+    const includeSubtreeAttention = parseOptionalBooleanQuery(req.query.includeSubtreeAttention);
+    if (includeSubtreeAttention === null) {
+      return { status: 400, error: "includeSubtreeAttention must be true or false when provided" };
+    }
+    if (includeSubtreeAttention && !statsUserId) {
+      return { status: 400, error: "includeSubtreeAttention requires contextUserId=me" };
+    }
+    return {
+      filters: {
+        ...(statsUserId ? { statsUserId } : {}),
+        ...(subtreeOpen !== undefined ? { subtreeOpen } : {}),
+        ...(rootsOnly ? { rootsOnly } : {}),
+        ...(includeSubtreeAttention ? { includeSubtreeAttention } : {}),
+      },
+    };
+  }
+
+  /** `issues/count?subtreeOpen=…`: the Tasks "Done (N)" header count. */
+  async function countSubtreeIssues(req: Request, res: Response, companyId: string) {
+    const attentionTree = parseIssueAttentionTreeQuery(req);
+    if ("error" in attentionTree) {
+      res.status(attentionTree.status).json({ error: attentionTree.error });
+      return;
+    }
+    if (req.query.limit !== undefined || req.query.offset !== undefined) {
+      res.status(400).json({ error: "issues/count does not accept limit or offset" });
+      return;
+    }
+    const includeAgentCreatedTasks = parseOptionalBooleanQuery(req.query.includeAgentCreatedTasks);
+    if (includeAgentCreatedTasks === null) {
+      res.status(400).json({ error: "includeAgentCreatedTasks must be true or false when provided" });
+      return;
+    }
+    const hideSeen = req.query.hideSeen === "1" || req.query.hideSeen === "true";
+    if (hideSeen && (req.actor.type !== "board" || !req.actor.userId)) {
+      res.status(403).json({ error: "hideSeen requires board authentication" });
+      return;
+    }
+    const filters: IssueFilters = {
+      readCondition: await issueReadSqlCondition(db, req.actor),
+      participantAgentId: req.query.participantAgentId as string | undefined,
+      workspaceId: req.query.workspaceId as string | undefined,
+      includeAgentCreatedTasks,
+      hideSeenForUserId: hideSeen && req.actor.type === "board" ? req.actor.userId ?? undefined : undefined,
+      ...attentionTree.filters,
+    };
+    if (await actorCanReadCompanyScope(req, companyId)) {
+      res.json({ count: await svc.count(companyId, filters) });
+      return;
+    }
+    let afterId: string | undefined;
+    let visibleCount = 0;
+    while (true) {
+      const rows = await svc.list(companyId, {
+        ...filters,
+        includeSubtreeAttention: false,
+        sortField: "id",
+        sortDir: "asc",
+        afterId,
+        limit: ISSUE_LIST_MAX_LIMIT,
+      });
+      visibleCount += (await filterIssuesForActor(req, rows)).length;
+      if (rows.length < ISSUE_LIST_MAX_LIMIT) break;
+      afterId = rows[rows.length - 1]!.id;
+    }
+    res.json({ count: visibleCount });
   }
 
   function shouldIncludeDocumentAnnotations(req: Request) {
@@ -8372,6 +8469,11 @@ export function issueRoutes(
         .json({ error: "hideSeen requires board authentication" });
       return;
     }
+    const attentionTree = parseIssueAttentionTreeQuery(req);
+    if ("error" in attentionTree) {
+      res.status(attentionTree.status).json({ error: attentionTree.error });
+      return;
+    }
     const rawLimit = req.query.limit as string | undefined;
     const parsedLimit =
       rawLimit !== undefined && /^\d+$/.test(rawLimit)
@@ -8490,10 +8592,10 @@ export function issueRoutes(
       res.status(400).json({ error: "offset must be a non-negative integer" });
       return;
     }
-    if (sortField !== undefined && sortField !== "updated" && sortField !== "id") {
+    if (sortField !== undefined && sortField !== "updated" && sortField !== "updatedAt" && sortField !== "id") {
       res
         .status(400)
-        .json({ error: "sortField must be 'updated' or 'id' when provided" });
+        .json({ error: "sortField must be 'updated', 'updatedAt' or 'id' when provided" });
       return;
     }
     if (sortDir !== undefined && sortDir !== "asc" && sortDir !== "desc") {
@@ -8596,8 +8698,10 @@ export function issueRoutes(
       q: req.query.q as string | undefined,
       limit,
       offset,
-      sortField: sortField === "updated" || sortField === "id" ? sortField : undefined,
+      sortField: sortField === "updated" || sortField === "updatedAt" || sortField === "id" ? sortField : undefined,
       afterId: req.query.afterId as string | undefined,
+      afterUpdatedAt: req.query.afterUpdatedAt as string | undefined,
+      ...attentionTree.filters,
       sortDir: sortDir === "asc" || sortDir === "desc" ? sortDir : undefined,
       updatedSince: rawUpdatedSince,
     };
@@ -8745,10 +8849,14 @@ export function issueRoutes(
     const hasPlanDocument = parseOptionalBooleanQuery(
       req.query.hasPlanDocument,
     );
+    if (attention === undefined && req.query.subtreeOpen !== undefined) {
+      await countSubtreeIssues(req, res, companyId);
+      return;
+    }
     if (attention !== "blocked") {
       res
         .status(400)
-        .json({ error: "issues/count currently requires attention=blocked" });
+        .json({ error: "issues/count currently requires attention=blocked or subtreeOpen" });
       return;
     }
     if (req.query.limit !== undefined || req.query.offset !== undefined) {

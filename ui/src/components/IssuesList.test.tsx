@@ -30,6 +30,7 @@ const mockIssuesApi = vi.hoisted(() => ({
   list: vi.fn(),
   listLabels: vi.fn(),
   hierarchyContext: vi.fn(),
+  countSubtree: vi.fn(),
 }));
 
 const mockKanbanBoard = vi.hoisted(() => vi.fn());
@@ -146,6 +147,7 @@ vi.mock("./IssueRow", () => ({
     treeGuides,
     showIdentifier,
     trailingMeta,
+    titleSuffix,
   }: {
     issue: Issue;
     desktopMetaLeading?: ReactNode;
@@ -161,6 +163,7 @@ vi.mock("./IssueRow", () => ({
     treeGuides?: number;
     showIdentifier?: boolean;
     trailingMeta?: ReactNode;
+    titleSuffix?: ReactNode;
   }) => (
     <div
       data-testid="issue-row"
@@ -183,6 +186,7 @@ vi.mock("./IssueRow", () => ({
       {desktopTrailing}
       {trailingMeta}
       {checklistDependencyChips}
+      {titleSuffix}
     </div>
   ),
 }));
@@ -2559,6 +2563,161 @@ describe("IssuesList", () => {
 
     act(() => {
       root.unmount();
+    });
+  });
+
+  describe("attention sort (PEN-708)", () => {
+    const collectionKey = "paperclip:test-issues";
+    const scope = { includeAgentCreatedTasks: true, hideSeen: false };
+    const now = new Date();
+    const at = (daysAgo: number, hour = 12) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo, hour);
+    const attention = (segment: NonNullable<Issue["subtreeAttention"]>["segment"], extra: Partial<NonNullable<Issue["subtreeAttention"]>> = {}) => ({
+      segment, waitingOnOthers: false, needsMe: 0, unread: 0, active: 0, blocked: 0, todo: 0,
+      descendantTotal: 0, descendantClosed: 0, ...extra,
+    });
+    const needsMe = createIssue({
+      id: "needs", identifier: "PAP-1", title: "Waiting on me", status: "in_review", updatedAt: at(0),
+      subtreeAttention: attention("needs_me", { needsMe: 1 }),
+    });
+    const closedRoot = createIssue({
+      id: "closed-root", identifier: "PAP-2", title: "Shipped parent", status: "done", updatedAt: at(1),
+      subtreeAttention: attention("active", { active: 1, descendantTotal: 2, descendantClosed: 1 }),
+    });
+    const openChild = createIssue({ id: "open-child", identifier: "PAP-3", title: "Still going", parentId: "closed-root", status: "in_progress" });
+    const doneChild = createIssue({ id: "done-child", identifier: "PAP-4", title: "Finished child", parentId: "closed-root", status: "done" });
+    const doneRoot = createIssue({
+      id: "done-root", identifier: "PAP-5", title: "All wrapped up", status: "done", updatedAt: at(4),
+      subtreeAttention: attention("done"),
+    });
+    const headers = (container: HTMLDivElement) => Array.from(container.querySelectorAll("[data-attention-segment-header]"))
+      .map((header) => header.getAttribute("aria-label"));
+    const rowTitles = (container: HTMLDivElement) => Array.from(container.querySelectorAll("[data-testid='issue-row']"))
+      .map((row) => row.firstElementChild?.textContent);
+
+    let openRows: Issue[];
+    beforeEach(() => {
+      openRows = [needsMe, closedRoot];
+      mockIssuesApi.list.mockImplementation(async (_companyId: string, filters: { subtreeOpen?: boolean }) => {
+        if (filters.subtreeOpen === true) return openRows;
+        if (filters.subtreeOpen === false) return [doneRoot];
+        return [];
+      });
+      mockIssuesApi.countSubtree.mockResolvedValue({ count: 120 });
+      mockIssuesApi.hierarchyContext.mockImplementation(async (_companyId: string, body: { rootIds: string[] }) => ({
+        issues: body.rootIds.includes("closed-root")
+          ? [{ ...openChild, role: "descendant" }, { ...doneChild, role: "descendant" }]
+          : [],
+        childCountByParentId: {},
+        truncated: false,
+      }));
+    });
+
+    const renderList = (onActive = vi.fn()) => (
+      <IssuesList issues={[]} agents={[]} projects={[]} viewStateKey={collectionKey}
+        rowPresentation="task" enableAgentCreatedVisibilityFilter attentionSort={scope}
+        onAttentionSortActiveChange={onActive} onUpdateIssue={() => undefined} />
+    );
+
+    it("opens on attention with segments, a folded Done count and the closed-parent hint", async () => {
+      const onActive = vi.fn();
+      const { root } = renderWithQueryClient(renderList(onActive), container);
+
+      await waitForAssertion(() => {
+        expect(headers(container)).toEqual(["需要我 · 1", "进行中 · 1", "已完成 · 99+"]);
+        // Open sub-tasks first, the closed one sinks; the folded Done segment shows no rows.
+        expect(rowTitles(container)).toEqual(["Waiting on me", "Shipped parent", "Still going", "Finished child"]);
+      }, 40);
+      expect(onActive).toHaveBeenLastCalledWith(true);
+      expect(container.textContent).toContain("子单进行中");
+      expect(container.querySelector("[data-testid='issue-attention-progress']")?.textContent).toBe("1/2 · 1 进行中");
+      const openCall = mockIssuesApi.list.mock.calls.find(([, filters]) => filters.subtreeOpen === true)![1];
+      expect(openCall).toMatchObject({ rootsOnly: true, contextUserId: "me", includeSubtreeAttention: true, limit: 1000 });
+      expect(mockIssuesApi.list.mock.calls.some(([, filters]) => filters.subtreeOpen === false)).toBe(false);
+      act(() => root.unmount());
+    });
+
+    it("unfolds Done on demand, pages it by cursor and remembers it", async () => {
+      const { root } = renderWithQueryClient(renderList(), container);
+      await waitForAssertion(() => expect(headers(container)).toContain("已完成 · 99+"), 40);
+
+      const doneHeader = container.querySelector<HTMLButtonElement>("button[data-attention-segment-header]")!;
+      expect(doneHeader.getAttribute("aria-expanded")).toBe("false");
+      act(() => doneHeader.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+
+      await waitForAssertion(() => expect(rowTitles(container)).toContain("All wrapped up"), 40);
+      const doneCall = mockIssuesApi.list.mock.calls.find(([, filters]) => filters.subtreeOpen === false)![1];
+      expect(doneCall).toMatchObject({ rootsOnly: true, sortField: "updatedAt", sortDir: "desc", limit: 20 });
+      const stored = JSON.parse(localStorage.getItem(taskCollectionPreferencesStorageKey({ companyId: "company-1", collectionKey }))!);
+      expect(stored.viewState).toMatchObject({ sortField: "attention", attentionDoneExpanded: true });
+      act(() => root.unmount());
+    });
+
+    it("keeps rows in place on a live update and offers a refresh pill (③)", async () => {
+      const { root, queryClient } = renderWithQueryClient(renderList(), container);
+      await waitForAssertion(() => expect(headers(container)).toEqual(["需要我 · 1", "进行中 · 1", "已完成 · 99+"]), 40);
+
+      // The review was answered: the task now belongs in progress.
+      openRows = [{ ...needsMe, title: "Answered", subtreeAttention: attention("active", { active: 1 }) }, closedRoot];
+      await act(async () => {
+        await queryClient.invalidateQueries({ queryKey: ["issues", "company-1"] });
+      });
+      await waitForAssertion(() => {
+        expect(rowTitles(container)[0]).toBe("Answered");
+        expect(headers(container)).toEqual(["需要我 · 1", "进行中 · 1", "已完成 · 99+"]);
+        expect(container.querySelector("[data-testid='issue-attention-updates-pill']")?.textContent).toBe("1 条有更新 · 点此刷新");
+      }, 40);
+
+      act(() => container.querySelector<HTMLButtonElement>("[data-testid='issue-attention-updates-pill']")!
+        .dispatchEvent(new MouseEvent("click", { bubbles: true })));
+      await waitForAssertion(() => {
+        expect(headers(container)).toEqual(["进行中 · 2", "已完成 · 99+"]);
+        expect(container.querySelector("[data-testid='issue-attention-updates-pill']")).toBeNull();
+      });
+      act(() => root.unmount());
+    });
+
+    it("switches back to Updated with date separators", async () => {
+      const onActive = vi.fn();
+      const { root } = renderWithQueryClient(
+        <IssuesList issues={[createIssue({ id: "plain", title: "Plain row", updatedAt: at(0) })]} agents={[]} projects={[]}
+          viewStateKey={collectionKey} rowPresentation="task" enableAgentCreatedVisibilityFilter attentionSort={scope}
+          onAttentionSortActiveChange={onActive} onUpdateIssue={() => undefined} />,
+        container,
+      );
+      await waitForAssertion(() => expect(headers(container).length).toBeGreaterThan(0), 40);
+
+      const sortButton = Array.from(container.querySelectorAll("button")).find((button) => button.getAttribute("title") === "Sort");
+      act(() => sortButton?.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+      const updatedOption = await (async () => {
+        let option: HTMLButtonElement | undefined;
+        await waitForAssertion(() => {
+          option = Array.from(document.body.querySelectorAll("button")).find((button) => button.textContent === "Updated");
+          expect(option).toBeTruthy();
+        });
+        return option!;
+      })();
+      act(() => updatedOption.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+
+      await waitForAssertion(() => {
+        expect(onActive).toHaveBeenLastCalledWith(false);
+        expect(headers(container)).toEqual([]);
+        expect(rowTitles(container)).toEqual(["Plain row"]);
+        expect(Array.from(container.querySelectorAll("[data-issues-date-separator]")).map((el) => el.getAttribute("aria-label")))
+          .toEqual(["Today"]);
+      }, 40);
+      act(() => root.unmount());
+    });
+
+    it("is not offered where the page does not opt in", async () => {
+      const { root } = renderWithQueryClient(
+        <IssuesList issues={[createIssue({ title: "Plain row" })]} agents={[]} projects={[]} viewStateKey={collectionKey}
+          rowPresentation="task" onUpdateIssue={() => undefined} />,
+        container,
+      );
+      await waitForAssertion(() => expect(rowTitles(container)).toEqual(["Plain row"]));
+      expect(headers(container)).toEqual([]);
+      expect(mockIssuesApi.countSubtree).not.toHaveBeenCalled();
+      act(() => root.unmount());
     });
   });
 
