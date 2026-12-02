@@ -46,6 +46,12 @@ import type {
 import { api, ApiError, detachInflightGet, type RequestOptions } from "./client";
 import { CommentSubmissionUnknownError } from "../lib/comment-submit-result";
 
+export type IssueHierarchyContextResponse = {
+  issues: Array<CompactIssue & { role: "ancestor" | "descendant" }>;
+  childCountByParentId: Record<string, number>;
+  truncated: boolean;
+};
+
 function hasCommentReceipt(value: unknown): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const row = value as Record<string, unknown>;
@@ -220,6 +226,16 @@ export const issuesApi = {
       ? api.get<CompactIssue[]>(path, options)
       : api.get<CompactIssue[]>(path);
   },
+  hierarchyContext: (
+    companyId: string,
+    body: { rootIds: string[]; collapsedParentIds: string[]; includeDescendants: boolean },
+    options?: RequestOptions,
+  ) =>
+    api.post<IssueHierarchyContextResponse>(
+      `/companies/${companyId}/issues/hierarchy-context`,
+      body,
+      options,
+    ),
   count: (
     companyId: string,
     filters: {

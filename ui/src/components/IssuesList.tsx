@@ -1,6 +1,6 @@
 import { useShowAgentCreatedTasks } from "../hooks/useShowAgentCreatedTasks";
-import { useIssueHierarchyContext } from "../hooks/useIssueHierarchyContext";
-import { includeIssueHierarchyContext } from "../lib/issue-hierarchy-context";
+import { ISSUE_HIERARCHY_SKELETON_MS, useDelayedFlag, useIssueHierarchyContext } from "../hooks/useIssueHierarchyContext";
+import { includeIssueHierarchyContext, withholdUnplacedSubtasks } from "../lib/issue-hierarchy-context";
 import { startTransition, useDeferredValue, useEffect, useMemo, useState, useCallback, useRef } from "react";
 import type { ReactNode } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -70,12 +70,13 @@ import { CollectionToolbar, type CollectionToolbarProps } from "./CollectionTool
 import { IssuesList as LegacyIssuesList } from "./LegacyIssuesList";
 import { useStreamlinedUiEnabled } from "../hooks/useStreamlinedUiEnabled";
 import { PageSkeleton } from "./PageSkeleton";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { CircleDot, Plus, ArrowUpDown, Layers, Check, ChevronRight, List, ListTree, Search, CircleSlash2, ChevronsDownUp, PanelTopClose, RotateCcw, ListCollapse,
-  SquareKanban,
+  SquareKanban, Loader2,
 } from "lucide-react";
 import {
   KanbanBoard,
@@ -112,6 +113,22 @@ function issuesListNavEntryKey(entry: IssuesListNavEntry): string {
 }
 
 // CSS.escape is missing in some non-browser environments (jsdom tests).
+const ISSUE_TREE_SKELETON_DEPTHS = [0, 1, 1, 0, 1, 2, 0, 0];
+
+/** Row placeholder shaped like a task tree, so the first real frame is not flatter than the skeleton. */
+function IssueTreeSkeleton() {
+  return (
+    <div data-testid="issue-tree-skeleton" aria-busy="true" aria-label="Loading tasks" className="space-y-1">
+      {ISSUE_TREE_SKELETON_DEPTHS.map((depth, index) => (
+        <div key={index} className="flex items-center gap-2" style={{ paddingLeft: depth * 20 }}>
+          <Skeleton className="h-4 w-4 shrink-0 rounded-full" />
+          <Skeleton className="h-9 flex-1 rounded-none" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function escapeAttrValue(value: string): string {
   return typeof CSS !== "undefined" && typeof CSS.escape === "function"
     ? CSS.escape(value)
@@ -834,7 +851,6 @@ function StreamlinedIssuesList({
   }, [enableAgentCreatedVisibilityFilter, showAgentCreatedTasks]);
   const [issueSearch, setIssueSearch] = useState(initialSearch ?? "");
   const [renderedIssueRowLimit, setRenderedIssueRowLimit] = useState(INITIAL_ISSUE_ROW_RENDER_LIMIT);
-  const [hierarchyRowBudget, setHierarchyRowBudget] = useState(INITIAL_ISSUE_ROW_RENDER_LIMIT);
   const [visibleIssueColumns, setVisibleIssueColumns] = useState<InboxIssueColumn[]>(initialPreferences.columns);
   const renderedIssueIdsRef = useRef("");
   const initialServerFillRequestedRef = useRef(false);
@@ -1303,16 +1319,27 @@ function StreamlinedIssuesList({
     || viewState.boardColumnPageSize !== KANBAN_COLUMN_DEFAULT_PAGE_SIZE;
 
   // Missing ancestors are always loaded so sub-tasks nest under their parent
-  // instead of flattening to the root level (PEN-626). Children only need a
-  // separate read while agent-created tasks are hidden from the main list.
+  // instead of flattening to the root level (PEN-626). Children only need to
+  // be added while agent-created tasks are hidden from the main list.
   const hierarchyEnabled = enableAgentCreatedVisibilityFilter && viewState.nestingEnabled && viewState.viewMode === "list";
   const hierarchyChildrenEnabled = hierarchyEnabled && !viewState.showAgentCreatedTasks;
+  // The view adopts the stored show/hide preference one render late; asking
+  // before then would fetch the other mode's context for a list about to change.
+  const hierarchyViewSynced = viewState.showAgentCreatedTasks === showAgentCreatedTasks;
   const hierarchy = useIssueHierarchyContext(
-    selectedCompanyId, filtered.slice(0, renderedIssueRowLimit), viewState.collapsedParents,
-    hierarchyEnabled,
-    hierarchyRowBudget,
-    { loadedIssues: issues, includeChildren: hierarchyChildrenEnabled },
+    selectedCompanyId, filtered, viewState.collapsedParents,
+    hierarchyEnabled && hierarchyViewSynced,
+    { includeDescendants: hierarchyChildrenEnabled },
   );
+  // A failed context read falls back to showing every row rather than hiding some.
+  const hierarchyGating = hierarchyEnabled && !hierarchy.error;
+  const hierarchyWaiting = hierarchyGating && (hierarchy.isWaiting || !hierarchyViewSynced);
+  const hierarchyUnsettled = hierarchyGating && (!hierarchy.isSettled || !hierarchyViewSynced);
+  const hierarchySlow = useDelayedFlag(
+    hierarchyWaiting || (hierarchyUnsettled && hierarchy.isFetching),
+    ISSUE_HIERARCHY_SKELETON_MS,
+  );
+  const showHierarchySkeleton = hierarchyWaiting && !hierarchySlow && !isLoading;
   const baseGroupedContent = useMemo(() => {
     if (viewState.groupBy === "none") {
       return [{ key: "__all", label: null as string | null, items: filtered }];
@@ -1411,11 +1438,23 @@ function StreamlinedIssuesList({
     // rather than trailing the group.
     items: hierarchyEnabled
       ? sortIssues(
-        includeIssueHierarchyContext(group.items, [...issues, ...hierarchy.issues], { descendants: hierarchyChildrenEnabled }),
+        hierarchyUnsettled
+          ? withholdUnplacedSubtasks(
+            includeIssueHierarchyContext(group.items, [...issues, ...hierarchy.issues], { descendants: hierarchyChildrenEnabled }),
+            hierarchy.coveredRootIds,
+          )
+          : includeIssueHierarchyContext(group.items, [...issues, ...hierarchy.issues], { descendants: hierarchyChildrenEnabled }),
         viewState,
       )
       : group.items,
-  })), [baseGroupedContent, hierarchy.issues, issues, hierarchyEnabled, hierarchyChildrenEnabled, viewState]);
+  })), [
+    baseGroupedContent, hierarchy.issues, hierarchyUnsettled, hierarchy.coveredRootIds,
+    issues, hierarchyEnabled, hierarchyChildrenEnabled, viewState,
+  ]);
+  const hierarchyChildCount = useCallback(
+    (issueId: string) => (hierarchyChildrenEnabled ? hierarchy.childCountByParentId[issueId] ?? 0 : 0),
+    [hierarchy.childCountByParentId, hierarchyChildrenEnabled],
+  );
   const visibleListRowCount = groupedContent.reduce((total, group) => total + group.items.length, 0);
 
 
@@ -1442,7 +1481,7 @@ function StreamlinedIssuesList({
           out.push({
             type: "issue",
             issue,
-            hasChildren: children.length > 0,
+            hasChildren: children.length > 0 || hierarchyChildCount(issue.id) > 0,
             expanded,
             budgetOrdinal: budgetCount,
           });
@@ -1458,6 +1497,7 @@ function StreamlinedIssuesList({
     viewState.collapsedGroups,
     viewState.collapsedParents,
     viewState.nestingEnabled,
+    hierarchyChildCount,
   ]);
 
   const listNavStateRef = useRef({
@@ -1608,7 +1648,6 @@ function StreamlinedIssuesList({
     renderedIssueIdsRef.current = nextIssueIds;
 
     const sameResultsOrAppend = previousIssueIds.length > 0 && nextIssueIds.startsWith(previousIssueIds);
-    if (!sameResultsOrAppend) setHierarchyRowBudget(INITIAL_ISSUE_ROW_RENDER_LIMIT);
     setRenderedIssueRowLimit((current) => {
       const nextInitialLimit = Math.min(visibleListRowCount, INITIAL_ISSUE_ROW_RENDER_LIMIT);
       // Context arrives asynchronously and must not undo a reveal request.
@@ -1619,16 +1658,10 @@ function StreamlinedIssuesList({
     });
   }, [filtered, visibleListRowCount, viewState.viewMode, hierarchyEnabled]);
 
-  const hasMoreHierarchyRows = hierarchyEnabled && hierarchy.hasMore;
   const hasMoreRenderedRows = viewState.viewMode === "list" && renderedIssueRowLimit < visibleListRowCount;
   const remainingIssueRowCount = Math.max(visibleListRowCount - renderedIssueRowLimit, 0);
   const loadMoreIssueRows = useCallback(() => {
     if (viewState.viewMode !== "list") return;
-    if (hasMoreHierarchyRows && !hierarchy.isFetching) {
-      setHierarchyRowBudget((current) => current + ISSUE_ROW_RENDER_BATCH_SIZE);
-      setRenderedIssueRowLimit((current) => current + ISSUE_ROW_RENDER_BATCH_SIZE);
-      return;
-    }
     if (hasMoreRenderedRows) {
       setRenderedIssueRowLimit((current) => Math.min(visibleListRowCount, current + ISSUE_ROW_RENDER_BATCH_SIZE));
       return;
@@ -1640,8 +1673,6 @@ function StreamlinedIssuesList({
     visibleListRowCount,
     hasMoreIssues,
     hasMoreRenderedRows,
-    hasMoreHierarchyRows,
-    hierarchy.isFetching,
     isLoadingMoreIssues,
     onLoadMoreIssues,
     viewState.viewMode,
@@ -1649,7 +1680,7 @@ function StreamlinedIssuesList({
 
   const canLoadMoreIssues = viewState.viewMode === "list"
     && !isLoading
-    && (hasMoreRenderedRows || (hasMoreHierarchyRows && !hierarchy.isFetching) || (hasMoreIssues && !isLoadingMoreIssues));
+    && (hasMoreRenderedRows || (hasMoreIssues && !isLoadingMoreIssues));
 
   useEffect(() => {
     if (!canLoadMoreIssues) return;
@@ -2047,7 +2078,13 @@ function StreamlinedIssuesList({
         )}
       />
 
-      {(isLoading || externalObjectFilterLoading) && <PageSkeleton variant="issues-list" />}
+      {hierarchySlow ? (
+        <p role="status" data-testid="issue-hierarchy-loading" className="-mt-3 text-xs text-muted-foreground">
+          Loading task hierarchy…
+        </p>
+      ) : null}
+      {(isLoading || externalObjectFilterLoading) && (hierarchyEnabled ? <IssueTreeSkeleton /> : <PageSkeleton variant="issues-list" />)}
+      {showHierarchySkeleton && !externalObjectFilterLoading ? <IssueTreeSkeleton /> : null}
       {error && <p className="text-sm text-destructive">{error.message}</p>}
       {!searchWithinLoadedIssues && normalizedIssueSearch.length > 0 && searchedIssues.length === ISSUE_SEARCH_RESULT_LIMIT && (
         <p className="text-xs text-muted-foreground">
@@ -2060,7 +2097,8 @@ function StreamlinedIssuesList({
         </p>
       )}
       {hierarchy.error ? <p className="text-sm text-destructive">Failed to load task hierarchy: {hierarchy.error.message}</p> : null}
-      {!isLoading && !externalObjectFilterLoading && visibleListRowCount === 0 && viewState.viewMode === "list" && (
+      {!isLoading && !externalObjectFilterLoading && visibleListRowCount === 0 && viewState.viewMode === "list"
+        && !hierarchyUnsettled && (
         <EmptyState
           icon={CircleDot}
           message="No tasks match the current filters or search."
@@ -2080,7 +2118,7 @@ function StreamlinedIssuesList({
           revealIncrement={viewState.boardColumnPageSize}
           onUpdateIssue={onUpdateIssue}
         />
-      ) : (
+      ) : showHierarchySkeleton ? null : (
         <div className="-mx-2 sm:mx-0">
           {groupedContent.map((group) => {
           if (remainingRowsToRender <= 0) return null;
@@ -2143,8 +2181,17 @@ function StreamlinedIssuesList({
                   remainingRowsToRender -= 1;
 
                   const children = childMap.get(issue.id) ?? [];
-                  const hasChildren = children.length > 0;
-                  const totalDescendants = hasChildren ? countDescendants(issue.id, childMap) : 0;
+                  const childCount = hierarchyChildCount(issue.id);
+                  const hasChildren = children.length > 0 || childCount > 0;
+                  const totalDescendants = hasChildren ? Math.max(countDescendants(issue.id, childMap), childCount) : 0;
+                  // Roots keep their place; only the chevron says their sub-tasks are on the way.
+                  const childrenPending = depth === 0 && !hasChildren && hierarchyChildrenEnabled && hierarchySlow
+                    && !hierarchy.coveredRootIds.has(issue.id);
+                  const childrenPendingIndicator = (
+                    <span data-testid="issue-children-loading" className="inline-flex h-4 w-4 shrink-0 items-center justify-center" aria-label="Loading sub-tasks">
+                      <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />
+                    </span>
+                  );
                   const isExpanded = !viewState.collapsedParents.includes(issue.id);
                   const useDeferredRowRendering = !(hasChildren && isExpanded);
                   const issueProject = issue.projectId ? projectById.get(issue.projectId) ?? null : null;
@@ -2299,7 +2346,7 @@ function StreamlinedIssuesList({
                             >
                               <ChevronRight className={cn("h-3.5 w-3.5 transition-transform", isExpanded && "rotate-90")} />
                             </button>
-                          ) : (
+                          ) : childrenPending ? childrenPendingIndicator : (
                             <span data-slot="task-row-disclosure-spacer" className="h-4 w-4 shrink-0" aria-hidden="true" />
                           )
                         ) : undefined}
@@ -2344,6 +2391,8 @@ function StreamlinedIssuesList({
                               >
                                 <ChevronRight className={cn("h-3.5 w-3.5 transition-transform", isExpanded && "rotate-90")} />
                               </button>
+                            ) : childrenPending ? (
+                              <span className="hidden sm:inline-flex">{childrenPendingIndicator}</span>
                             ) : (
                               <span className="hidden w-4 shrink-0 sm:block" />
                             )}
@@ -2471,10 +2520,10 @@ function StreamlinedIssuesList({
           </Collapsible>
           );
           })}
-          {(remainingIssueRowCount > 0 || hasMoreHierarchyRows || hasMoreIssues || isLoadingMoreIssues) && (
+          {(remainingIssueRowCount > 0 || hasMoreIssues || isLoadingMoreIssues) && (
             <div className="py-2" data-testid="issues-load-more-sentinel">
               <p className="text-xs text-muted-foreground">
-                {isLoadingMoreIssues || (hierarchyEnabled && hierarchy.isFetching)
+                {isLoadingMoreIssues
                   ? "Loading more tasks..."
                   : remainingIssueRowCount > 0
                     ? `Rendering ${Math.min(renderedIssueRowLimit, visibleListRowCount)} of ${visibleListRowCount} tasks`

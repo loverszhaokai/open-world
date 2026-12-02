@@ -302,6 +302,10 @@ import { decisionTrainingService } from "../services/decision-training.js";
 import { feedbackService } from "../services/feedback.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
 import {
+  ISSUE_HIERARCHY_CONTEXT_MAX_ROOTS,
+  ISSUE_HIERARCHY_CONTEXT_MAX_ROWS,
+} from "../services/issue-hierarchy-context-limits.js";
+import {
   ISSUE_BLOCKER_DIAGNOSTICS_MAX_BLOCKERS,
   ISSUE_WAKE_DIAGNOSTICS_LOOKBACK_DAYS,
   ISSUE_WAKE_DIAGNOSTICS_MAX_ACTIVITY_RECORDS,
@@ -429,6 +433,11 @@ const inboxArchiveBodySchema = z
 }).strict().default({});
 const externalObjectSummariesSchema = z.object({
   issueIds: z.array(z.string().uuid()).max(1000),
+}).strict();
+const issueHierarchyContextSchema = z.object({
+  rootIds: z.array(z.string()).max(ISSUE_HIERARCHY_CONTEXT_MAX_ROOTS),
+  collapsedParentIds: z.array(z.string()).max(ISSUE_HIERARCHY_CONTEXT_MAX_ROWS).default([]),
+  includeDescendants: z.boolean().default(true),
 }).strict();
 const revokeIssueAccessGrantSchema = z.object({}).strict().default({});
 const createIssueAccessGrantSchema = z.object({
@@ -5575,6 +5584,43 @@ export function issueRoutes(
     return rows.filter((_, index) => decisions[index]?.allowed);
   }
 
+  async function compactIssueRowsForRead(
+    req: Request,
+    companyId: string,
+    result: any[],
+    interruptions: Awaited<ReturnType<typeof taskInterruptionPresentations>>,
+  ): Promise<CompactIssue[]> {
+    const issueIds = result.map((issue) => issue.id);
+    const [handoffStates, recoveryActionByIssue] = await Promise.all([
+      listSuccessfulRunHandoffStates(db, companyId, issueIds),
+      recoveryActionsSvc.listActiveForIssues(companyId, issueIds),
+    ]);
+    const actor = getActorInfo(req);
+    await Promise.all(
+      result.map(async (issue) => {
+        const activeRecoveryAction =
+          recoveryActionByIssue.get(issue.id) ?? null;
+        if (!activeRecoveryAction) return;
+        const revalidated = await revalidateActiveSourceRecoveryForRead({
+          issue,
+          trigger: "read_projection",
+          actor,
+          activeRecoveryAction,
+        });
+        if (revalidated) recoveryActionByIssue.set(issue.id, revalidated);
+        else recoveryActionByIssue.delete(issue.id);
+      }),
+    );
+    return result.map((issue) =>
+      toCompactIssue({
+        ...issue,
+        activeRecoveryAction: recoveryActionByIssue.get(issue.id) ?? null,
+        interruption: interruptions.get(issue.id) ?? null,
+        successfulRunHandoff: handoffStates.get(issue.id) ?? null,
+      }),
+    );
+  }
+
   async function actorCanReadCompanyScope(req: Request, companyId: string) {
     const decision = await access.decide({
       actor: req.actor,
@@ -8566,34 +8612,7 @@ export function issueRoutes(
         const issueIds = result.map((issue) => issue.id);
         const interruptions = await taskInterruptionPresentations(db, companyId, result);
         if (compactView) {
-          const [handoffStates, recoveryActionByIssue] = await Promise.all([
-            listSuccessfulRunHandoffStates(db, companyId, issueIds),
-            recoveryActionsSvc.listActiveForIssues(companyId, issueIds),
-          ]);
-          const actor = getActorInfo(req);
-          await Promise.all(
-            result.map(async (issue) => {
-              const activeRecoveryAction =
-                recoveryActionByIssue.get(issue.id) ?? null;
-              if (!activeRecoveryAction) return;
-              const revalidated = await revalidateActiveSourceRecoveryForRead({
-                issue,
-                trigger: "read_projection",
-                actor,
-                activeRecoveryAction,
-              });
-              if (revalidated) recoveryActionByIssue.set(issue.id, revalidated);
-              else recoveryActionByIssue.delete(issue.id);
-            }),
-          );
-          const compactResult = result.map((issue) =>
-            toCompactIssue({
-              ...issue,
-              activeRecoveryAction: recoveryActionByIssue.get(issue.id) ?? null,
-              interruption: interruptions.get(issue.id) ?? null,
-              successfulRunHandoff: handoffStates.get(issue.id) ?? null,
-            }),
-          );
+          const compactResult = await compactIssueRowsForRead(req, companyId, result, interruptions);
           return {
             kind: "compact",
             body: compactResult,
@@ -10352,6 +10371,48 @@ export function issueRoutes(
     const summary = await externalObjectsSvc.getIssueSummary(issue.id);
     res.json(summary);
   });
+
+  // Read-only: POST only because 1000 root ids do not fit a query string.
+  router.post(
+    "/companies/:companyId/issues/hierarchy-context",
+    validate(issueHierarchyContextSchema),
+    async (req, res) => {
+      const companyId = req.params.companyId as string;
+      assertCompanyAccess(req, companyId);
+      if (isTaskBridgeKeyActor(req)) {
+        res.status(403).json({ error: "Task bridge keys cannot use company-wide issue list APIs" });
+        return;
+      }
+      const body = req.body as z.infer<typeof issueHierarchyContextSchema>;
+      const readCondition = await issueReadSqlCondition(db, req.actor);
+      const context = await svc.hierarchyContextIds(companyId, {
+        rootIds: body.rootIds,
+        collapsedParentIds: body.collapsedParentIds,
+        includeDescendants: body.includeDescendants,
+        readCondition,
+      });
+      const roleById = new Map<string, "ancestor" | "descendant">([
+        ...context.ancestorIds.map((id) => [id, "ancestor"] as const),
+        ...context.descendantIds.map((id) => [id, "descendant"] as const),
+      ]);
+      const rawRows = await svc.list(companyId, {
+        readCondition,
+        ids: [...roleById.keys()],
+        includeRoutineExecutions: true,
+      });
+      const visibleRows = await actorCanReadCompanyScope(req, companyId)
+        ? rawRows
+        : await filterIssuesForActor(req, rawRows);
+      const rows = await redactIssueRelationEdgesOnRows(req, companyId, visibleRows);
+      const interruptions = await taskInterruptionPresentations(db, companyId, rows);
+      const compactRows = await compactIssueRowsForRead(req, companyId, rows, interruptions);
+      res.json({
+        issues: compactRows.map((issue) => ({ ...issue, role: roleById.get(issue.id)! })),
+        childCountByParentId: context.childCountByParentId,
+        truncated: context.truncated,
+      });
+    },
+  );
 
   router.post(
     "/companies/:companyId/issues/external-object-summaries",
