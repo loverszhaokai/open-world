@@ -6,9 +6,16 @@ usage() {
   cat <<'EOF'
 Usage:
   scripts/paperclip-issue-update.sh [--issue-id ID] [--status STATUS] [--comment TEXT] [--dry-run]
+  scripts/paperclip-issue-update.sh [--issue-id ID] --comment-only [--dry-run]
 
 Reads a multiline markdown comment from stdin when stdin is piped. This preserves
 newlines when building the JSON payload for PATCH /api/issues/{issueId}.
+
+--comment-only posts the comment with POST /api/issues/{issueId}/comments and
+changes nothing else. It checks that the stored body matches the text sent.
+
+Always quote the heredoc delimiter (<<'MD'). An unquoted <<MD, or body text in
+"--comment \"...\"", lets bash run `backticks` and $(...) inside the text.
 
 Examples:
   scripts/paperclip-issue-update.sh --issue-id "$PAPERCLIP_TASK_ID" --status in_progress <<'MD'
@@ -23,6 +30,10 @@ Examples:
 
   - Fixed the issue update helper
   MD
+
+  scripts/paperclip-issue-update.sh --issue-id "$PAPERCLIP_TASK_ID" --comment-only <<'MD'
+  Checked `git diff` on `PEN-123`; nothing else changed.
+  MD
 EOF
 }
 
@@ -36,6 +47,7 @@ require_command() {
 issue_id="${PAPERCLIP_TASK_ID:-}"
 status=""
 comment_arg=""
+comment_only=0
 dry_run=0
 
 while [[ $# -gt 0 ]]; do
@@ -51,6 +63,10 @@ while [[ $# -gt 0 ]]; do
     --comment)
       comment_arg="${2:-}"
       shift 2
+      ;;
+    --comment-only)
+      comment_only=1
+      shift
       ;;
     --dry-run)
       dry_run=1
@@ -82,15 +98,31 @@ fi
 
 require_command jq
 
-payload="$(
-  jq -nc \
-    --arg status "$status" \
-    --arg comment "$comment" \
-    '
-      (if $status == "" then {} else {status: $status} end) +
-      (if $comment == "" then {} else {comment: $comment} end)
-    '
-)"
+if [[ "$comment_only" == "1" ]]; then
+  if [[ -n "$status" ]]; then
+    printf -- '--comment-only cannot be combined with --status.\n' >&2
+    exit 1
+  fi
+  if [[ -z "$comment" ]]; then
+    printf -- '--comment-only needs a comment on stdin or via --comment.\n' >&2
+    exit 1
+  fi
+  method=POST
+  url_path="/api/issues/$issue_id/comments"
+  payload="$(jq -nc --arg body "$comment" '{body: $body}')"
+else
+  method=PATCH
+  url_path="/api/issues/$issue_id"
+  payload="$(
+    jq -nc \
+      --arg status "$status" \
+      --arg comment "$comment" \
+      '
+        (if $status == "" then {} else {status: $status} end) +
+        (if $comment == "" then {} else {comment: $comment} end)
+      '
+  )"
+fi
 
 if [[ "$dry_run" == "1" ]]; then
   printf '%s\n' "$payload"
@@ -114,8 +146,8 @@ while :; do
   body=""
   set +e
   response="$(
-    curl -sS -m 30 -X PATCH \
-      "$PAPERCLIP_API_URL/api/issues/$issue_id" \
+    curl -sS -m 30 -X "$method" \
+      "$PAPERCLIP_API_URL$url_path" \
       -H "Authorization: Bearer $PAPERCLIP_API_KEY" \
       -H "X-Paperclip-Run-Id: $PAPERCLIP_RUN_ID" \
       -H 'Content-Type: application/json' \
@@ -134,6 +166,14 @@ while :; do
     if [[ -z "$body" ]]; then
       printf 'Issue update FAILED: HTTP %s with an empty response body. A real update echoes the issue JSON; treat this write as not saved.\n' "$http_code" >&2
       exit 1
+    fi
+    if [[ "$comment_only" == "1" ]]; then
+      returned_body="$(jq -r '.body // empty' <<<"$body" 2>/dev/null || true)"
+      if [[ "$returned_body" != "$comment" ]]; then
+        printf 'Comment check FAILED: the stored body differs from the text sent. Delete it (DELETE /api/issues/%s/comments/<id>) and post again.\n' "$issue_id" >&2
+        printf '%s\n' "$body" >&2
+        exit 1
+      fi
     fi
     if [[ -n "$status" ]]; then
       returned_status="$(jq -r '.status // empty' <<<"$body" 2>/dev/null || true)"

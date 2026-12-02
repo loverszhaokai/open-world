@@ -149,6 +149,45 @@ describe("paperclip issue update helper", () => {
       expect(requests[0]).toMatchObject({ method: "PATCH", url: "/api/issues/issue-1", authorization: "Bearer test-key", runId: "test-run" });
     });
 
+  it("--comment-only posts the body verbatim to the comments endpoint without touching status", async () => {
+    const { baseUrl, requests } = await startServer((request, _attempt, res) => {
+      const payload = JSON.parse(request.body) as { body: string };
+      res.writeHead(201, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "comment-1", issueId: "issue-1", body: payload.body }));
+    });
+    const comment = "Checked `git diff` on `PEN-123`\n\n- $HOME, $(whoami) and \\`escaped\\` stay literal";
+
+    const result = await runHelper(baseUrl, ["--issue-id", "issue-1", "--comment-only"], { input: comment });
+
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ id: "comment-1", body: comment });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ method: "POST", url: "/api/issues/issue-1/comments", runId: "test-run" });
+    expect(JSON.parse(requests[0]?.body ?? "{}")).toEqual({ body: comment });
+  });
+
+  it("--comment-only fails when the stored body differs from the text sent", async () => {
+    const { baseUrl } = await startServer((_request, _attempt, res) => {
+      res.writeHead(201, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "comment-1", body: "Checked  on " }));
+    });
+
+    const result = await runHelper(baseUrl, ["--issue-id", "issue-1", "--comment-only"], { input: "Checked `git diff` on `PEN-123`" });
+
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("stored body differs");
+  });
+
+  it("--comment-only rejects --status and an empty comment before sending anything", async () => {
+    const withStatus = await runHelper("", ["--issue-id", "issue-1", "--comment-only", "--status", "done", "--comment", "x"]);
+    expect(withStatus.code).toBe(1);
+    expect(withStatus.stderr).toContain("cannot be combined with --status");
+
+    const empty = await runHelper("", ["--issue-id", "issue-1", "--comment-only"], { input: "" });
+    expect(empty.code).toBe(1);
+    expect(empty.stderr).toContain("needs a comment");
+  });
+
   it("keeps the repository entrypoint working outside the repository", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-helper-wrapper-"));
     cleanupFns.push(() => fs.rm(root, { recursive: true, force: true }));

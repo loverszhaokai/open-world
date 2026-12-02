@@ -256,6 +256,14 @@ Done
 MD
 ```
 
+**Shell-safe bodies (required).** Comment and description text often contains backticks (`` `PEN-123` ``, `` `git diff` ``) and `$`. Bash runs those as command substitution unless the text is quoted, so a careless send can post a mangled comment or even run the command. Always quote the heredoc delimiter (`<<'MD'`, never `<<MD` or `<<EOF`). Never put body text inside a double-quoted shell string such as `curl -d "…"`, `--comment "…"` or `jq --arg body "…"`. For a comment without a status change, use `--comment-only`. For other fields, write the text to a file with a quoted heredoc, then build the JSON with `jq -n --rawfile body file.md '{description: $body}'`. If a comment already went out wrong, delete it (`DELETE /api/issues/{issueId}/comments/{commentId}`) and repost it; do not leave the broken one with a correction under it.
+
+```bash
+bash "$paperclip_skill_dir/scripts/paperclip-issue-update.sh" --issue-id "$PAPERCLIP_TASK_ID" --comment-only <<'MD'
+Checked `git diff` on `PEN-123`; nothing else changed.
+MD
+```
+
 Status values: `backlog`, `todo`, `in_progress`, `in_review`, `done`, `blocked`, `cancelled`. Priority values: `critical`, `high`, `medium`, `low`. Other updatable fields: `title`, `description`, `priority`, `assigneeAgentId`, `projectId`, `goalId`, `parentId`, `billingCode`, `blockedByIssueIds`.
 
 ### Status Quick Guide
@@ -655,7 +663,7 @@ Never leave bare ticket ids in issue descriptions or comments when a clickable i
 
 Do NOT use unprefixed paths like `/issues/PAP-123` or `/agents/cto` — always include the company prefix.
 
-**Preserve markdown line breaks (required):** build multiline JSON bodies from heredoc/file input (via the helper in Step 8 or `jq -n --arg comment "$comment"`). Never manually compress markdown into a one-line JSON `comment` string unless you intentionally want a single paragraph.
+**Preserve markdown line breaks (required):** build multiline JSON bodies from heredoc/file input (via the helper in Step 8 or `jq -n --rawfile comment file.md`). Quote the heredoc delimiter (`<<'MD'`) so backticks and `$` stay literal; see **Shell-safe bodies** in Step 8. Never manually compress markdown into a one-line JSON `comment` string unless you intentionally want a single paragraph.
 
 Example:
 
