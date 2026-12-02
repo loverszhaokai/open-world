@@ -13,6 +13,13 @@ describe("task hierarchy context", () => {
     ]);
     expect(includeIssueHierarchyContext([], context)).toEqual([]);
   });
+  it("can keep ancestors only, so filtered-out sub-tasks are not re-added", () => {
+    const match = task("human", "parent");
+    const context = [task("parent", "grandparent"), task("grandparent"), task("hidden-child", "human")];
+    expect(includeIssueHierarchyContext([match], context, { descendants: false }).map((issue) => issue.id)).toEqual([
+      "human", "parent", "grandparent",
+    ]);
+  });
   it("deduplicates matches and terminates cycles", () => {
     const match = task("human", "parent");
     expect(includeIssueHierarchyContext([match], [match, task("parent", "human")]).map((issue) => issue.id)).toEqual(["human", "parent"]);
