@@ -2960,6 +2960,9 @@ function toCompactIssue(issue: any): CompactIssue {
     ...(issue.isUnreadForMe !== undefined
       ? { isUnreadForMe: issue.isUnreadForMe }
       : {}),
+    ...(issue.hasPendingRequestForMe !== undefined
+      ? { hasPendingRequestForMe: issue.hasPendingRequestForMe }
+      : {}),
     activeRecoveryAction: issue.activeRecoveryAction ?? null,
     interruption: issue.interruption ?? null,
     successfulRunHandoff: issue.successfulRunHandoff ?? null,
