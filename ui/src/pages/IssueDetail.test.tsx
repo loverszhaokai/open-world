@@ -622,13 +622,50 @@ vi.mock("@/components/ui/separator", () => ({
   Separator: () => <hr />,
 }));
 
-vi.mock("@/components/ui/popover", () => ({
-  Popover: ({ children }: { children?: ReactNode }) => <>{children}</>,
-  PopoverTrigger: ({ children }: { children?: ReactNode }) => <>{children}</>,
-  PopoverContent: ({ children }: { children?: ReactNode }) => (
-    <div>{children}</div>
-  ),
-}));
+vi.mock("@/components/ui/popover", async () => {
+  const { cloneElement, createContext, forwardRef, isValidElement, useContext } =
+    await import("react");
+  // Uncontrolled popovers keep rendering their content inline; controlled ones
+  // (open + onOpenChange) only render it while open, and the trigger toggles.
+  const PopoverState = createContext<{
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
+  }>({});
+  return {
+    Popover: ({
+      children,
+      open,
+      onOpenChange,
+    }: {
+      children?: ReactNode;
+      open?: boolean;
+      onOpenChange?: (open: boolean) => void;
+    }) => (
+      <PopoverState.Provider value={{ open, onOpenChange }}>
+        {children}
+      </PopoverState.Provider>
+    ),
+    // Forwards props/ref so an enclosing TooltipTrigger asChild still works.
+    PopoverTrigger: forwardRef<
+      HTMLElement,
+      { children?: ReactNode; asChild?: boolean } & Record<string, unknown>
+    >(({ children, asChild: _asChild, ...props }, ref) => {
+      const { open, onOpenChange } = useContext(PopoverState);
+      if (!onOpenChange || !isValidElement<Record<string, unknown>>(children)) {
+        return <>{children}</>;
+      }
+      return cloneElement(children, {
+        ...props,
+        ref,
+        onClick: () => onOpenChange(!open),
+      });
+    }),
+    PopoverContent: ({ children }: { children?: ReactNode }) => {
+      const { open } = useContext(PopoverState);
+      return open === false ? null : <div>{children}</div>;
+    },
+  };
+});
 
 vi.mock("@/components/ui/dialog", () => ({
   Dialog: ({ children, open }: { children?: ReactNode; open?: boolean }) =>
@@ -3209,6 +3246,124 @@ describe("IssueDetail", () => {
         "Assignee: Unknown agent",
       );
       expect(container.innerHTML).not.toContain(missingAgentId.slice(0, 8));
+    });
+  });
+
+  it("changes the assignee from the header avatar and keeps the properties panel in sync", async () => {
+    let current = createIssue({ assigneeAgentId: "agent-1", createdByUserId: "user-1" });
+    mockIssuesApi.get.mockImplementation(async () => current);
+    mockIssuesApi.update.mockImplementation(async (_id: string, data: Partial<Issue>) => {
+      current = { ...current, ...data };
+      return current;
+    });
+    mockAgentsApi.list.mockResolvedValue([
+      createAgent(),
+      createAgent({ id: "agent-2", name: "ClaudeCoder", urlKey: "claudecoder" }),
+    ]);
+    mockAccessApi.listUserDirectory.mockResolvedValue({
+      users: [
+        {
+          principalId: "user-1",
+          status: "active",
+          user: { id: "user-1", name: "Dotta", email: "dotta@example.com", image: null },
+        },
+      ],
+    });
+
+    await act(async () => {
+      renderIssueView();
+    });
+    await flushReact();
+    await flushReact();
+
+    const assigneeAvatar = () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="issue-assignee-avatar"]');
+    const pickerSearch = () =>
+      container.querySelector('input[placeholder="Search assignees..."]');
+    await waitForAssertion(() => {
+      expect(assigneeAvatar()?.tagName).toBe("BUTTON");
+      expect(assigneeAvatar()?.getAttribute("aria-label")).toBe("Assignee: CodexCoder");
+    });
+    expect(pickerSearch()).toBeNull();
+
+    // The originator stays read-only: not a button, and clicking it opens nothing.
+    const originatingAvatar = container.querySelector<HTMLElement>(
+      '[data-testid="issue-originating-avatar"]',
+    );
+    expect(originatingAvatar?.tagName).toBe("SPAN");
+    await act(async () => {
+      originatingAvatar?.click();
+    });
+    expect(pickerSearch()).toBeNull();
+
+    await act(async () => {
+      assigneeAvatar()?.click();
+    });
+    await waitForAssertion(() => expect(pickerSearch()).toBeTruthy());
+    const option = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "ClaudeCoder",
+    );
+    expect(option).toBeTruthy();
+    await act(async () => {
+      option!.click();
+    });
+
+    await waitForAssertion(() => {
+      expect(mockIssuesApi.update).toHaveBeenCalledWith(expect.anything(), {
+        assigneeAgentId: "agent-2",
+        assigneeUserId: null,
+      });
+      expect(pickerSearch()).toBeNull();
+      expect(assigneeAvatar()?.getAttribute("aria-label")).toBe("Assignee: ClaudeCoder");
+      // The properties panel (opened via openPanel) receives the same issue.
+      const panelProps = mockOpenPanel.mock.calls.at(-1)?.[0]?.props.children?.props as
+        | { issue: Issue }
+        | undefined;
+      expect(panelProps?.issue.assigneeAgentId).toBe("agent-2");
+    });
+  });
+
+  it("offers a dashed + Assignee placeholder that sets the first assignee", async () => {
+    let current = createIssue({ assigneeAgentId: null, assigneeUserId: null, createdByUserId: null });
+    mockIssuesApi.get.mockImplementation(async () => current);
+    mockIssuesApi.update.mockImplementation(async (_id: string, data: Partial<Issue>) => {
+      current = { ...current, ...data };
+      return current;
+    });
+    mockAgentsApi.list.mockResolvedValue([createAgent()]);
+
+    await act(async () => {
+      renderIssueView();
+    });
+    await flushReact();
+    await flushReact();
+
+    const placeholder = () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="issue-assignee-placeholder"]');
+    await waitForAssertion(() => {
+      expect(placeholder()?.getAttribute("aria-label")).toBe("Set assignee");
+      expect(placeholder()?.textContent).toBe("Assignee");
+      expect(placeholder()?.className).toContain("border-dashed");
+    });
+
+    await act(async () => {
+      placeholder()?.click();
+    });
+    const option = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "CodexCoder",
+    );
+    expect(option).toBeTruthy();
+    await act(async () => {
+      option!.click();
+    });
+
+    await waitForAssertion(() => {
+      expect(placeholder()).toBeNull();
+      expect(
+        container
+          .querySelector('[data-testid="issue-assignee-avatar"]')
+          ?.getAttribute("aria-label"),
+      ).toBe("Assignee: CodexCoder");
     });
   });
 
