@@ -5,6 +5,7 @@ import {
   PROVIDER_QUOTA_RECOVERY_DEFAULT_BACKOFF_MS,
   classifyAdapterFailureForRecovery,
   classifyContinuationFailure,
+  parseProviderQuotaDatedReset,
 } from "./service.js";
 import { legacyExecutionNeedsReconciliation } from "../legacy-execution-recovery.js";
 import { isConfigurationIncompleteFailedRun } from "../../modules/wake-queue/domain/values.js";
@@ -144,6 +145,71 @@ describe("classifyAdapterFailureForRecovery", () => {
       kind: "provider_quota",
       retryAt: new Date("2026-08-29T02:30:00.000Z"),
       parsedResetTime: true,
+    });
+  });
+
+  it("parses the dated weekly-limit reset instead of retrying hourly", () => {
+    // Recorded verbatim from a production run.
+    const now = new Date("2026-11-23T21:04:30.000Z");
+    expect(classifyAdapterFailureForRecovery({
+      errorCode: "provider_quota",
+      error: "ACP agent reported a terminal limit failure.\nYou've hit your weekly limit · resets Nov 27, 3am (UTC)",
+      resultJson: { errorFamily: "provider_quota" },
+    }, now)).toEqual({
+      kind: "provider_quota",
+      retryAt: new Date("2026-11-27T03:00:00.000Z"),
+      parsedResetTime: true,
+    });
+  });
+
+  it("parses Codex's dated 'try again at' reset with an explicit year", () => {
+    const now = new Date("2026-11-23T21:04:30.000Z");
+    expect(classifyAdapterFailureForRecovery({
+      errorCode: "provider_quota",
+      error: "You’ve hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at Nov 25th, 2026 5:03 AM.",
+      resultJson: null,
+    }, now)).toEqual({
+      kind: "provider_quota",
+      retryAt: new Date("2026-11-25T05:03:00.000Z"),
+      parsedResetTime: true,
+    });
+  });
+
+  it("rolls a year-less dated reset into next year and honours its time zone", () => {
+    expect(parseProviderQuotaDatedReset(
+      "You've hit your weekly limit · resets Jan 2, 9:30pm (America/Chicago)",
+      new Date("2026-12-30T12:00:00.000Z"),
+    )).toEqual(new Date("2027-01-03T03:30:00.000Z"));
+    expect(parseProviderQuotaDatedReset("resets at 3pm (UTC)", new Date())).toBeNull();
+    expect(parseProviderQuotaDatedReset("resets tomorrow 3am", new Date())).toBeNull();
+  });
+
+  it.each([
+    ["clock, UTC", "You've hit your session limit · resets 2:26am (UTC)"],
+    ["clock, no zone", "You've hit your session limit · resets 2:26am"],
+    ["dated", "You've hit your weekly limit · resets Nov 24, 2:26am (UTC)"],
+  ])("retries in 5 minutes when the reset minute has just passed (%s)", (_label, error) => {
+    // Refused at 02:26:06 with the same 2:26 reset. The
+    // clock reset used to roll to tomorrow and the dated one to the 1h default.
+    const now = new Date("2026-11-24T02:26:06.000Z");
+    expect(classifyAdapterFailureForRecovery({
+      errorCode: "provider_quota",
+      error: `ACP agent reported a terminal limit failure.\n${error}`,
+      resultJson: { errorFamily: "provider_quota" },
+    }, now)).toEqual({
+      kind: "provider_quota",
+      retryAt: new Date("2026-11-24T02:31:06.000Z"),
+      parsedResetTime: true,
+    });
+  });
+
+  it("rolls a clock reset to the next day once it is more than 15 minutes old", () => {
+    expect(classifyAdapterFailureForRecovery({
+      errorCode: "provider_quota",
+      error: "You've hit your session limit · resets 2:26am (UTC)",
+      resultJson: null,
+    }, new Date("2026-11-24T02:41:01.000Z"))).toMatchObject({
+      retryAt: new Date("2026-11-25T02:26:00.000Z"),
     });
   });
 

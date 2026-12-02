@@ -34,13 +34,21 @@ import {
 } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
+  agentWakeupRequests,
   agents,
+  companies,
   environmentLeases,
   heartbeatRuns,
   issues,
   nativeRunFinalizations,
 } from "@paperclipai/db";
 import { logger } from "../../middleware/logger.js";
+
+// How long a claimed wakeup whose run has already ended must sit untouched
+// before recovery treats it as abandoned. Long enough to clear completeRun's
+// terminal-status-then-settle window, short enough that a genuinely stranded
+// task resumes on the next periodic sweep instead of waiting for a restart.
+const STRANDED_CLAIM_MIN_AGE_MS = 5 * 60_000;
 import {
   claimNativeRestartRecoveries,
   closeIdleWarmNativeSessionsForRestart,
@@ -86,6 +94,11 @@ import type { environmentRuntimeService, ProviderResourceDisposition } from "../
 import type { agentInstructionWorkingCopyService } from "../agent-instruction-working-copies.js";
 import type { createHeartbeatRunState } from "./run-state.js";
 import type { HeartbeatRetryDependencies, createHeartbeatRetries } from "./retries.js";
+import {
+  SERVER_SHUTDOWN_RESUME_DELAY_MS,
+  SERVER_SHUTDOWN_RESUME_MAX_ATTEMPTS,
+  SERVER_SHUTDOWN_RESUME_RETRY_REASON,
+} from "./retries.js";
 import type { CancelRunOptions } from "./run-control.js";
 
 type HeartbeatRun = typeof heartbeatRuns.$inferSelect;
@@ -400,6 +413,7 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
     run: typeof heartbeatRuns.$inferSelect,
     agent: typeof agents.$inferSelect,
     now: Date,
+    opts?: { controllerCrashed?: boolean },
   ) {
     // Completion deliveries own their durable bounded retry and reply identity.
     // A second process-loss retry would compete for the same outbox input.
@@ -410,7 +424,17 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
     // transient retries; process loss must not open a second retry budget.
     if (run.runtimeMode === "native" || await legacyExecutionNeedsReconciliationWithEvidence(db, run))
       return null;
-    const scheduled = await scheduleBoundedRetryForRun(run, agent, { now });
+    const scheduled = await scheduleBoundedRetryForRun(run, agent, run.errorCode === "server_shutdown_interrupted"
+      ? {
+          now,
+          retryReason: SERVER_SHUTDOWN_RESUME_RETRY_REASON,
+          wakeReason: SERVER_SHUTDOWN_RESUME_RETRY_REASON,
+          maxAttempts: SERVER_SHUTDOWN_RESUME_MAX_ATTEMPTS,
+          delayMs: SERVER_SHUTDOWN_RESUME_DELAY_MS,
+        }
+      // A crashed controller already waited out its lease; this is not a
+      // provider failure that needs backoff, so the same tick promotes it.
+      : { now, ...(opts?.controllerCrashed ? { delayMs: 0 } : {}) });
     return scheduled.outcome === "scheduled" ? scheduled.run : null;
   }
 
@@ -2285,8 +2309,16 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
       if (locallyTracked) continue;
       if (await hasLiveLegacyController(db, run)) continue;
 
+      // An expired lease held by another boot already proves its controller
+      // stopped renewing (a hard crash). Reap it now instead of after the
+      // staleness threshold: the stale-lock sweeper runs later in the same
+      // tick and would otherwise terminalize it with no continuation.
+      const controllerOfDeadBoot =
+        run.runtimeMode !== "native" &&
+        !!run.controllerBootId &&
+        run.controllerBootId !== legacyControllerBootId;
       // Apply staleness threshold to avoid false positives
-      if (staleThresholdMs > 0) {
+      if (staleThresholdMs > 0 && !controllerOfDeadBoot) {
         const refTime = run.updatedAt ? new Date(run.updatedAt).getTime() : 0;
         if (now.getTime() - refTime < staleThresholdMs) continue;
       }
@@ -2443,6 +2475,7 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
             finalizedRun,
             retryAgent,
             now,
+            { controllerCrashed: controllerOfDeadBoot },
           );
         }
       } else if (retryAgent) {
@@ -2541,6 +2574,81 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
     ])).catch(() => {
       logger.error({ errorKind: "agent_status_reconciliation_failed" }, "stranded agent status repair failed");
     });
+
+    // A hard kill (SIGKILL/OOM) can stop the process between claiming a wakeup
+    // and finalizing its run, leaving the request stuck in "claimed" forever:
+    // the reaper above only scans status='running', and the native-status
+    // dispatcher only reconsiders rows whose runId IS NULL. Nothing else
+    // revisits a claimed request whose run has already reached a terminal
+    // state, so its agent is never woken again and the issue stalls silently.
+    // Hand each to the shared bounded retry, which keeps the native, chat
+    // completion and legacy-reconciliation guards and the retry budget.
+    try {
+      const strandedClaims = await db
+        .select({ wakeId: agentWakeupRequests.id, run: heartbeatRuns })
+        .from(agentWakeupRequests)
+        .innerJoin(heartbeatRuns, eq(heartbeatRuns.id, agentWakeupRequests.runId))
+        .innerJoin(companies, and(
+          eq(companies.id, agentWakeupRequests.companyId),
+          eq(companies.status, "active"),
+        ))
+        .where(and(
+          eq(agentWakeupRequests.status, "claimed"),
+          inArray(heartbeatRuns.status, ["interrupted", "failed", "cancelled"]),
+          // completeRun writes the run's terminal status first and settles the
+          // wakeup only after accounting and liveness persist, so a normally
+          // finishing run briefly looks identical to an abandoned one. Require
+          // the run to have been finished for a while before claiming it is
+          // stranded, so this sweep never races that settlement.
+          lte(heartbeatRuns.updatedAt, new Date(now.getTime() - STRANDED_CLAIM_MIN_AGE_MS)),
+        ))
+        .orderBy(asc(agentWakeupRequests.updatedAt), asc(agentWakeupRequests.id))
+        .limit(50);
+      for (const { wakeId, run } of strandedClaims) {
+        try {
+          const strandedAgent = await getAgent(run.agentId);
+          if (!strandedAgent) continue;
+          // Do the continuation work before clearing the marker. Settling the
+          // wakeup first would drop the row out of this sweep's own filter, so
+          // a throw below would leave the task stranded with nothing left to
+          // find it — a silent stall in place of a visible one.
+          const resumed = await enqueueProcessLossRetry(run, strandedAgent, now);
+          if (!resumed) await releaseIssueExecutionAndPromote(run);
+          // Clear the marker last, and only from "claimed": a normal
+          // settlement that won the race has already moved this row, and must
+          // not be overwritten (setWakeupStatus also keeps "cancelled" revoked).
+          await db
+            .update(agentWakeupRequests)
+            .set({
+              status: "failed",
+              error: run.errorCode ?? run.status,
+              finishedAt: new Date(),
+              updatedAt: new Date(),
+            })
+            .where(and(
+              eq(agentWakeupRequests.id, wakeId),
+              eq(agentWakeupRequests.status, "claimed"),
+            ));
+        } catch (error) {
+          // Leave the row for the next bounded sweep rather than aborting the rest.
+          logger.warn(
+            { err: error, wakeupRequestId: wakeId, runId: run.id },
+            "failed to recover stranded claimed wakeup",
+          );
+        }
+      }
+      if (strandedClaims.length > 0) {
+        logger.warn(
+          { recovered: strandedClaims.length },
+          "recovered stranded claimed wakeups whose run had already ended",
+        );
+      }
+    } catch (error) {
+      logger.error(
+        { err: error, errorKind: "stranded_claimed_wakeup_sweep_failed" },
+        "stranded claimed wakeup sweep failed",
+      );
+    }
 
     return { reaped: reaped.length, runIds: reaped };
   }

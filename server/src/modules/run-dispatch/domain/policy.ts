@@ -118,7 +118,15 @@ export type QueuedRunStalenessErrorCode =
   | "issue_execution_lock_changed"
   | "issue_blocked"
   | "issue_review_participant_changed"
-  | "issue_continuation_waiting_on_review";
+  | "issue_continuation_waiting_on_review"
+  | "interaction_not_pending";
+
+/**
+ * An interaction_pending wake checked against its interaction row: "pending"
+ * when the card is on this issue, addressed to the run's agent and still open;
+ * "not_pending" when it was addressed to the agent but is already settled.
+ */
+export type InteractionAddresseeWake = "pending" | "not_pending" | null;
 
 export type StalenessDecision =
   | { stale: false }
@@ -148,6 +156,8 @@ export type QueuedRunFacts = {
   /** A connection resolution or tool refresh can resume an agent waiting in review. */
   isConnectionContinuation?: boolean;
   isInteractionWake: boolean;
+  /** Verified against the interaction row; omitted means no addressee bypass. */
+  interactionAddresseeWake?: InteractionAddresseeWake;
   isAuthorizedSourceScopedRecovery: boolean;
   isNonAssigneeWorkspaceBusyRetry: boolean;
 
@@ -172,6 +182,7 @@ type OwnershipFacts = {
   issueAssigneeAgentId: string | null;
   isNonAssigneeWorkspaceBusyRetry: boolean;
   isInteractionWake?: boolean;
+  isPendingInteractionAddressee?: boolean;
   isCurrentReviewParticipant?: boolean;
   isAuthorizedSourceScopedRecovery?: boolean;
 };
@@ -187,6 +198,7 @@ function decideIssueOwnership(facts: OwnershipFacts): OwnershipOutcome {
   if (facts.issueAssigneeAgentId === facts.runAgentId) return "current_owner";
   if (facts.isNonAssigneeWorkspaceBusyRetry) return "current_owner";
   if (facts.isInteractionWake) return "current_owner";
+  if (facts.isPendingInteractionAddressee) return "current_owner";
   if (facts.isCurrentReviewParticipant) return "current_owner";
   if (facts.isAuthorizedSourceScopedRecovery) return "current_owner";
   return "reassigned";
@@ -569,11 +581,26 @@ export function decideQueuedRunStaleness(
     };
   }
 
+  const isPendingInteractionAddressee = facts.interactionAddresseeWake === "pending";
+  if (
+    facts.interactionAddresseeWake === "not_pending" &&
+    facts.issueAssigneeAgentId !== facts.runAgentId
+  ) {
+    return {
+      stale: true,
+      errorCode: "interaction_not_pending",
+      reason:
+        "Cancelled because the interaction that woke this non-assignee was already settled before the queued run could start",
+      details: { issueId: facts.issueId, wakeReason: facts.wakeReason },
+    };
+  }
+
   const ownership = decideIssueOwnership({
     runAgentId: facts.runAgentId,
     issueAssigneeAgentId: facts.issueAssigneeAgentId,
     isNonAssigneeWorkspaceBusyRetry: facts.isNonAssigneeWorkspaceBusyRetry,
     isInteractionWake: facts.isInteractionWake,
+    isPendingInteractionAddressee,
     isCurrentReviewParticipant:
       facts.reviewParticipant.isInReview &&
       facts.reviewParticipant.participantIsAgent &&
@@ -669,7 +696,7 @@ export function decideQueuedRunStaleness(
   const participantOutcome = decideReviewParticipant({
     ...facts.reviewParticipant,
     runAgentId: facts.runAgentId,
-    bypass: facts.wakeCommentIdPresent,
+    bypass: facts.wakeCommentIdPresent || isPendingInteractionAddressee,
   });
   if (participantOutcome === "participant_changed") {
     return {

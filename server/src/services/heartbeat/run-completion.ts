@@ -38,12 +38,14 @@ import type { createHeartbeatRetries, HeartbeatRetryDependencies } from "./retri
 import type { createHeartbeatQueue } from "./queue.js";
 import type { createHeartbeatRunControl, HeartbeatRunControlDependencies } from "./run-control.js";
 import type { issueService } from "../issues.js";
+import { NativeInteractionBridgeError } from "../native-runtime/native-interaction-bridge.js";
 import type { recoveryService } from "../recovery/index.js";
 import type { BudgetServiceHooks } from "../budgets.js";
 import type { providerTraceStore } from "../provider-trace-store.js";
 import type { createAgentIdentityRedactor } from "../agent-identity-redaction.js";
 import type { CurrentUserRedactionOptions } from "../../log-redaction.js";
 import type { AdapterExecutionResult } from "@paperclipai/adapter-utils";
+import type { ContextBreakdown } from "@paperclipai/adapter-utils/context-breakdown";
 import type { getRunLogStore, RunLogHandle } from "../run-log-store.js";
 import type { createHeartbeatRunState, getAdapterSessionCodec } from "./run-state.js";
 import type { EffectiveRunSessionConfigMetadata } from "./workspaces.js";
@@ -86,6 +88,8 @@ interface RunCompletionOutput {
   // Getters in the executor retain output that arrives while finalization awaits I/O.
   readonly stdoutExcerpt: string;
   readonly stderrExcerpt: string;
+  /** Estimated prompt section sizes reported by the adapter, if any. */
+  readonly contextBreakdown?: ContextBreakdown | null;
 }
 
 interface RunCompletionSession {
@@ -142,6 +146,20 @@ export interface FailHeartbeatRunSetupInput {
   providerDispatchStarted: boolean;
   identityRedactor: Pick<ReturnType<typeof createAgentIdentityRedactor>, "redact">;
   readFailureReportSecrets: () => string[];
+}
+
+// The bridge derives these from durable interaction state, so a replacement
+// run reads the same rows and is rejected the same way.
+const DETERMINISTIC_INTERACTION_BRIDGE_FAILURE_CODES = new Set<string>([
+  "native_interaction_self_approval",
+  "native_interaction_binding_mismatch",
+]);
+
+function isDeterministicInteractionBridgeFailure(error: unknown): boolean {
+  return (
+    error instanceof NativeInteractionBridgeError &&
+    DETERMINISTIC_INTERACTION_BRIDGE_FAILURE_CODES.has(error.code)
+  );
 }
 
 function nonRetryablePreflightFailureCode(error: unknown): string | null {
@@ -594,6 +612,7 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
       billingType: normalizeLedgerBillingType(
         adapterResult.billingType,
       ),
+      ...(output.contextBreakdown ? { contextBreakdown: output.contextBreakdown } : {}),
     };
 
     const persistedResultJson = cancellationResultJson(latestRun ?? run, outcome, mergeHeartbeatRunResultJson(
@@ -1229,7 +1248,10 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
         // exhaustion. Once its durable coordinator has classified a
         // terminal failure, generic issue recovery must not create a
         // replacement retryOfRunId chain for the same provider work.
-        suppressImmediateRecovery: nativeTerminalFailureCode !== null,
+        // A deterministic bridge rejection would fail every replacement.
+        suppressImmediateRecovery:
+          nativeTerminalFailureCode !== null ||
+          isDeterministicInteractionBridgeFailure(err),
       });
       await handleIssueReviewPathDisposition(livenessRun);
 

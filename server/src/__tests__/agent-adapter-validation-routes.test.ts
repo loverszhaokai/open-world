@@ -113,7 +113,16 @@ vi.mock("../services/remote-agent-profiles.js", () => ({
   remoteAgentProfileService: () => mockRemoteAgentProfileService,
 }));
 
+// Pin a Paperclip Runner-capable host so runner selection does not depend on the test machine's glibc.
+const supportedLocalRunnerPlatform = vi.hoisted(() => ({
+  localAgentRunnerTarget: () => ({ driver: "local", platform: "linux", architecture: "x64", libc: "glibc", glibcVersion: "2.39" }),
+  localPaperclipRunnerSupported: () => true,
+}));
+
+vi.mock("../lib/agent-runner-platform.js", () => supportedLocalRunnerPlatform);
+
 function registerModuleMocks() {
+  vi.doMock("../lib/agent-runner-platform.js", () => supportedLocalRunnerPlatform);
   vi.doMock("../services/index.js", () => ({
     agentService: () => mockAgentService,
     agentInstructionsService: () => mockAgentInstructionsService,

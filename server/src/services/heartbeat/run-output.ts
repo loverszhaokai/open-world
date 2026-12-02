@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import { sanitizeContextBreakdown, type ContextBreakdown } from "@paperclipai/adapter-utils/context-breakdown";
 import { heartbeatRuns, type Db } from "@paperclipai/db";
 import type { AdapterInvocationMeta, AdapterRuntimeEvent } from "../../adapters/index.js";
 import { redactCurrentUserText, type CurrentUserRedactionOptions } from "../../log-redaction.js";
@@ -32,6 +33,7 @@ export function createHeartbeatRunOutput(db: Db, input: HeartbeatRunOutputInput)
   let handle: RunLogHandle | null = null;
   let stdoutExcerpt = "";
   let stderrExcerpt = "";
+  let contextBreakdown: ContextBreakdown | null = null;
   let outputSeq = Number(run.lastOutputSeq ?? 0);
   let lastOutputFlushAt: Date | null = run.lastOutputAt ?? null;
   let lastLogRuntimeStatusTouchMs = 0;
@@ -165,6 +167,8 @@ export function createHeartbeatRunOutput(db: Db, input: HeartbeatRunOutputInput)
     const onLog = (stream: "stdout" | "stderr", chunk: string) =>
       appendIdentityRedactedLog(stream, identityRedactor.chunk(stream, chunk));
     const onAdapterMeta = async (meta: AdapterInvocationMeta) => {
+      // Keep the latest attempt's sizes for usageJson; numbers only.
+      if (meta.contextBreakdown) contextBreakdown = sanitizeContextBreakdown(meta.contextBreakdown);
       meta = identityRedactor.redact(meta);
       if (meta.env && secretKeys.size > 0) {
         for (const key of secretKeys) {
@@ -207,5 +211,6 @@ export function createHeartbeatRunOutput(db: Db, input: HeartbeatRunOutputInput)
     // Finalization awaits I/O and can receive more output before persisting excerpts.
     get stdoutExcerpt() { return stdoutExcerpt; },
     get stderrExcerpt() { return stderrExcerpt; },
+    get contextBreakdown() { return contextBreakdown; },
   };
 }

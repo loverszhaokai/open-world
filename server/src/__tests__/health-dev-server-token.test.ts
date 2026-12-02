@@ -94,6 +94,7 @@ describe("GET /health dev-server supervisor access", () => {
             processStartedAt: "2026-03-20T11:00:00.000Z",
             git: { available: false, unavailableReason: "git_unavailable" },
           },
+          bootCommit: null,
         }),
       );
 
@@ -108,6 +109,8 @@ describe("GET /health dev-server supervisor access", () => {
         deploymentExposure: "private",
         localAiLoginSupported: true,
         commit: null,
+        bootCommit: null,
+        processStartedAt: "2026-03-20T11:00:00.000Z",
         bootstrapStatus: "ready",
         bootstrapInviteActive: false,
         devServer: {

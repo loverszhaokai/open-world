@@ -78,6 +78,7 @@ import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { logger } from "./middleware/logger.js";
 import { setStartupRecoveryPhase } from "./startup-recovery-state.js";
+import { getBootCommit } from "./server-info.js";
 import {
   StartupRefusalError,
   migrationRefusalError,
@@ -151,8 +152,12 @@ import {
   closeHttpListenerForShutdown,
   coordinateHeartbeatSchedulerShutdown,
   drainRunExecutionFinalizersForShutdown,
+  createShutdownProgress,
   finalizeServerShutdown,
   loadWithoutCoordinatedShutdownSignalHooks,
+  runShutdownPhaseWithDeadline,
+  shutdownTeardownTimeoutMs,
+  type ShutdownStepRunner,
 } from "./shutdown.js";
 import { initializeCloudRuntimeIdentity } from "./services/cloud-runtime-identity.js";
 import { systemdNotify } from "./services/systemd-notify.js";
@@ -238,6 +243,9 @@ async function startServerWithDatabaseTeardown(
   startupDatabase: StartupDatabaseTeardown,
 ): Promise<StartedServer> {
   setStartupRecoveryPhase("starting");
+  // Pin the boot commit before anything slow (migrations, recovery) can give a
+  // checkout fast-forward time to land under this process.
+  getBootCommit();
   warnIfUnsupportedNodeVersion(process.versions.node, (message) => logger.warn(message));
 
   // Tracing must be active (or have failed and logged) before the first DB
@@ -2059,7 +2067,10 @@ async function startServerWithDatabaseTeardown(
     signal: "SIGINT" | "SIGTERM",
     exitProcess: boolean,
   ) => {
-    await systemdNotify(["--stopping", `--status=Stopping after ${signal}`]);
+    const progress = createShutdownProgress({ signal, log: logger });
+    const step = progress.step;
+    await step("systemd notify stopping", () =>
+      systemdNotify(["--stopping", `--status=Stopping after ${signal}`]));
     heartbeatSchedulerStopped = true;
     clearInterval(skillVersionRetentionInterval);
     clearTimeout(skillVersionRetentionStartup);
@@ -2067,21 +2078,22 @@ async function startServerWithDatabaseTeardown(
     clearInterval(nativeHarnessBackupExpirationInterval);
     clearTimeout(nativeHarnessBackupExpirationStartup);
     clearTimeout(nativeHarnessBackupExpirationContinuation);
-    await skillVersionRetention.dispose();
-    await skillSourceSync.stop();
+    await step("skill version retention", () => skillVersionRetention.dispose());
+    await step("skill source sync", () => skillSourceSync.stop());
     unsubscribeChatCompletions();
-    await deliveryWork.stop();
+    await step("delivery work", () => deliveryWork.stop());
     unregisterTerminalWorkspaceProbe?.();
     if (heartbeatSchedulerInterval) {
       clearInterval(heartbeatSchedulerInterval);
       heartbeatSchedulerInterval = null;
     }
 
-    const heartbeatShutdown = await coordinateHeartbeatSchedulerShutdown({
-      signal,
-      prepareHotRestartShutdown,
-      waitForHeartbeatSchedulerIdle,
-    });
+    const heartbeatShutdown = await step("heartbeat scheduler quiescence", () =>
+      coordinateHeartbeatSchedulerShutdown({
+        signal,
+        prepareHotRestartShutdown,
+        waitForHeartbeatSchedulerIdle,
+      }));
     const skipHeartbeatDrain = heartbeatShutdown.hotRestart?.skipDrain === true;
     const selectiveDrainRunIds = heartbeatShutdown.hotRestart?.drainRunIds ?? null;
     if (skipHeartbeatDrain) {
@@ -2099,12 +2111,13 @@ async function startServerWithDatabaseTeardown(
     const telemetryClient = getTelemetryClient();
     if (telemetryClient) {
       telemetryClient.stop();
-      await telemetryClient.flush();
+      await step("telemetry flush", () => telemetryClient.flush());
     }
 
     if (!skipHeartbeatDrain && drainHeartbeatRunsForShutdown) {
+      const drainRuns = drainHeartbeatRunsForShutdown;
       try {
-        const drain = await drainHeartbeatRunsForShutdown(signal, selectiveDrainRunIds);
+        const drain = await step("heartbeat run drain", () => drainRuns(signal, selectiveDrainRunIds));
         logger.info({ signal, drain }, "graceful heartbeat run drain complete");
       } catch (err) {
         logger.error({ err, signal }, "graceful heartbeat run drain failed");
@@ -2112,55 +2125,76 @@ async function startServerWithDatabaseTeardown(
     }
 
     if (!skipHeartbeatDrain) {
-      await drainRunExecutionFinalizersForShutdown({
-        signal,
-        drain: drainHeartbeatExecutionFinalizers,
-        timeoutMs: 30_000,
-        log: logger,
-      });
+      await step("run execution finalizers", () =>
+        drainRunExecutionFinalizersForShutdown({
+          signal,
+          drain: drainHeartbeatExecutionFinalizers,
+          timeoutMs: 30_000,
+          log: logger,
+        }));
     }
 
-    // Whatever the drain did not finalize (timed-out runs, the hot-restart
-    // skip path) still has a local-only tail when the in-flight run-log
-    // mirror is enabled; upload those tails now so an orderly restart
-    // never loses run output. No-op when the mirror is off.
-    try {
-      await flushInFlightRunLogMirrors();
-    } catch (err) {
-      logger.error({ err, signal }, "run-log in-flight mirror flush failed");
-    }
-
-    const appShutdown = (app as { locals?: { paperclipShutdown?: () => Promise<void> } }).locals
-      ?.paperclipShutdown;
+    const appShutdown = (app as {
+      locals?: { paperclipShutdown?: (step?: ShutdownStepRunner) => Promise<void> };
+    }).locals?.paperclipShutdown;
     const stopEmbeddedPostgres = embeddedPostgres && embeddedPostgresStartedByThisProcess
       ? () => embeddedPostgresSupervisor?.shutdown() ?? embeddedPostgres!.stop()
       : null;
 
-    // Await the ordered application teardown before the process exits. A live
-    // setup-token login session must stop and release its sandbox lease before
-    // the database and the provider stop, so an orderly shutdown never leaves a
-    // sandbox lease or confidential login state alive past the process exit.
-    // The HTTP listener closes first, while every service is still up, so a
-    // request in flight is drained against a working server and none reaches
-    // a route once the pool is gone; the programmatic close below then finds
-    // the listener already closed and skips.
-    await finalizeServerShutdown({
+    // Everything below only tears down services; no run state is decided here
+    // any more. Bound it, so a teardown step that never settles (e.g. a
+    // SIGTERMed server that went silent right after the run drain and was
+    // SIGKILLed 330s later) cannot hold the restart for the whole service stop timeout.
+    // On the deadline the embedded PostgreSQL this process owns still gets an
+    // orderly stop, then the process exits.
+    const teardown = await runShutdownPhaseWithDeadline({
       signal,
-      shutdownAppServices: appShutdown,
-      closeHttpListener: () =>
-        closeHttpListenerForShutdown({ server, signal, log: logger }),
-      drainPendingRunFailureReports: waitForPendingRunFailureReports,
-      // Mark the pool as ending before `sql.end()` rejects the first query,
-      // so the error handler recognizes a request that outlived the drain.
-      closeDatabase: () => {
-        (app.locals as { paperclipDatabaseClosing?: boolean }).paperclipDatabaseClosing = true;
-        return closeDatabaseClients();
-      },
-      stopEmbeddedPostgres,
-      shutdownInstrumentation,
-      shutdownSentry,
+      phase: "service teardown",
+      timeoutMs: shutdownTeardownTimeoutMs(),
+      pendingSteps: progress.pendingSteps,
+      onTimeout: stopEmbeddedPostgres,
       log: logger,
+      run: async () => {
+        // Whatever the drain did not finalize (timed-out runs, the hot-restart
+        // skip path) still has a local-only tail when the in-flight run-log
+        // mirror is enabled; upload those tails now so an orderly restart
+        // never loses run output. No-op when the mirror is off.
+        try {
+          await step("run-log in-flight mirror flush", () => flushInFlightRunLogMirrors());
+        } catch (err) {
+          logger.error({ err, signal }, "run-log in-flight mirror flush failed");
+        }
+
+        // Await the ordered application teardown before the process exits. A live
+        // setup-token login session must stop and release its sandbox lease before
+        // the database and the provider stop, so an orderly shutdown never leaves a
+        // sandbox lease or confidential login state alive past the process exit.
+        // The HTTP listener closes first, while every service is still up, so a
+        // request in flight is drained against a working server and none reaches
+        // a route once the pool is gone; the programmatic close below then finds
+        // the listener already closed and skips.
+        await finalizeServerShutdown({
+          signal,
+          step,
+          shutdownAppServices: appShutdown ? () => appShutdown(step) : undefined,
+          closeHttpListener: () =>
+            closeHttpListenerForShutdown({ server, signal, log: logger }),
+          drainPendingRunFailureReports: waitForPendingRunFailureReports,
+          // Mark the pool as ending before `sql.end()` rejects the first query,
+          // so the error handler recognizes a request that outlived the drain.
+          closeDatabase: () => {
+            (app.locals as { paperclipDatabaseClosing?: boolean }).paperclipDatabaseClosing = true;
+            return closeDatabaseClients();
+          },
+          stopEmbeddedPostgres,
+          shutdownInstrumentation,
+          shutdownSentry,
+          log: logger,
+        });
+      },
     });
+    progress.dispose();
+    logger.info({ signal, teardown, elapsedMs: progress.elapsedMs() }, "shutdown complete");
 
     if (!exitProcess && server.listening) {
       await new Promise<void>((resolveClose, rejectClose) => {

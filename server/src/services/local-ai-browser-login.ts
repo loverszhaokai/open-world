@@ -43,7 +43,8 @@ while True:
         if not data: break
         os.write(1, data)
 _, status = os.waitpid(pid, 0)
-sys.exit(os.waitstatus_to_exitcode(status))
+# os.waitstatus_to_exitcode needs Python 3.9; hosts such as Ubuntu 20.04 ship 3.8.
+sys.exit(-os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status))
 `;
 
 /** Run the same browser-code login used by sandbox connections on the local host. */

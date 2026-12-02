@@ -224,6 +224,7 @@ import { COMPANY_IMPORT_API_PATH } from "./routes/company-import-paths.js";
 import { apiCompression } from "./middleware/api-compression.js";
 import { chatWebhookBodyParser } from "./middleware/chat-webhook-body.js";
 import { createChatWebhookDiagnostics } from "./services/chat-webhook-diagnostics.js";
+import type { ShutdownStepRunner } from "./shutdown.js";
 
 type UiMode = "none" | "static" | "vite-dev";
 const FEEDBACK_EXPORT_FLUSH_INTERVAL_MS = 5_000;
@@ -1453,25 +1454,25 @@ export async function createApp(
   // second caller (for example the `exit` handler) awaits the same completion
   // instead of starting a second teardown.
   let appServicesShutdown: Promise<void> | null = null;
-  const shutdownAppServices = (): Promise<void> => {
+  const shutdownAppServices = (step: ShutdownStepRunner = (_name, run) => Promise.resolve().then(run)): Promise<void> => {
     if (appServicesShutdown) return appServicesShutdown;
     appServicesShutdown = (async () => {
       // The scheduler tick queries the database. Stop it here, inside the
       // awaited teardown, so no tick runs after the caller ends the pool.
       scheduler.stop();
-      await agentLifecycle.stop();
-      await publicMcpEvents?.stop();
-      await dotMcpEvents?.stop(); grokDispatcher.stop();
+      await step("agent lifecycle", () => agentLifecycle.stop());
+      await step("public MCP events", () => publicMcpEvents?.stop());
+      await step("dot MCP events", () => dotMcpEvents?.stop()); grokDispatcher.stop();
       jobCoordinator.stop();
       resourceLifecycleDelivery.dispose();
-      await deliveryWork.stop();
+      await step("app delivery work", () => deliveryWork.stop());
       unsubscribeChatPublicationSignals();
       chatReconciliation.stop();
       if (chatPublicationTimer) {
         clearInterval(chatPublicationTimer);
         chatPublicationTimer = null;
       }
-      await chatReconciliation.drain();
+      await step("chat reconciliation drain", () => chatReconciliation.drain());
       if (importTransferSweepTimer) {
         clearInterval(importTransferSweepTimer);
         importTransferSweepTimer = null;
@@ -1482,17 +1483,17 @@ export async function createApp(
       viteHmrServer?.close();
       hostServiceCleanup.disposeAll();
       hostServiceCleanup.teardown();
-      await stopMuseMaintenance();
-      await emailChannels.shutdown();
-      await chatChannels.shutdown();
+      await step("muse maintenance", () => stopMuseMaintenance());
+      await step("email channels", () => emailChannels.shutdown());
+      await step("chat channels", () => chatChannels.shutdown());
       // End the avatar worker pool, if a request ever started one, so no
       // render outlives the HTTP teardown.
-      await agentAvatars.close();
+      await step("agent avatars", () => agentAvatars.close());
       // Cancel every live setup-token login session and AWAIT the cancellation,
       // so each direct child stops and the server releases each lease before the
       // caller stops the database and the provider. A lease release that
       // fails stays a durable record for the startup reaper.
-      await setupTokenLoginService?.shutdown();
+      await step("setup-token login sessions", () => setupTokenLoginService?.shutdown());
     })();
     return appServicesShutdown;
   };

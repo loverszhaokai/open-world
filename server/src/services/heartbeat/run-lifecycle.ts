@@ -1142,9 +1142,10 @@ export function createHeartbeatLifecycle(db: Db, dependencies: HeartbeatLifecycl
 
     // Cancelling a queued run that never acquired provider execution is
     // positive bootstrap evidence. It must not hold unrelated queued messages.
+    // A parked retry that a user comment cancels has never started either.
     if (
       status === "cancelled" &&
-      previousStatus?.status === "queued" &&
+      (previousStatus?.status === "queued" || previousStatus?.status === "scheduled_retry") &&
       previousStatus.runtimeMode !== "native" &&
       !previousStatus.startedAt &&
       !previousStatus.processPid

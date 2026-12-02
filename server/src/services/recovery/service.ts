@@ -1,3 +1,4 @@
+import { DEPENDENCY_WAKE_REPEATED_FAILURE_STREAK, readDependencyWakeCircuit } from "./dependency-wake-circuit-breaker.js";
 import { isAgentAwaitingSetup } from "../../modules/agent-lifecycle/index.js";
 import { onboardingFirstTaskAwaitingUserSql } from "./onboarding-first-task-wait.js";
 import { isAiAuthenticationBlocked } from "../ai-auth-failure.js";
@@ -546,6 +547,23 @@ const CONTINUATION_RECOVERY_DEFAULT_MAX_ATTEMPTS = 1;
 const CONTINUATION_RECOVERY_TRANSIENT_BASE_BACKOFF_MS = 60_000;
 export const PROVIDER_QUOTA_RECOVERY_DEFAULT_BACKOFF_MS = 60 * 60 * 1000;
 
+// Providers print the reset to the minute or hour and actually reset a few
+// seconds later, so a retry at the reset time can be refused with the same,
+// now just-passed, time. Treat that as "resetting now" and retry shortly
+// rather than rolling to the next day (or year). Same rule as the Claude
+// adapter's retryNotBefore parser.
+export const PROVIDER_QUOTA_RESET_JUST_PASSED_WINDOW_MS = 15 * 60 * 1000;
+export const PROVIDER_QUOTA_RESET_JUST_PASSED_RETRY_DELAY_MS = 5 * 60 * 1000;
+
+function justPassedProviderQuotaRetryAt(resetAt: Date, now: Date) {
+  const pastMs = now.getTime() - resetAt.getTime();
+  if (pastMs < 0 || pastMs > PROVIDER_QUOTA_RESET_JUST_PASSED_WINDOW_MS)
+    return null;
+  return new Date(
+    now.getTime() + PROVIDER_QUOTA_RESET_JUST_PASSED_RETRY_DELAY_MS,
+  );
+}
+
 const PROVIDER_QUOTA_ERROR_RE =
   /(?:you(?:'|’)ve hit your (?:\w+ )?limit|usage limit(?: reached| exceeded)?|provider quota|quota (?:limit )?exceeded|model (?:is )?at capacity)/i;
 const CONFIGURATION_INCOMPLETE_ERROR_RE =
@@ -556,7 +574,71 @@ export type AdapterFailureRecoveryClassification =
   | { kind: "configuration_incomplete" }
   | null;
 
-function parseProviderQuotaClockReset(error: string, now: Date) {
+const PROVIDER_QUOTA_RESET_MONTHS = [
+  "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+];
+
+/**
+ * Dated reset wording, e.g. Claude's "resets Nov 27, 3am (UTC)" weekly limit
+ * and Codex's "try again at Nov 25th, 2026 5:03 AM". The clock-only parser
+ * below cannot read these, which left weekly limits on the hourly default.
+ */
+export function parseProviderQuotaDatedReset(error: string, now: Date): Date | null {
+  const match = error.match(
+    /(?:try again at|resets?(?:\s+at)?)\s+([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:(\d{4}),?\s+)?(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s*m\.?(?:\s*\(([^)]+)\)|\s+([A-Z]{2,5})\b)?/i,
+  );
+  if (!match) return null;
+  const month = PROVIDER_QUOTA_RESET_MONTHS.indexOf(match[1]!.slice(0, 3).toLowerCase());
+  const day = Number.parseInt(match[2]!, 10);
+  const hour12 = Number.parseInt(match[4]!, 10);
+  const minute = Number.parseInt(match[5] ?? "0", 10);
+  if (month < 0 || day < 1 || day > 31 || hour12 < 1 || hour12 > 12 || minute > 59) return null;
+  const hour = (hour12 % 12) + (match[6]!.toLowerCase() === "p" ? 12 : 0);
+  // A trailing word that is not a time zone ("5:03 AM to …") falls back to UTC.
+  const timeZoneHint = (match[7] ?? match[8])?.trim();
+  let timeZone = "UTC";
+  if (timeZoneHint) {
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: timeZoneHint });
+      timeZone = timeZoneHint;
+    } catch {
+      timeZone = "UTC";
+    }
+  }
+  const explicitYear = match[3] ? Number.parseInt(match[3], 10) : null;
+
+  const toUtc = (year: number) => {
+    const target = Date.UTC(year, month, day, hour, minute);
+    let candidate = new Date(target);
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const parts = Object.fromEntries(
+        new Intl.DateTimeFormat("en-US", {
+          timeZone, hourCycle: "h23", year: "numeric", month: "2-digit",
+          day: "2-digit", hour: "2-digit", minute: "2-digit",
+        }).formatToParts(candidate).map((part) => [part.type, part.value]),
+      );
+      const actual = Date.UTC(Number(parts.year), Number(parts.month) - 1,
+        Number(parts.day), Number(parts.hour), Number(parts.minute));
+      if (actual === target) break;
+      candidate = new Date(candidate.getTime() + (target - actual));
+    }
+    return candidate;
+  };
+
+  try {
+    if (explicitYear !== null) return toUtc(explicitYear);
+    // Without a year the reset is the next occurrence; allow a day of clock
+    // skew before rolling a just-passed date over to next year.
+    const thisYear = toUtc(now.getUTCFullYear());
+    return thisYear.getTime() >= now.getTime() - 24 * 60 * 60 * 1000
+      ? thisYear
+      : toUtc(now.getUTCFullYear() + 1);
+  } catch {
+    return null;
+  }
+}
+
+export function parseProviderQuotaClockReset(error: string, now: Date) {
   const match = error.match(
     /(?:try again at|resets?(?:\s+at)?)\s+(\d{1,2})(?::(\d{2}))?\s*(?:([ap])\.?\s*m\.?)?(?:\s*\(([^)]+)\)|\s+([A-Z]{2,5}))?/i,
   );
@@ -578,8 +660,11 @@ function parseProviderQuotaClockReset(error: string, now: Date) {
   if (!timeZone) {
     const retryAt = new Date(now);
     retryAt.setUTCHours(hour, minute, 0, 0);
-    if (retryAt.getTime() <= now.getTime())
+    if (retryAt.getTime() <= now.getTime()) {
+      const justPassed = justPassedProviderQuotaRetryAt(retryAt, now);
+      if (justPassed) return justPassed;
       retryAt.setUTCDate(retryAt.getUTCDate() + 1);
+    }
     return retryAt;
   }
 
@@ -627,7 +712,8 @@ function parseProviderQuotaClockReset(error: string, now: Date) {
       return candidate;
     };
     const sameDay = buildRetryAt(0);
-    return sameDay.getTime() > now.getTime() ? sameDay : buildRetryAt(1);
+    if (sameDay.getTime() > now.getTime()) return sameDay;
+    return justPassedProviderQuotaRetryAt(sameDay, now) ?? buildRetryAt(1);
   } catch {
     return null;
   }
@@ -685,6 +771,20 @@ export function classifyAdapterFailureForRecovery(
     return {
       kind: "provider_quota",
       retryAt: parsedPersistedRetryAt,
+      parsedResetTime: true,
+    };
+  }
+
+  const parsedDatedReset = parseProviderQuotaDatedReset(error, now);
+  const datedRetryAt = parsedDatedReset
+    ? parsedDatedReset > now
+      ? parsedDatedReset
+      : justPassedProviderQuotaRetryAt(parsedDatedReset, now)
+    : null;
+  if (datedRetryAt) {
+    return {
+      kind: "provider_quota",
+      retryAt: datedRetryAt,
       parsedResetTime: true,
     };
   }
@@ -4468,6 +4568,11 @@ export function recoveryService(
     );
   }
 
+  // How long an in_progress issue may sit with no run and no lock before it is
+  // handed back to the scheduler. Generous so a brief gap between claiming a
+  // task and recording its run is never mistaken for an abandoned task.
+  const STRANDED_IN_PROGRESS_GRACE_MS = 30 * 60 * 1000;
+
   async function reconcileStrandedAssignedIssues(opts?: {
     issueCreatedAtGte?: Date | null;
   }) {
@@ -5403,6 +5508,39 @@ export function recoveryService(
       }
 
       if (!latestRun && !issue.checkoutRunId && !issue.executionRunId) {
+        // An in_progress issue with no run at all and no lock is not "waiting on
+        // work" — nothing is executing it and nothing will, because every
+        // recovery path keys off a run id. The UI still renders it as live. Once
+        // it has been untouched for the grace window, hand it back so a
+        // scheduler can pick it up again. Other statuses keep the old skip:
+        // todo/in_review without a run are legitimately idle, not stranded.
+        const strandedSince = issue.updatedAt ? new Date(issue.updatedAt).getTime() : null;
+        if (
+          issue.status === "in_progress" &&
+          !issue.executionLockedAt &&
+          strandedSince !== null &&
+          Date.now() - strandedSince > STRANDED_IN_PROGRESS_GRACE_MS
+        ) {
+          await db
+            .update(issues)
+            .set({ status: "todo", updatedAt: new Date() })
+            .where(
+              and(
+                eq(issues.id, issue.id),
+                eq(issues.status, "in_progress"),
+                isNull(issues.checkoutRunId),
+                isNull(issues.executionRunId),
+                isNull(issues.executionLockedAt),
+              ),
+            );
+          logger.warn(
+            { issueId: issue.id, companyId: issue.companyId, strandedSince: issue.updatedAt },
+            "reset in_progress issue with no run or lock back to todo",
+          );
+          result.dispatchRequeued += 1;
+          result.issueIds.push(issue.id);
+          continue;
+        }
         result.skipped += 1;
         continue;
       }
@@ -5722,6 +5860,7 @@ export function recoveryService(
       healed: 0,
       existingWakeSkipped: 0,
       selfBlockedSkipped: 0,
+      failedWakeBackoffSkipped: 0,
       livePathSkipped: 0,
       interactionSkipped: 0,
       pauseHoldSkipped: 0,
@@ -5730,6 +5869,7 @@ export function recoveryService(
       deferredOrFailed: 0,
       enqueueFailed: 0,
       issueIds: [] as string[],
+      repeatedFailureIssueIds: [] as string[],
     };
 
     const source = opts?.source ?? "issue_graph_liveness.backstop";
@@ -5922,6 +6062,25 @@ export function recoveryService(
           continue;
         }
 
+        // A woken run that fails can leave the task blocked again, which starts a
+        // new blocked cycle and a new idempotency key. Without this breaker a
+        // deterministic failure re-woke the task on every sweep, forever.
+        const circuit = await readDependencyWakeCircuit(db, {
+          companyId,
+          issueId: candidate.id,
+          agentId,
+          blockerIssueIds: readiness.blockerIssueIds,
+        });
+        if (circuit.state === "backoff") {
+          result.failedWakeBackoffSkipped += 1;
+          if (circuit.consecutiveFailures >= DEPENDENCY_WAKE_REPEATED_FAILURE_STREAK) {
+            result.repeatedFailureIssueIds.push(candidate.id);
+          }
+          // No deferred-deadline scheduler here: the periodic sweep probes again
+          // on its first pass after circuit.retryAt.
+          continue;
+        }
+
         try {
           const wake = await deps.enqueueWakeup(agentId, {
             source: "automation",
@@ -5993,6 +6152,15 @@ export function recoveryService(
           blockerIssueId: opts?.blockerIssueId ?? null,
         },
         "issue graph liveness backstop healed resolved blocked dependency wakes",
+      );
+    }
+    if (result.repeatedFailureIssueIds.length > 0) {
+      logger.warn(
+        {
+          issueIds: result.repeatedFailureIssueIds,
+          source,
+        },
+        "issue graph liveness backstop is backing off blocked tasks whose resolved-dependency runs keep failing",
       );
     }
 
@@ -6263,6 +6431,10 @@ export function recoveryService(
   // still claims to be live but can no longer reach a terminal status on its
   // own, so a stuck "running" run can no longer block the sweep. Idempotent and
   // safe: clears at most one row's worth of lock columns per candidate.
+  // Grace window before a run-less executionLockedAt is treated as residue.
+  // Long enough that a lock claimed by a live scheduler is never stolen.
+  const STALE_LOCK_GRACE_MS = 30 * 60 * 1000;
+
   async function sweepStaleIssueLocks() {
     const result = {
       cleared: 0,
@@ -6280,7 +6452,17 @@ export function recoveryService(
       })
       .from(issues)
       .where(
-        sql`(${issues.checkoutRunId} is not null or ${issues.executionRunId} is not null)`,
+        // A lock is swept when a run column still references a run, OR when the
+        // issue kept only a stale executionLockedAt timestamp. The timestamp-only
+        // residue is what a killed process leaves behind: the run row never
+        // landed, so the run-id predicate alone can never see it and the lock
+        // survives forever. Require the timestamp to be older than the grace
+        // window so a lock claimed moments ago by a live scheduler is not stolen.
+        sql`(${issues.checkoutRunId} is not null or ${issues.executionRunId} is not null
+             or (${issues.checkoutRunId} is null
+                 and ${issues.executionRunId} is null
+                 and ${issues.executionLockedAt} is not null
+                 and ${issues.executionLockedAt} < ${new Date(Date.now() - STALE_LOCK_GRACE_MS).toISOString()}))`,
       );
 
     const referencedRunIds = [

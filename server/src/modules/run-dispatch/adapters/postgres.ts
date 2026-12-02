@@ -13,6 +13,7 @@ import {
   heartbeatRuns,
   issueRecoveryActions,
   issueComments,
+  issueThreadInteractions,
   issues,
   nativeRunFinalizations,
   projects,
@@ -45,6 +46,7 @@ import {
 import { parseIssueExecutionState } from "../../../services/issue-execution-policy.js";
 import { decideQueuedRunStaleness, decideScheduledRetryGate } from "../domain/policy.js";
 import type {
+  InteractionAddresseeWake,
   QueuedRunFacts,
   ReviewParticipantFacts,
   RetryReasonKind,
@@ -133,6 +135,31 @@ async function readNativeReviewParticipantFacts(db: Db, input: {
 
 function readNonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value : null;
+}
+
+/**
+ * Verifies an interaction_pending wake against the interaction it names: the
+ * card must be on this issue and addressed to the run's agent. Context alone
+ * never grants the non-assignee bypass.
+ */
+async function readInteractionAddresseeWake(db: Db, input: {
+  companyId: string; issueId: string; agentId: string; contextSnapshot: Record<string, unknown>;
+}): Promise<InteractionAddresseeWake> {
+  if (readNonEmptyString(input.contextSnapshot.wakeReason) !== "interaction_pending") return null;
+  const interactionId = readNonEmptyString(input.contextSnapshot.interactionId);
+  if (!interactionId) return null;
+  const row = await db
+    .select({ status: issueThreadInteractions.status })
+    .from(issueThreadInteractions)
+    .where(and(
+      eq(issueThreadInteractions.id, interactionId),
+      eq(issueThreadInteractions.companyId, input.companyId),
+      eq(issueThreadInteractions.issueId, input.issueId),
+      eq(issueThreadInteractions.addresseeAgentId, input.agentId),
+    ))
+    .then((rows) => rows[0] ?? null);
+  if (!row) return null;
+  return row.status === "pending" ? "pending" : "not_pending";
 }
 
 function classifyRetryReasonKind(retryReason: string | null): RetryReasonKind {
@@ -632,6 +659,11 @@ export function createPostgresRunDispatchAdapter(
       isConnectionContinuation: (isResolvedInteractionContinuation && context.interactionKind === "connection_intent")
         || context.source === "connection_tools.refreshed",
       isInteractionWake,
+      interactionAddresseeWake: issue
+        ? await readInteractionAddresseeWake(dbOrTx, {
+            companyId: input.companyId, issueId, agentId: input.agentId, contextSnapshot: context,
+          })
+        : null,
       isAuthorizedSourceScopedRecovery,
       isNonAssigneeWorkspaceBusyRetry: isNonAssigneeWorkspaceBusyRetry(retryReason, context),
       resumeIntent,

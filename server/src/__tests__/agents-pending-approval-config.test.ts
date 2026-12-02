@@ -17,7 +17,7 @@ import {
 } from "./helpers/embedded-postgres.js";
 import { agentService } from "../services/agents.ts";
 import { approvalService } from "../services/approvals.ts";
-import { paperclipRunnerSupportsPlatform } from "@paperclipai/shared";
+import { localPaperclipRunnerSupported } from "../lib/agent-runner-platform.js";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -72,7 +72,8 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
     const native = await lifecycle.requestHire(companyId, { name: "New Codex", adapterType: "codex_local", adapterConfig: { modelReasoningEffort: "high" }, status: "pending_approval" });
     const legacy = await lifecycle.requestHire(companyId, { name: "Legacy Codex", adapterType: "codex_local", runner: "legacy", adapterConfig: { extraArgs: ["--search"] }, status: "pending_approval" });
     const reviewedLegacy = await lifecycle.requestHire(companyId, { name: "Historical approved hire", adapterType: "codex_local", adapterConfig: {}, status: "pending_approval" }, { runnerResolved: true });
-    if (paperclipRunnerSupportsPlatform("codex_local", process.platform, process.arch)) {
+    // Hire selection uses the host glibc too (e.g. 2.31 hosts stay on the legacy runner).
+    if (localPaperclipRunnerSupported()) {
       expect(native).toMatchObject({ adapterType: "paperclip_runner", adapterConfig: { provider: "codex", modelReasoningEffort: "high" } });
     } else {
       expect(native).toMatchObject({ adapterType: "codex_local", adapterConfig: { modelReasoningEffort: "high" } });

@@ -1,3 +1,5 @@
+import { documentPresentationService } from "../services/document-presentations.js";
+import { roundWaitingHours, setDocumentPresentationSchema, summarizePendingInteractions } from "@paperclipai/shared";
 import { taskInterruptionPresentation, taskInterruptionPresentations } from "../services/task-interruption-presentation.js";
 import { parseObject } from "../adapters/utils.js";
 import { prepareRestrictedWorkspaceRetry } from "../services/restricted-workspace-retry.js";
@@ -210,6 +212,7 @@ import {
 } from "../services/runner-goals.js";
 import { queueLiveRunnerPrpCommand } from "../realtime/runner-prp-ws.js";
 import { questionResponseDeliveryService } from "../services/question-response-delivery.js";
+import { isSelfResolvedByWakeTarget } from "../services/self-resolved-interaction.js";
 import { emitAgentTaskRunById } from "../services/agent-task-run-telemetry.js";
 import {
   createQueuedCommentQueue,
@@ -2451,6 +2454,7 @@ async function queueResolvedInteractionContinuationWakeup(input: {
     continuationPolicy: string;
     sourceCommentId?: string | null;
     sourceRunId?: string | null;
+    createdByAgentId?: string | null;
     payload?: unknown;
     result?: unknown;
   };
@@ -2463,6 +2467,27 @@ async function queueResolvedInteractionContinuationWakeup(input: {
 }) {
   if (!input.issue.assigneeAgentId || isClosedIssueStatus(input.issue.status))
     return;
+  if (
+    input.actor.actorType === "agent" &&
+    isSelfResolvedByWakeTarget(
+      {
+        createdByAgentId: input.interaction.createdByAgentId,
+        resolvedByAgentId: input.actor.actorId,
+      },
+      input.issue.assigneeAgentId,
+    )
+  ) {
+    logger.info(
+      {
+        issueId: input.issue.id,
+        interactionId: input.interaction.id,
+        agentId: input.actor.actorId,
+        source: input.source,
+      },
+      "skipping interaction continuation wake: the assignee resolved its own interaction",
+    );
+    return;
+  }
 
   const reviewPathLost =
     input.issue.status === "in_review" &&
@@ -2934,6 +2959,9 @@ function toCompactIssue(issue: any): CompactIssue {
       : {}),
     ...(issue.isUnreadForMe !== undefined
       ? { isUnreadForMe: issue.isUnreadForMe }
+      : {}),
+    ...(issue.hasPendingRequestForMe !== undefined
+      ? { hasPendingRequestForMe: issue.hasPendingRequestForMe }
       : {}),
     activeRecoveryAction: issue.activeRecoveryAction ?? null,
     interruption: issue.interruption ?? null,
@@ -8006,6 +8034,10 @@ export function issueRoutes(
       primaryWorkspace: compactIssueProjectWorkspace(project.primaryWorkspace),
       managedByPlugin: project.managedByPlugin ?? null,
       taskCount: project.taskCount,
+      inProgressCount: project.inProgressCount,
+      inReviewCount: project.inReviewCount,
+      blockedCount: project.blockedCount,
+      lastActivityAt: project.lastActivityAt,
       budget: project.budget,
       archivedAt: project.archivedAt,
       createdAt: project.createdAt,
@@ -8280,6 +8312,14 @@ export function issueRoutes(
       unreadForUserFilterRaw === "me" && req.actor.type === "board"
         ? req.actor.userId
         : unreadForUserFilterRaw;
+    const hideSeen =
+      req.query.hideSeen === "1" || req.query.hideSeen === "true";
+    if (hideSeen && (req.actor.type !== "board" || !req.actor.userId)) {
+      res
+        .status(403)
+        .json({ error: "hideSeen requires board authentication" });
+      return;
+    }
     const rawLimit = req.query.limit as string | undefined;
     const parsedLimit =
       rawLimit !== undefined && /^\d+$/.test(rawLimit)
@@ -8456,6 +8496,10 @@ export function issueRoutes(
       touchedByUserId,
       inboxArchivedByUserId,
       unreadForUserId,
+      hideSeenForUserId:
+        hideSeen && req.actor.type === "board"
+          ? req.actor.userId ?? undefined
+          : undefined,
       projectId: req.query.projectId as string | undefined,
       workspaceId: req.query.workspaceId as string | undefined,
       executionWorkspaceId: req.query.executionWorkspaceId as
@@ -9254,7 +9298,19 @@ export function issueRoutes(
     if (!(await timing.time("authorization", () => assertIssueReadAllowed(req, res, issue, { allowBreakGlass: true })))) return;
     const inboxArchiveFieldsPromise =
       req.actor.type === "board" && req.actor.userId
-        ? timing.time("inbox", () => svc.getActiveInboxArchiveFields(issue, req.actor.userId!))
+        ? timing.time("inbox", async () => {
+          const [archiveFields, userState] = await Promise.all([
+            svc.getActiveInboxArchiveFields(issue, req.actor.userId!),
+            // Seen state only feeds `mySeenAt`; a failure here must not take down the detail read.
+            Promise.resolve()
+              .then(() => svc.getUserState(issue.companyId, issue.id, req.actor.userId!))
+              .catch((err) => {
+                logger.warn({ err, issueId: issue.id }, "failed to load issue user state for detail read");
+                return null;
+              }),
+          ]);
+          return { ...archiveFields, mySeenAt: userState?.seenAt ?? null };
+        })
         : Promise.resolve({});
     const [
       { project, goal },
@@ -10731,6 +10787,18 @@ export function issueRoutes(
     },
   );
 
+  router.put("/issues/:id/documents/:key/presentation", validate(setDocumentPresentationSchema), async (req, res) => {
+    const issue = await getAccessibleResource(req, res, svc.getById(req.params.id as string), "Issue not found");
+    if (!issue) return;
+    if (!(await assertIssueReadAllowed(req, res, issue))) return;
+    if (!(await assertAgentIssueMutationAllowed(req, res, issue))) return;
+    if (!(await assertDeliverableMutationAllowedByRunContext(req, res, issue))) return;
+    const key = issueDocumentKeySchema.parse(String(req.params.key).trim().toLowerCase());
+    const presentation = await documentPresentationService(db).set({ ...req.body, key,
+      issueId: issue.id, companyId: issue.companyId, actor: getActorInfo(req) });
+    res.json(presentation);
+  });
+
   router.put(
     "/issues/:id/documents/:key",
     validate(upsertIssueDocumentSchema),
@@ -11943,6 +12011,236 @@ export function issueRoutes(
       details: { userId: req.actor.userId },
     });
     res.json({ id: issue.id, removed });
+  });
+
+  async function createAcceptedIssueFollowUp(input: {
+    parent: Awaited<ReturnType<typeof svc.getById>> & {};
+    comment: { id: string; body: string };
+    userId: string;
+    actor: ReturnType<typeof getActorInfo>;
+  }) {
+    const { parent, comment, userId, actor } = input;
+    const ref = parent.identifier ?? parent.id;
+    const quoted = comment.body
+      .split("\n")
+      .map((line) => `> ${line}`)
+      .join("\n");
+    const child = await svc.create(parent.companyId, {
+      title: `跟进 ${ref}：${parent.title}`.slice(0, 500),
+      description:
+        `${ref} 已被接受，接受后的新评论按规则开子单，不 reopen 原单。\n\n${quoted}`,
+      status: "todo",
+      priority: parent.priority,
+      parentId: parent.id,
+      projectId: parent.projectId,
+      goalId: parent.goalId,
+      assigneeAgentId: parent.assigneeAgentId,
+      assigneeUserId: parent.assigneeAgentId ? null : parent.assigneeUserId,
+      createdByUserId: userId,
+    });
+    await logActivity(db, {
+      companyId: parent.companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      agentId: actor.agentId,
+      runId: actor.runId,
+      agentApiKeyId: actor.agentApiKeyId,
+      action: "issue.created",
+      entityType: "issue",
+      entityId: child.id,
+      details: {
+        title: child.title,
+        identifier: child.identifier,
+        parentId: parent.id,
+        source: "accepted_issue_comment",
+        sourceCommentId: comment.id,
+      },
+    });
+    await logActivity(db, {
+      companyId: parent.companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      agentId: actor.agentId,
+      runId: actor.runId,
+      agentApiKeyId: actor.agentApiKeyId,
+      action: "issue.accepted_follow_up_created",
+      entityType: "issue",
+      entityId: parent.id,
+      details: {
+        identifier: parent.identifier,
+        followUpIssueId: child.id,
+        followUpIdentifier: child.identifier,
+        sourceCommentId: comment.id,
+      },
+    });
+    void queueIssueAssignmentWakeup({
+      heartbeat,
+      issue: {
+        id: child.id,
+        assigneeAgentId: child.assigneeAgentId ?? null,
+        status: child.status,
+      },
+      reason: "issue_assigned",
+      mutation: "accepted_issue_follow_up",
+      contextSource: "issue.accepted_follow_up",
+      requestedByActorType: "user",
+      requestedByActorId: userId,
+    });
+    return { id: child.id, identifier: child.identifier ?? null };
+  }
+
+  function requireBoardUserId(req: Request, res: Response, action: string) {
+    if (req.actor.type !== "board" || !req.actor.userId) {
+      res.status(403).json({
+        error: `Only board users can ${action}`,
+        code: "issue_user_signal_board_only",
+      });
+      return null;
+    }
+    return req.actor.userId;
+  }
+
+  router.post("/issues/:id/seen", async (req, res) => {
+    const issue = await getAccessibleResource(
+      req,
+      res,
+      svc.getById(req.params.id as string),
+      "Issue not found",
+    );
+    if (!issue) return;
+    const userId = requireBoardUserId(req, res, "mark an issue as seen");
+    if (!userId) return;
+    const state = await svc.setSeen(issue.companyId, issue.id, userId, new Date());
+    const actor = getActorInfo(req);
+    await logActivity(db, {
+      companyId: issue.companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      agentId: actor.agentId,
+      runId: actor.runId,
+      agentApiKeyId: actor.agentApiKeyId,
+      action: "issue.seen_marked",
+      entityType: "issue",
+      entityId: issue.id,
+      details: { userId, seenAt: state.seenAt },
+    });
+    res.json({ issueId: issue.id, seenAt: state.seenAt });
+  });
+
+  router.delete("/issues/:id/seen", async (req, res) => {
+    const issue = await getAccessibleResource(
+      req,
+      res,
+      svc.getById(req.params.id as string),
+      "Issue not found",
+    );
+    if (!issue) return;
+    const userId = requireBoardUserId(req, res, "unmark an issue as seen");
+    if (!userId) return;
+    await svc.setSeen(issue.companyId, issue.id, userId, null);
+    const actor = getActorInfo(req);
+    await logActivity(db, {
+      companyId: issue.companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      agentId: actor.agentId,
+      runId: actor.runId,
+      agentApiKeyId: actor.agentApiKeyId,
+      action: "issue.seen_unmarked",
+      entityType: "issue",
+      entityId: issue.id,
+      details: { userId },
+    });
+    res.json({ issueId: issue.id, seenAt: null });
+  });
+
+  // 「已接受」is an explicit board-user signal. Agents get 403 so an
+  // agent can never self-certify that the human accepted its work.
+  router.post("/issues/:id/accept", async (req, res) => {
+    const issue = await getAccessibleResource(
+      req,
+      res,
+      svc.getById(req.params.id as string),
+      "Issue not found",
+    );
+    if (!issue) return;
+    const userId = requireBoardUserId(req, res, "accept an issue");
+    if (!userId) return;
+    if (issue.status !== "done" && issue.status !== "in_review") {
+      res.status(409).json({
+        error: "Only done or in_review issues can be accepted",
+        code: "issue_accept_invalid_status",
+      });
+      return;
+    }
+    const acceptedAt = new Date();
+    const updated = await svc.setAcceptance(issue.id, {
+      acceptedAt,
+      acceptedByUserId: userId,
+    });
+    if (!updated) {
+      res.status(404).json({ error: "Issue not found" });
+      return;
+    }
+    await svc.setSeen(issue.companyId, issue.id, userId, acceptedAt);
+    const actor = getActorInfo(req);
+    await logActivity(db, {
+      companyId: issue.companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      agentId: actor.agentId,
+      runId: actor.runId,
+      agentApiKeyId: actor.agentApiKeyId,
+      action: "issue.accepted",
+      entityType: "issue",
+      entityId: issue.id,
+      details: {
+        identifier: issue.identifier,
+        status: issue.status,
+        acceptedAt,
+        acceptedByUserId: userId,
+        ...(issue.acceptedAt
+          ? { _previous: { acceptedAt: issue.acceptedAt, acceptedByUserId: issue.acceptedByUserId } }
+          : {}),
+      },
+    });
+    res.json(updated);
+  });
+
+  router.delete("/issues/:id/accept", async (req, res) => {
+    const issue = await getAccessibleResource(
+      req,
+      res,
+      svc.getById(req.params.id as string),
+      "Issue not found",
+    );
+    if (!issue) return;
+    const userId = requireBoardUserId(req, res, "revoke an issue acceptance");
+    if (!userId) return;
+    const updated = await svc.setAcceptance(issue.id, null);
+    if (!updated) {
+      res.status(404).json({ error: "Issue not found" });
+      return;
+    }
+    if (issue.acceptedAt) {
+      const actor = getActorInfo(req);
+      await logActivity(db, {
+        companyId: issue.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        agentId: actor.agentId,
+        runId: actor.runId,
+        agentApiKeyId: actor.agentApiKeyId,
+        action: "issue.acceptance_revoked",
+        entityType: "issue",
+        entityId: issue.id,
+        details: {
+          identifier: issue.identifier,
+          _previous: { acceptedAt: issue.acceptedAt, acceptedByUserId: issue.acceptedByUserId },
+        },
+      });
+    }
+    res.json(updated);
   });
 
   async function resolveInboxArchiveTarget(
@@ -13609,6 +13907,19 @@ export function issueRoutes(
   router.patch(
     "/issues/:id",
     (req, _res, next) => {
+      // Acceptance is written only through POST /issues/:id/accept.
+      if (
+        req.body &&
+        typeof req.body === "object" &&
+        ("acceptedAt" in req.body || "acceptedByUserId" in req.body)
+      ) {
+        if (req.actor.type !== "board") {
+          throw forbidden("Only board users can accept an issue", {
+            code: "issue_user_signal_board_only",
+          });
+        }
+        throw unprocessable("Use POST /api/issues/:id/accept to accept an issue");
+      }
       if (req.body?.expectedStatusVersion !== undefined && (
         req.body.status !== "todo" ||
         Object.keys(req.body).some(key => key !== "status" && key !== "expectedStatusVersion")
@@ -16756,6 +17067,56 @@ export function issueRoutes(
     },
   );
 
+  // Company-wide pending interaction queue, longest wait first. Readable by
+  // agents and board users alike; each row passes the same `issue:read`
+  // decision as `GET /issues/:id/interactions`, so totals match per-issue sums.
+  router.get("/companies/:companyId/interactions", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    const status = req.query.status ?? "pending";
+    if (status !== "pending") throw badRequest("status must be 'pending'");
+    const kindRaw = req.query.kind;
+    if (kindRaw !== undefined && (typeof kindRaw !== "string" || !kindRaw.trim())) {
+      throw badRequest("kind must be a non-empty string");
+    }
+    const rows = await issueThreadInteractionService(db).listPendingForCompany(
+      companyId,
+      { kind: typeof kindRaw === "string" ? kindRaw.trim() : undefined },
+    );
+    const issuesById = new Map(rows.map((row) => [row.issue.id, row.issue]));
+    const readableIssueIds = new Set<string>();
+    await Promise.all([...issuesById.values()].map(async (issue) => {
+      if ((await decideIssueAccess(req, issue, "issue:read")).allowed) {
+        readableIssueIds.add(issue.id);
+      }
+    }));
+    const nowMs = Date.now();
+    const items = rows
+      .filter((row) => readableIssueIds.has(row.issue.id))
+      .map((row) => ({
+        id: row.id,
+        kind: row.kind,
+        status: row.status,
+        title: row.title,
+        summary: row.summary,
+        createdAt: row.createdAt,
+        dismissedAt: row.dismissedAt,
+        waitingHours: roundWaitingHours(nowMs - row.createdAt.getTime()),
+        createdBy: row.createdByAgentId
+          ? { type: "agent" as const, agentId: row.createdByAgentId, name: row.createdByAgentName }
+          : row.createdByUserId
+            ? { type: "user" as const, userId: row.createdByUserId }
+            : null,
+        issue: {
+          id: row.issue.id,
+          identifier: row.issue.identifier,
+          title: row.issue.title,
+          status: row.issue.status,
+        },
+      }));
+    res.json({ total: items.length, summary: summarizePendingInteractions(items, nowMs), items });
+  });
+
   router.get("/issues/:id/interactions", async (req, res) => {
     const id = req.params.id as string;
     const issue = await getAccessibleResource(
@@ -18416,7 +18777,18 @@ export function issueRoutes(
           actorType: actor.actorType,
           actorId: actor.actorId,
         });
+      // A board comment on an accepted, done issue opens a follow-up child
+      // instead of reopening the accepted result. Explicit
+      // reopen/resume still reopens.
+      const acceptedFollowUpRequested =
+        req.actor.type === "board" &&
+        Boolean(req.actor.userId) &&
+        issue.status === "done" &&
+        issue.acceptedAt != null &&
+        !reopenRequested &&
+        resumeRequested !== true;
       const effectiveMoveToTodoRequested =
+        !acceptedFollowUpRequested &&
         !assigneeSelfCommentOnTerminal &&
         !(isBlocked && (await getExecutionBlocker(db, issue.companyId, issue.id))?.workspaceRepairRequired) &&
         (explicitMoveToTodoRequested ||
@@ -18945,6 +19317,59 @@ export function issueRoutes(
         },
       });
 
+      let acceptedFollowUpIssue: { id: string; identifier: string | null } | null = null;
+      if (acceptedFollowUpRequested && currentIssue.status === "done") {
+        acceptedFollowUpIssue = await createAcceptedIssueFollowUp({
+          parent: currentIssue,
+          comment,
+          userId: req.actor.userId!,
+          actor,
+        }).catch((err) => {
+          logger.warn(
+            { err, issueId: currentIssue.id, commentId: comment.id },
+            "failed to open follow-up issue for comment on accepted issue",
+          );
+          return null;
+        });
+        // Don't let the board's feedback drop silently: fall back to the
+        // ordinary reopen so the assignee is still woken on this issue.
+        if (!acceptedFollowUpIssue) {
+          const reopenedIssue = await svc
+            .update(currentIssue.id, { status: "todo" })
+            .catch((err) => {
+              logger.warn(
+                { err, issueId: currentIssue.id },
+                "failed to reopen accepted issue after follow-up creation failed",
+              );
+              return null;
+            });
+          if (reopenedIssue) {
+            reopened = true;
+            reopenFromStatus = "done";
+            currentIssue = reopenedIssue;
+            await logActivity(db, {
+              companyId: currentIssue.companyId,
+              actorType: actor.actorType,
+              actorId: actor.actorId,
+              agentId: actor.agentId,
+              runId: actor.runId,
+              agentApiKeyId: actor.agentApiKeyId,
+              action: "issue.updated",
+              entityType: "issue",
+              entityId: currentIssue.id,
+              details: {
+                status: "todo",
+                reopened: true,
+                reopenedFrom: "done",
+                acceptedFollowUpFailed: true,
+                source: "comment",
+                identifier: currentIssue.identifier,
+              },
+            });
+          }
+        }
+      }
+
       const expiredInteractions = await issueThreadInteractionService(
         db,
       ).expireRequestConfirmationsSupersededByComment(currentIssue, comment, {
@@ -19304,7 +19729,9 @@ export function issueRoutes(
 
 
       await queueTaskWatchdogEvaluation(currentIssue, actor.runId);
-      res.status(201).json(comment);
+      res
+        .status(201)
+        .json(acceptedFollowUpIssue ? { ...comment, acceptedFollowUpIssue } : comment);
     },
   );
 
@@ -19598,6 +20025,32 @@ export function issueRoutes(
     }
     if (!(await assertIssueReadAllowed(req, res, issue))) return;
 
+    // Verified visual reads remain attachment responses; HTML never executes at
+    // the main origin. Bound the stream before buffering and verify actual bytes.
+    if (typeof req.query.expectedSha256 === "string") {
+      const expected = req.query.expectedSha256;
+      if (!/^[a-f0-9]{64}$/.test(expected) || attachment.byteSize > 2 * 1024 * 1024) {
+        res.status(400).json({ error: "Invalid verified attachment request" }); return;
+      }
+      const object = await storage.getObject(attachment.companyId, attachment.objectKey);
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of object.stream) {
+        const bytes = Buffer.from(chunk);
+        size += bytes.length;
+        if (size > 2 * 1024 * 1024) { object.stream.destroy(); throw unprocessable("Presentation too large"); }
+        chunks.push(bytes);
+      }
+      const bytes = Buffer.concat(chunks);
+      if (createHash("sha256").update(bytes).digest("hex") !== expected) {
+        res.status(409).json({ error: "Attachment SHA-256 does not match" }); return;
+      }
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.attachment(attachment.originalFilename ?? "diagram.html").type("text/html").send(bytes);
+      return;
+    }
+
     const contentLength = attachment.byteSize;
     const range = parseAttachmentRangeHeader(
       typeof req.headers.range === "string" ? req.headers.range : undefined,
@@ -19694,6 +20147,11 @@ export function issueRoutes(
     if (!(await assertDeliverableMutationAllowedByRunContext(req, res, issue)))
       return;
 
+    const removed = await svc.removeAttachment(attachmentId);
+    if (!removed) {
+      res.status(404).json({ error: "Attachment not found" });
+      return;
+    }
     try {
       await storage.deleteObject(attachment.companyId, attachment.objectKey);
     } catch (err) {
@@ -19703,11 +20161,7 @@ export function issueRoutes(
       );
     }
 
-    const removed = await svc.removeAttachment(attachmentId);
-    if (!removed) {
-      res.status(404).json({ error: "Attachment not found" });
-      return;
-    }
+
 
     const actor = getActorInfo(req);
     await logActivity(db, {

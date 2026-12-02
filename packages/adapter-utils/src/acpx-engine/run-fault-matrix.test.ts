@@ -954,6 +954,118 @@ describe("composed ACPX run fault matrix", () => {
     expect(result.resultJson?.phase).toBe("turn");
     assertDispositionReport(capture.last(), { acquired: ["acp_runtime"], transferred: null });
   });
+
+  // Case 18 — ACPX defers session/load to runTurn. A resumed session that is
+  // gone fails the turn before the agent sees the prompt; the run retries once
+  // with a fresh session that carries the native handoff, and succeeds.
+  describe("case_18_turn_resume_not_found", () => {
+    const resumeRequired = () => Object.assign(
+      new Error("Persistent ACP session backend-session could not be resumed: Resource not found: backend-session"),
+      { detailCode: "SESSION_RESUME_REQUIRED" },
+    );
+    function resumeLostRuntime(input: {
+      ensureInputs: Array<Record<string, unknown>>;
+      prompts: string[];
+      close: ReturnType<typeof vi.fn>;
+      failedTurnEvents?: Array<Record<string, unknown>>;
+    }) {
+      return {
+        ensureSession: async (session: Record<string, unknown>) => {
+          input.ensureInputs.push(session);
+          return okHandle;
+        },
+        startTurn: (turn: { text: string }) => {
+          input.prompts.push(turn.text);
+          const lost = Boolean(input.ensureInputs.at(-1)?.resumeSessionId);
+          const events = lost ? input.failedTurnEvents ?? [] : [];
+          return {
+            events: (async function* () { yield* events; })(),
+            result: Promise.resolve(lost
+              ? { status: "failed", error: resumeRequired() }
+              : { status: "completed", stopReason: "end_turn" }),
+            cancel: async () => {},
+          };
+        },
+        setConfigOption: async () => {},
+        close: input.close,
+      } as never;
+    }
+    async function runResumed(failedTurnEvents?: Array<Record<string, unknown>>) {
+      const root = await makeTempRoot();
+      const capture = captureDisposition();
+      const ensureInputs: Array<Record<string, unknown>> = [];
+      const prompts: string[] = [];
+      const close = vi.fn(async () => {});
+      const receipts: Array<Record<string, unknown>> = [];
+      const logs: string[] = [];
+      const getFreshSessionHandoff = vi.fn(async () => "## Fresh session handoff\nACME-219-HANDOFF-MARKER");
+      const execute = createAcpxEngineExecutor({
+        warmHandles: new Map(),
+        createRuntime: () => resumeLostRuntime({ ensureInputs, prompts, close, failedTurnEvents }),
+        onSettlementDisposition: capture.onSettlementDisposition,
+      });
+      const base = {
+        agent: { id: "agent-1", companyId: "company-1" },
+        config: { agent: "custom", agentCommand: "node ./fake-acp.js", stateDir: path.join(root, "state"), mode: "persistent" },
+        onLog: async (_stream: string, text: string) => { logs.push(text); },
+        onMeta: async () => {},
+      };
+      // A first clean run persists the session the second run tries to resume.
+      const seed = await execute({ runId: "fault-resume-seed", runtime: {}, context: {}, ...base } as never);
+      expect(seed.exitCode).toBe(0);
+      ensureInputs.length = 0;
+      prompts.length = 0;
+      close.mockClear();
+      const result = await execute({
+        runId: "fault-resume-lost",
+        runtime: { sessionId: seed.sessionId, sessionParams: seed.sessionParams, sessionDisplayId: null, taskKey: null },
+        context: {},
+        getFreshSessionHandoff,
+        onUsage: async (receipt: Record<string, unknown>) => { receipts.push(receipt); },
+        ...base,
+      } as never);
+      return { result, capture, ensureInputs, prompts, close, receipts, logs: logs.join(""), getFreshSessionHandoff };
+    }
+
+    it("retries in the same run with a fresh session and the native handoff", async () => {
+      const { result, capture, ensureInputs, prompts, close, receipts, logs, getFreshSessionHandoff } = await runResumed();
+
+      expect(result.exitCode).toBe(0);
+      expect(result.errorCode ?? null).toBeNull();
+      expect(result.resultJson?.freshSessionRetry).toEqual({
+        reason: "turn_session_resume_required",
+        firstErrorCode: "acpx_turn_failed",
+      });
+      // Attempt 1 resumed the stored session; attempt 2 asked for a fresh one.
+      expect(ensureInputs.map((input) => input.resumeSessionId)).toEqual(["backend-session", undefined]);
+      expect(prompts).toHaveLength(2);
+      expect(prompts[0]).not.toContain("ACME-219-HANDOFF-MARKER");
+      expect(prompts[1]).toContain("ACME-219-HANDOFF-MARKER");
+      expect(getFreshSessionHandoff).toHaveBeenCalledTimes(1);
+      expect(logs).toContain("retrying once in this run with a fresh session");
+      // Both attempts closed their own runtime; the final settlement is clean.
+      expect(close).toHaveBeenCalledTimes(2);
+      assertDispositionReport(capture.last(), { acquired: ["acp_runtime"], transferred: null });
+      // The rejected attempt's receipt is kept apart from the retry's.
+      expect(receipts).toHaveLength(2);
+      expect(receipts[0]?.attemptId).toBeUndefined();
+      // Bare UUID: server/src/services/usage-receipts.ts validates z.string().uuid().
+      expect(String(receipts[1]?.attemptId)).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    });
+
+    it("does not retry when the agent already reported a tool call", async () => {
+      const { result, ensureInputs, prompts } = await runResumed([
+        { type: "tool_call", toolCallId: "tool-1", kind: "edit", status: "pending" },
+      ]);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.errorCode).toBe("acpx_turn_failed");
+      expect(result.clearSession).toBe(true);
+      expect(result.resultJson?.freshSessionRetry).toBeUndefined();
+      expect(ensureInputs).toHaveLength(1);
+      expect(prompts).toHaveLength(1);
+    });
+  });
 });
 
 describe("composed ACPX run per-phase telemetry", () => {

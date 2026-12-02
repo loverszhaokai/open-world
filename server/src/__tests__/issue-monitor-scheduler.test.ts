@@ -469,6 +469,74 @@ describeEmbeddedPostgres("issue monitor scheduler", () => {
     expect(await db.select().from(issueRecoveryActions)).toMatchObject([{ ownerType: "board", evidence: { runId: sourceRunId } }]);
   });
 
+  it("resumes the original issue after quota even when immediate retries spent the transient budget", async () => {
+    // The run hit quota, both 30s/60s transient
+    // retries hit the same quota, and the monitor then re-armed hourly
+    // without ever starting a run because the retry reported exhaustion.
+    const sourceRunId = randomUUID();
+    const { companyId, issueId, agentId } = await seedFixture({
+      monitor: { serviceName: PROVIDER_QUOTA_MONITOR_SERVICE_NAME, externalRef: sourceRunId },
+    });
+    await db.insert(heartbeatRuns).values({
+      id: sourceRunId, companyId, agentId, status: "failed", errorCode: "provider_quota",
+      scopeKind: "issue", issueId,
+      finishedAt: new Date("2026-04-11T12:00:00.000Z"),
+      scheduledRetryReason: "transient_failure", scheduledRetryAttempt: 2,
+      contextSnapshot: { issueId, executionRetryAccounting: { version: 1, failureRetries: 2, maxTurnContinuations: 0 } },
+      resultJson: { errorFamily: "provider_quota", conversationContinuation: "continue_conversation_v1" },
+    });
+    const issueCountBefore = (await db.select({ id: issues.id }).from(issues)).length;
+
+    const heartbeat = heartbeatService(db);
+    const result = await heartbeat.tickTimers(new Date("2026-04-11T12:31:00.000Z"));
+
+    expect(result.enqueued).toBe(1);
+    const [retry] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, sourceRunId));
+    expect(retry).toMatchObject({
+      status: "scheduled_retry", agentId, issueId,
+      scheduledRetryReason: "transient_failure", scheduledRetryAttempt: 3,
+    });
+    expect(retry!.contextSnapshot).toMatchObject({ issueId, errorFamily: "provider_quota" });
+    expect(await db.select().from(agentWakeupRequests)).toMatchObject([{ agentId, reason: "transient_failure_retry" }]);
+    // Same issue resumes: no replacement ("重新启动") issue, no board takeover.
+    expect((await db.select({ id: issues.id }).from(issues)).length).toBe(issueCountBefore);
+    expect(await db.select().from(issueRecoveryActions)).toHaveLength(0);
+    expect((await db.select({ action: activityLog.action }).from(activityLog)).map((row) => row.action))
+      .toContain("issue.monitor_triggered");
+  });
+
+  it("makes a quota retry due at once on check-now instead of at the source run's retryNotBefore", async () => {
+    // The source run recorded tomorrow's reset as
+    // retryNotBefore, so check-now fired the monitor but the retry it created
+    // was still due tomorrow.
+    const sourceRunId = randomUUID();
+    const { companyId, issueId, agentId } = await seedFixture({
+      monitor: { serviceName: PROVIDER_QUOTA_MONITOR_SERVICE_NAME, externalRef: sourceRunId },
+    });
+    await db.insert(heartbeatRuns).values({
+      id: sourceRunId, companyId, agentId, status: "failed", errorCode: "provider_quota",
+      scopeKind: "issue", issueId,
+      finishedAt: new Date("2026-04-11T12:00:00.000Z"),
+      contextSnapshot: { issueId },
+      resultJson: {
+        errorFamily: "provider_quota",
+        retryNotBefore: "2026-04-12T12:00:00.000Z",
+        conversationContinuation: "continue_conversation_v1",
+      },
+    });
+
+    const heartbeat = heartbeatService(db);
+    const checkedAt = new Date("2026-04-11T12:05:00.000Z");
+    const result = await heartbeat.triggerIssueMonitor(issueId, {
+      now: checkedAt, actorType: "user", actorId: "local-board",
+    });
+
+    expect(result.outcome).toBe("triggered");
+    const [retry] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, sourceRunId));
+    expect(retry).toMatchObject({ status: "scheduled_retry", scheduledRetryReason: "transient_failure" });
+    expect(retry!.scheduledRetryAt).toEqual(checkedAt);
+  });
+
   it("wakes a cross-agent review participant for provider quota monitors", async () => {
     const sourceRunId = randomUUID();
     const { companyId, issueId, agentId: assigneeAgentId } = await seedFixture({

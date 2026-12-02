@@ -458,6 +458,61 @@ describe("decideQueuedRunStaleness", () => {
     });
   });
 
+  describe("interaction_pending wake for a non-assignee addressee", () => {
+    const addresseeFacts = (): QueuedRunFacts => ({
+      ...baseStalenessFacts(),
+      issueAssigneeAgentId: "agent-2",
+      wakeReason: "interaction_pending",
+      interactionAddresseeWake: "pending",
+    });
+    const otherReviewer = {
+      isInReview: true,
+      hasParticipant: true,
+      participantIsAgent: true,
+      participantAgentId: "agent-2",
+      currentStageType: "review",
+      currentParticipant: { type: "agent" as const, agentId: "agent-2" },
+    };
+
+    it("runs the addressee of a pending card it does not own", () => {
+      expect(decideQueuedRunStaleness(addresseeFacts(), NOW)).toEqual({ stale: false });
+    });
+
+    it("runs the addressee while another agent holds the review stage", () => {
+      expect(decideQueuedRunStaleness({
+        ...addresseeFacts(), issueStatus: "in_review", reviewParticipant: otherReviewer,
+      }, NOW)).toEqual({ stale: false });
+    });
+
+    it("cancels with interaction_not_pending once the card is settled", () => {
+      expect(decideQueuedRunStaleness({ ...addresseeFacts(), interactionAddresseeWake: "not_pending" }, NOW))
+        .toMatchObject({ stale: true, errorCode: "interaction_not_pending" });
+    });
+
+    it("keeps the assignee's own settled-card wake on the normal path", () => {
+      expect(decideQueuedRunStaleness({
+        ...addresseeFacts(), issueAssigneeAgentId: "agent-1", interactionAddresseeWake: "not_pending",
+      }, NOW)).toEqual({ stale: false });
+    });
+
+    it("still cancels an unverified interaction_pending wake from a non-assignee", () => {
+      expect(decideQueuedRunStaleness({ ...addresseeFacts(), interactionAddresseeWake: null }, NOW))
+        .toMatchObject({ stale: true, errorCode: "issue_assignee_changed" });
+    });
+
+    it("still cancels the previous assignee's ordinary queued wake after a real reassignment", () => {
+      expect(decideQueuedRunStaleness({
+        ...baseStalenessFacts(), issueAssigneeAgentId: "agent-2", wakeReason: "issue_assigned",
+      }, NOW)).toMatchObject({ stale: true, errorCode: "issue_assignee_changed" });
+    });
+
+    it("does not let a pending card bypass resolved-continuation ownership", () => {
+      expect(decideQueuedRunStaleness({
+        ...addresseeFacts(), isResolvedInteractionContinuation: true,
+      }, NOW)).toMatchObject({ stale: true, errorCode: "issue_assignee_changed" });
+    });
+  });
+
   it("allows a non-assignee workspace-busy retry to bypass the ownership check", () => {
     const facts: QueuedRunFacts = {
       ...baseStalenessFacts(),

@@ -485,6 +485,39 @@ describe("extractClaudeRetryNotBefore", () => {
     expect(extracted?.toISOString()).toBe("2026-04-23T03:15:00.000Z");
   });
 
+  it("retries in 5 minutes, not tomorrow, when the reset minute has just passed", () => {
+    // The retry at the 2:26 reset was refused at 02:26:06
+    // with the same "resets 2:26am", which used to schedule 02:26 next day.
+    const errorMessage = "You've hit your session limit · resets 2:26am (UTC)";
+    expect(
+      extractClaudeRetryNotBefore({ errorMessage }, new Date("2026-11-24T02:26:06.000Z"))?.toISOString(),
+    ).toBe("2026-11-24T02:31:06.000Z");
+    // On the hour, as Claude usually prints it, and in a named time zone.
+    expect(
+      extractClaudeRetryNotBefore(
+        { errorMessage: "You've hit your limit · resets 3am (America/Chicago)" },
+        new Date("2026-11-24T09:14:00.000Z"),
+      )?.toISOString(),
+    ).toBe("2026-11-24T09:19:00.000Z");
+    // Without a time zone hint (local wall clock).
+    const localReset = new Date(2026, 10, 24, 3, 0, 0, 0);
+    expect(
+      extractClaudeRetryNotBefore(
+        { errorMessage: "Usage limit reached. Resets at 3am." },
+        new Date(localReset.getTime() + 30_000),
+      )?.getTime(),
+    ).toBe(localReset.getTime() + 30_000 + 5 * 60_000);
+  });
+
+  it("still rolls to the next day once the reset is more than 15 minutes old", () => {
+    expect(
+      extractClaudeRetryNotBefore(
+        { errorMessage: "You've hit your session limit · resets 2:26am (UTC)" },
+        new Date("2026-11-24T02:41:01.000Z"),
+      )?.toISOString(),
+    ).toBe("2026-11-25T02:26:00.000Z");
+  });
+
   it("returns null when no reset hint is present", () => {
     expect(
       extractClaudeRetryNotBefore({ errorMessage: "Overloaded. Try again later." }, new Date()),

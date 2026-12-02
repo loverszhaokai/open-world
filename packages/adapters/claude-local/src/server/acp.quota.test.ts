@@ -194,6 +194,19 @@ it.each([
   expect(result.errorFamily).not.toBe("provider_quota");
 });
 
+// The exact production title: 9 of 21 acpx_turn_failed runs in 7 days.
+it("routes an unreachable Claude API server to the transient upstream path", async () => {
+  const title = "API Error: Can't reach the API server — check your internet or DNS (EAI_AGAIN)";
+  const { result } = await executeFailure(title, "service");
+  expect(result).toMatchObject({ exitCode: 1, errorCode: "claude_transient_upstream", errorFamily: "transient_upstream" });
+  expect(result.retryNotBefore).toBeUndefined();
+  expect(result.resultJson?.terminalSessionFailure).toMatchObject({ category: "service", title });
+});
+
+it("keeps other typed service failures out of the transient path", () => {
+  expect(classifyClaudeTerminalSessionFailure({ category: "service", title: "Internal tool server error" }, now)).toBeNull();
+});
+
 it.each([
   "Permission denied while opening workspace file.",
   "Tool authorization denied.",

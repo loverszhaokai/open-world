@@ -85,6 +85,7 @@ import {
   hydrateFreshSessionHandoff,
   selectInitialCommunicationGuidance,
   selectPaperclipPromptSections,
+  selectPaperclipWakePromptParts,
   resolveLegacyPaperclipDesiredSkillNames,
   removeMaintainerOnlySkillSymlinks,
   rewriteWorkspaceCwdEnvVarsForExecution,
@@ -92,6 +93,7 @@ import {
   type PaperclipSkillEntry,
 } from "@paperclipai/adapter-utils/server-utils";
 import { shellQuote } from "@paperclipai/adapter-utils/ssh";
+import { buildContextBreakdown, type ContextBreakdown } from "@paperclipai/adapter-utils/context-breakdown";
 import { createEphemeralSessionEnvironmentStore } from "./ephemeral-session-environment.js";
 import {
   createAcpRuntime,
@@ -3078,6 +3080,11 @@ function renderPaperclipEnvNote(env: Record<string, string>): string {
     "Paperclip runtime note:",
     `The following PAPERCLIP_* environment variables are available in this run: ${paperclipKeys.join(", ")}`,
     "Do not assume these variables are missing without checking your shell environment.",
+    ...(env.PAPERCLIP_TASK_SCRATCH_DIR
+      ? [
+          "PAPERCLIP_TASK_SCRATCH_DIR is the same per-run directory as PAPERCLIP_RUN_SCRATCH_DIR and is deleted when this run ends; the next run on this task starts with an empty one. Put anything a later run must reuse in an issue document (PUT /api/issues/{issueId}/documents/{key}) or the working directory (PAPERCLIP_WORKSPACE_CWD).",
+        ]
+      : []),
   ].join("\n");
 }
 
@@ -3102,9 +3109,15 @@ function renderApiAccessNote(env: Record<string, string>): string {
   return lines.join("\n");
 }
 
-async function buildPrompt(ctx: AdapterExecutionContext, resumedSession: boolean, env: Record<string, string>): Promise<{
+async function buildPrompt(
+  ctx: AdapterExecutionContext,
+  resumedSession: boolean,
+  env: Record<string, string>,
+  skills: { promptInstructions: string; count: number },
+): Promise<{
   prompt: string;
   promptMetrics: Record<string, number>;
+  contextBreakdown: ContextBreakdown;
   commandNotes: string[];
 }> {
   const { agent, runId, config, context, onLog } = ctx;
@@ -3166,10 +3179,11 @@ async function buildPrompt(ctx: AdapterExecutionContext, resumedSession: boolean
   const sessionHandoffNote = asString(context.paperclipSessionHandoffMarkdown, "").trim();
   const paperclipEnvNote = externalChatTurn ? "" : renderPaperclipEnvNote(env);
   const apiAccessNote = externalChatTurn ? "" : renderApiAccessNote(env);
+  const communicationGuidance = selectInitialCommunicationGuidance(context, { resumedSession });
   const prompt = joinPromptSections([
     promptInstructionsPrefix,
     renderedBootstrapPrompt,
-    selectInitialCommunicationGuidance(context, { resumedSession }),
+    communicationGuidance,
     wakePrompt,
     sessionHandoffNote,
     taskContextNote,
@@ -3178,9 +3192,28 @@ async function buildPrompt(ctx: AdapterExecutionContext, resumedSession: boolean
     renderedPrompt,
   ]);
 
+  // Thread messages and connector skills are rendered inside the wake prompt;
+  // count them in their own sections instead.
+  const wakeParts = wakePrompt
+    ? selectPaperclipWakePromptParts(context.paperclipWake, { resumedSession })
+    : { threadHistory: [], connectorSkills: "" };
+  const contextBreakdown = buildContextBreakdown({
+    resumedSession,
+    skillCount: skills.count,
+    segments: {
+      instructions: [promptInstructionsPrefix, renderedBootstrapPrompt],
+      runtimeSkills: [skills.promptInstructions, wakeParts.connectorSkills],
+      wakePayload: [wakePrompt, taskContextNote],
+      threadHistory: [...wakeParts.threadHistory, sessionHandoffNote],
+      other: [communicationGuidance, paperclipEnvNote, apiAccessNote, renderedPrompt],
+    },
+    subtract: { wakePayload: [...wakeParts.threadHistory, wakeParts.connectorSkills] },
+  });
+
   return {
     prompt,
     commandNotes,
+    contextBreakdown,
     promptMetrics: {
       promptChars: prompt.length,
       instructionsChars: promptInstructionsPrefix.length,
@@ -3645,6 +3678,15 @@ async function emitAcpxFailure(input: {
   return { classified, message, childStderrTail };
 }
 
+// The deferred session/load failure text, for a runtime that lost the
+// SESSION_RESUME_REQUIRED detail code on the way out.
+const ACPX_TURN_RESUME_UNAVAILABLE_RE = /could not be resumed|resource not found/i;
+
+/** Per-attempt state the executor wrapper reads after an attempt settles. */
+interface AcpxExecutionAttempt {
+  freshSessionRetryEligible: boolean;
+}
+
 function isResumeFailure(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
   return /resume|load|not found|no session|unknown session|conversation/i.test(message);
@@ -4040,7 +4082,10 @@ export function createAcpxEngineExecutor(deps: AcpxEngineExecutorOptions = {}) {
   const stagingLocks = deps.stagingLocks ?? defaultStagingLocks;
   const engine = resolveEngineSettings(deps);
 
-  return async function executeAcpxEngine(ctx: AdapterExecutionContext): Promise<AdapterExecutionResult> {
+  const executeAttempt = async function executeAcpxEngineAttempt(
+    ctx: AdapterExecutionContext,
+    attempt: AcpxExecutionAttempt,
+  ): Promise<AdapterExecutionResult> {
     let billingIdentity: AcpxEngineBillingIdentity | null = null;
     try {
       billingIdentity = (await deps.resolveBillingIdentity?.(ctx)) ?? null;
@@ -4973,7 +5018,10 @@ export function createAcpxEngineExecutor(deps: AcpxEngineExecutorOptions = {}) {
         // boundary. A failure here returns an error result with phase
         // `prepare_turn`.
         preparePhaseStart = now();
-        const { prompt, promptMetrics, commandNotes } = await buildPrompt(ctx, resumedSession, prepared.env);
+        const { prompt, promptMetrics, contextBreakdown, commandNotes } = await buildPrompt(ctx, resumedSession, prepared.env, {
+          promptInstructions: prepared.skillPromptInstructions,
+          count: Array.isArray(prepared.skillsIdentity.selectedSkills) ? prepared.skillsIdentity.selectedSkills.length : 0,
+        });
         runPrompt = joinPromptSections([prepared.skillPromptInstructions, prompt]);
         await emitAcpxLog(ctx, {
           type: "acpx.session",
@@ -5017,6 +5065,7 @@ export function createAcpxEngineExecutor(deps: AcpxEngineExecutorOptions = {}) {
             env: prepared.loggedEnv,
             prompt: runPrompt,
             promptMetrics,
+            contextBreakdown,
             context: ctx.context,
           });
         }
@@ -5330,9 +5379,18 @@ export function createAcpxEngineExecutor(deps: AcpxEngineExecutorOptions = {}) {
         const failedTurn = terminal.status === "failed" || terminal.status === "cancelled" || timedOut;
         // ACPX can defer session/load until runTurn. Forget an unavailable
         // session so the next bounded turn receives the full task conversation.
-        const sessionUnavailable = terminal.status === "failed" &&
-          terminal.error.detailCode === "SESSION_RESUME_REQUIRED";
+        // The text fallback only counts before the agent emitted anything, so a
+        // tool's own "Resource not found" can never drop a live conversation.
+        const sessionUnavailable = terminal.status === "failed" && (
+          terminal.error.detailCode === "SESSION_RESUME_REQUIRED"
+          || (observedRuntimeEvents === 0 && ACPX_TURN_RESUME_UNAVAILABLE_RE.test(terminal.error.message ?? "")));
         if (sessionUnavailable) clearSession = true;
+        // The deferred load failed before the prompt reached the agent: no
+        // runtime event and no tool call was observed, so a fresh-session rerun
+        // in this run cannot repeat a side effect. The executor wrapper retries.
+        attempt.freshSessionRetryEligible = sessionUnavailable && resumedSession
+          && observedRuntimeEvents === 0 && interruptionTools.size === 0
+          && !timedOut && !channelLost && ctx.signal?.aborted !== true;
         // Saving a conversation is independent from certifying tool outcomes.
         // Its next turn receives history, not a replay of pending tool calls.
         preserveInterruptedSession = ctx.signal?.aborted === true && !forcedStop && !timedOut && !channelLost
@@ -5909,6 +5967,37 @@ export function createAcpxEngineExecutor(deps: AcpxEngineExecutorOptions = {}) {
         void emitRunPhaseTiming(ctx, "release_staging_lease", now() - leaseStart, "ok");
       }
     }
+  };
+
+  // ACPX defers session/load until runTurn, so the handshake retry above never
+  // sees a persisted session that is gone. The first attempt has fully settled
+  // its resources; rerun once as a fresh invocation, whose prompt build loads
+  // the native-session handoff, instead of failing the run.
+  return async function executeAcpxEngine(ctx: AdapterExecutionContext): Promise<AdapterExecutionResult> {
+    const first: AcpxExecutionAttempt = { freshSessionRetryEligible: false };
+    const result = await executeAttempt(ctx, first);
+    if (!first.freshSessionRetryEligible || ctx.signal?.aborted) return result;
+    const staleSessionId = asString(parseObject(ctx.runtime.sessionParams).acpSessionId, "");
+    await ctx.onLog(
+      "stdout",
+      `[paperclip] ACPX resume session "${staleSessionId}" could not be loaded at turn start (no agent event or tool call was observed); retrying once in this run with a fresh session.\n`,
+    );
+    // A distinct attempt id keeps the rejected attempt's receipt alongside the
+    // retry's instead of being overwritten by it. It must be a bare UUID: the
+    // server's usage-receipt schema rejects anything else and fails the run.
+    const retryAttemptId = randomUUID();
+    const retried = await executeAttempt({
+      ...ctx,
+      runtime: { ...ctx.runtime, sessionId: null, sessionParams: null, sessionDisplayId: null },
+      ...(ctx.onUsage ? { onUsage: (receipt) => ctx.onUsage!({ ...receipt, attemptId: retryAttemptId }) } : {}),
+    }, { freshSessionRetryEligible: false });
+    return {
+      ...retried,
+      resultJson: {
+        ...(retried.resultJson ?? {}),
+        freshSessionRetry: { reason: "turn_session_resume_required", firstErrorCode: result.errorCode ?? null },
+      },
+    };
   };
 }
 

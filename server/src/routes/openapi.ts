@@ -79,6 +79,7 @@ import {
   createIssueWorkProductSchema,
   updateIssueWorkProductSchema,
   upsertIssueDocumentSchema,
+  setDocumentPresentationSchema,
   restoreIssueDocumentRevisionSchema,
   upsertIssueFeedbackVoteSchema,
   upsertIssueWatchdogSchema,
@@ -1983,6 +1984,10 @@ registry.registerPath({
         // Running build commit (full git SHA), or null when git metadata is
         // unavailable. Present on every response shape, including redacted ones.
         commit: z.string().nullable(),
+        // Commit this process booted on; unlike `commit` it never follows a
+        // checkout that moved without a restart. Same exposure as `commit`.
+        bootCommit: z.string().nullable(),
+        processStartedAt: z.string(),
         deploymentMode: z.string().optional(),
         cloud: z
           .object({
@@ -2056,6 +2061,8 @@ registry.registerPath({
             version: z.string(),
             serverVersion: z.string(),
             commit: z.string().nullable(),
+            bootCommit: z.string().nullable(),
+            processStartedAt: z.string(),
             error: z.literal("database_unreachable"),
             serverInfo: healthServerInfoSchema.optional(),
           }),
@@ -4566,6 +4573,27 @@ registry.registerPath({
 });
 
 registry.registerPath({
+  method: "put",
+  path: "/api/issues/{id}/documents/{key}/presentation",
+  tags: ["issues"],
+  summary: "Bind or unbind a document revision's HTML presentation",
+  description: "Requires issue read and mutation authority. Binds only same-issue HTML attachments of at most 2 MiB with the supplied SHA-256. The document must be unlocked, the revision current and without frozen review evidence, and baseVersion must match the existing presentation version (null for a first binding). Set attachmentId and attachmentSha256 both to null to unbind; historical attachments are retained.",
+  request: {
+    params: z.object({ id: z.string(), key: z.string() }),
+    body: jsonBody(setDocumentPresentationSchema),
+  },
+  responses: {
+    200: r.ok(),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
+    409: r.conflict,
+    422: r.unprocessable,
+  },
+});
+
+registry.registerPath({
   method: "get",
   path: "/api/issues/{id}/documents/{key}/revisions",
   tags: ["issues"],
@@ -4733,6 +4761,42 @@ registry.registerPath({
   summary: "Mark an issue as unread",
   request: { params: z.object({ id: z.string() }) },
   responses: { 200: r.ok(), 401: r.unauthorized },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/issues/{id}/seen",
+  tags: ["issues"],
+  summary: "Mark an issue as seen (board user only)",
+  request: { params: z.object({ id: z.string() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
+});
+
+registry.registerPath({
+  method: "delete",
+  path: "/api/issues/{id}/seen",
+  tags: ["issues"],
+  summary: "Clear the seen mark (board user only)",
+  request: { params: z.object({ id: z.string() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/issues/{id}/accept",
+  tags: ["issues"],
+  summary: "Accept a done or in_review issue (board user only; agents get 403)",
+  request: { params: z.object({ id: z.string() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 409: r.conflict },
+});
+
+registry.registerPath({
+  method: "delete",
+  path: "/api/issues/{id}/accept",
+  tags: ["issues"],
+  summary: "Revoke an issue acceptance (board user only)",
+  request: { params: z.object({ id: z.string() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
 });
 
 registry.registerPath({
@@ -5787,7 +5851,9 @@ for (const segment of costSummaryPaths) {
     request: {
       params: z.object({ companyId: z.string() }),
       ...(!["window-spend", "quota-windows"].includes(segment) ? {
-        query: segment === "finance-events" ? costReportQuerySchema.extend({ limit: z.coerce.number().int().min(1).max(500).optional() }) : costReportQuerySchema,
+        query: segment === "finance-events" ? costReportQuerySchema.extend({ limit: z.coerce.number().int().min(1).max(500).optional() })
+          : segment === "by-agent" ? costReportQuerySchema.extend({ sort: z.enum(["spend", "shadowSpend"]).optional().describe("Defaults to ledger spend. shadowSpend ranks by display-only equivalent API cost.") })
+          : costReportQuerySchema,
       } : {}),
     },
     responses: { 200: r.ok(), 401: r.unauthorized },
@@ -6094,6 +6160,22 @@ registry.registerPath({
   responses: { 200: r.ok(), 401: r.unauthorized },
 });
 
+registry.registerPath({
+  method: "get",
+  path: "/api/companies/{companyId}/accepted-signals",
+  tags: ["dashboard"],
+  summary: "Get record-only accepted signal for user-created issues",
+  request: {
+    params: z.object({ companyId: z.string() }),
+    query: z.object({
+      creatorUserId: z.string().optional(),
+      doneSince: z.string().optional(),
+      doneUntil: z.string().optional(),
+    }),
+  },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized },
+});
+
 // ─── Sidebar ─────────────────────────────────────────────────────────────────
 
 registry.registerPath({
@@ -6110,6 +6192,8 @@ registry.registerPath({
   path: "/api/companies/{companyId}/attention",
   tags: ["inbox"],
   summary: "List decision-only attention feed items",
+  description:
+    "`summary` aggregates the company's pending interactions in SQL (same predicate as `GET /api/companies/{companyId}/interactions`), independent of feed filters and pagination. Issue-linked interaction and approval rows carry `blockedWorkCount`.",
   request: {
     params: z.object({ companyId: z.string() }),
     query: z.object({
@@ -7998,6 +8082,23 @@ registry.registerPath({
 });
 
 // ─── Issue interactions & tree ───────────────────────────────────────────────
+
+registry.registerPath({
+  method: "get",
+  path: "/api/companies/{companyId}/interactions",
+  tags: ["issues"],
+  summary: "List the company's pending issue thread interactions",
+  description:
+    "Pending interactions across every issue the caller can read, longest wait first. Pending rows on done/cancelled issues are excluded (they read as expired per issue). The response carries `summary` (byKind, byAgeBucket lt24h/h24to72/gt72h, oldestAgeHours) over the returned items. Agents and board users may call it.",
+  request: {
+    params: z.object({ companyId: z.string() }),
+    query: z.object({
+      status: z.literal("pending").optional(),
+      kind: z.string().optional(),
+    }),
+  },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden },
+});
 
 registry.registerPath({
   method: "get",

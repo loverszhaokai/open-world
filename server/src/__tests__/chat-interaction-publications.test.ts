@@ -879,6 +879,73 @@ describeEmbeddedPostgres(
       }
     });
 
+    it("settles a self-accepted confirmation card without waking its own author", async () => {
+      const fixture = await seedBoundIssue();
+      const service = issueThreadInteractionService(db);
+      const interaction = await service.create(
+        { id: fixture.issueId, companyId: fixture.companyId },
+        {
+          kind: "request_confirmation",
+          continuationPolicy: "wake_assignee",
+          payload: { version: 1, prompt: "Should we proceed?" },
+        },
+        { agentId: fixture.agentId },
+      );
+      await markInteractionCardsPublished(fixture.companyId, interaction.id);
+      const resolvingRunId = randomUUID();
+      await db.insert(heartbeatRuns).values({
+        id: resolvingRunId,
+        companyId: fixture.companyId,
+        agentId: fixture.agentId,
+        status: "running",
+      });
+
+      const accepted = await service.acceptInteraction(
+        {
+          id: fixture.issueId,
+          companyId: fixture.companyId,
+          projectId: null,
+          goalId: null,
+        },
+        interaction.id,
+        {},
+        { agentId: fixture.agentId, runId: resolvingRunId },
+      );
+      expect(accepted.interaction).toMatchObject({
+        createdByAgentId: fixture.agentId,
+        resolvedByAgentId: fixture.agentId,
+      });
+
+      const settlements = await db
+        .select()
+        .from(chatPublications)
+        .where(
+          and(
+            eq(chatPublications.companyId, fixture.companyId),
+            eq(
+              sql<string>`${chatPublications.payload}->>'interactionId'`,
+              interaction.id,
+            ),
+            eq(chatPublications.state, "pending"),
+          ),
+        );
+      expect(settlements).toHaveLength(2);
+      await expect(
+        db
+          .select({ id: chatActions.id })
+          .from(chatActions)
+          .where(
+            and(
+              eq(chatActions.kind, "interaction_wakeup"),
+              eq(
+                sql<string>`${chatActions.payload}->>'interactionId'`,
+                interaction.id,
+              ),
+            ),
+          ),
+      ).resolves.toEqual([]);
+    });
+
     it("expires both modal action tokens when a form-backed question is answered", async () => {
       const fixture = await seedBoundIssue(["slack"]);
       const service = issueThreadInteractionService(db);

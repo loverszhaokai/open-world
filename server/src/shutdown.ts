@@ -36,6 +36,140 @@ export async function drainRunExecutionFinalizersForShutdown(input: {
   }
 }
 
+export type ShutdownStepRunner = <T>(name: string, run: () => Promise<T> | T) => Promise<T>;
+
+/**
+ * Names every awaited shutdown step, so a teardown that stops making progress
+ * says where it stopped. A step that takes at least `slowMs` logs its duration
+ * when it settles; a step still pending after `stallMs` logs once per interval
+ * while it waits. Without this a stuck step is silent: the process only stops
+ * writing logs and is SIGKILLed when the service manager's stop timeout ends.
+ */
+export function createShutdownProgress(input: {
+  signal: "SIGINT" | "SIGTERM";
+  log: ShutdownLogger;
+  slowMs?: number;
+  stallMs?: number;
+  now?: () => number;
+}) {
+  const now = input.now ?? Date.now;
+  const slowMs = input.slowMs ?? 1_000;
+  const stallMs = input.stallMs ?? 10_000;
+  const startedAt = now();
+  const pending = new Map<number, { name: string; startedAt: number }>();
+  let nextId = 0;
+  const stallTimer = setInterval(() => {
+    const at = now();
+    for (const step of pending.values()) {
+      if (at - step.startedAt < stallMs) continue;
+      input.log.error(
+        { signal: input.signal, step: step.name, waitingMs: at - step.startedAt, elapsedMs: at - startedAt },
+        "shutdown step still pending",
+      );
+    }
+  }, stallMs);
+  stallTimer.unref?.();
+
+  const step: ShutdownStepRunner = async (name, run) => {
+    const id = nextId++;
+    const stepStartedAt = now();
+    pending.set(id, { name, startedAt: stepStartedAt });
+    try {
+      return await run();
+    } finally {
+      pending.delete(id);
+      const durationMs = now() - stepStartedAt;
+      if (durationMs >= slowMs) {
+        input.log.info({ signal: input.signal, step: name, durationMs }, "shutdown step finished");
+      }
+    }
+  };
+
+  return {
+    step,
+    pendingSteps: () => [...pending.values()].map((entry) => entry.name),
+    elapsedMs: () => now() - startedAt,
+    dispose: () => clearInterval(stallTimer),
+  };
+}
+
+const DEFAULT_SHUTDOWN_TEARDOWN_TIMEOUT_MS = 20_000;
+
+/**
+ * Budget for the post-drain service teardown. Every step in it is bounded or
+ * quick when healthy (HTTP close 5s, database pools 5s), so 20s only trips on a
+ * step that stopped making progress. `PAPERCLIP_SHUTDOWN_TEARDOWN_TIMEOUT_MS`
+ * overrides it; a non-positive or unparsable value keeps the default.
+ */
+export function shutdownTeardownTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const parsed = Number(env.PAPERCLIP_SHUTDOWN_TEARDOWN_TIMEOUT_MS);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_SHUTDOWN_TEARDOWN_TIMEOUT_MS;
+}
+
+/**
+ * Bounds a teardown phase. When `run` has not settled after `timeoutMs`, logs
+ * the steps that are still pending, runs `onTimeout` (for example: stop the
+ * embedded database this process owns, so it never outlives the server), and
+ * resolves "timed_out" so the caller can exit. The process then exits on its
+ * own terms instead of hanging until the service manager SIGKILLs it, which
+ * would also kill a still-running embedded PostgreSQL without a shutdown
+ * checkpoint.
+ */
+export async function runShutdownPhaseWithDeadline(input: {
+  signal: "SIGINT" | "SIGTERM";
+  phase: string;
+  timeoutMs: number;
+  run: () => Promise<unknown>;
+  pendingSteps: () => string[];
+  onTimeout?: (() => Promise<unknown>) | null;
+  onTimeoutBudgetMs?: number;
+  log: ShutdownLogger;
+}): Promise<"completed" | "timed_out"> {
+  let timer: NodeJS.Timeout | null = null;
+  const result = await Promise.race([
+    input.run().then(
+      () => "completed" as const,
+      (err) => {
+        input.log.error({ err, signal: input.signal, phase: input.phase }, "shutdown phase failed");
+        return "completed" as const;
+      },
+    ),
+    new Promise<"timed_out">((resolve) => {
+      timer = setTimeout(() => resolve("timed_out"), input.timeoutMs);
+      timer.unref?.();
+    }),
+  ]);
+  if (timer) clearTimeout(timer);
+  if (result === "completed") return result;
+
+  input.log.error(
+    {
+      signal: input.signal,
+      phase: input.phase,
+      timeoutMs: input.timeoutMs,
+      pendingSteps: input.pendingSteps(),
+    },
+    "shutdown phase deadline exceeded; abandoning the pending steps and exiting",
+  );
+  if (input.onTimeout) {
+    let budgetTimer: NodeJS.Timeout | null = null;
+    try {
+      await Promise.race([
+        input.onTimeout(),
+        new Promise<void>((resolve) => {
+          budgetTimer = setTimeout(resolve, input.onTimeoutBudgetMs ?? 15_000);
+          budgetTimer.unref?.();
+        }),
+      ]);
+    } catch (err) {
+      input.log.error({ err, signal: input.signal, phase: input.phase }, "shutdown deadline cleanup failed");
+    } finally {
+      if (budgetTimer) clearTimeout(budgetTimer);
+    }
+  }
+  return "timed_out";
+}
+
 type ShutdownHttpListener = {
   listening: boolean;
   close(callback?: (err?: Error) => void): unknown;
@@ -103,6 +237,8 @@ export async function closeHttpListenerForShutdown(input: {
  */
 export async function finalizeServerShutdown(input: {
   signal: "SIGINT" | "SIGTERM";
+  /** Names each step for shutdown progress logging (see `createShutdownProgress`). */
+  step?: ShutdownStepRunner;
   shutdownAppServices: (() => Promise<void>) | undefined;
   /**
    * Stops the HTTP listener and drains its connections (see
@@ -131,12 +267,13 @@ export async function finalizeServerShutdown(input: {
   log: ShutdownLogger;
 }): Promise<void> {
   const { signal } = input;
+  const step: ShutdownStepRunner = input.step ?? ((_name, run) => Promise.resolve().then(run));
 
   // Stop accepting requests and drain the open ones before any service goes
   // away, so a request that is still in flight sees a fully working server.
   if (input.closeHttpListener) {
     try {
-      await input.closeHttpListener();
+      await step("HTTP listener close", input.closeHttpListener);
     } catch (err) {
       input.log.error({ err, signal }, "HTTP listener shutdown failed");
     }
@@ -146,7 +283,7 @@ export async function finalizeServerShutdown(input: {
   // releases its sandbox lease before the database and the provider stop. A
   // rejected cleanup stays durable for the reaper; it does not block the exit.
   try {
-    await input.shutdownAppServices?.();
+    if (input.shutdownAppServices) await step("application services", input.shutdownAppServices);
   } catch (err) {
     input.log.error({ err, signal }, "Application service shutdown failed");
   }
@@ -157,7 +294,7 @@ export async function finalizeServerShutdown(input: {
   // the pool end below, or lose its Sentry call to the flush further down.
   if (input.drainPendingRunFailureReports) {
     try {
-      await input.drainPendingRunFailureReports();
+      await step("run-failure reports", input.drainPendingRunFailureReports);
     } catch (err) {
       input.log.error({ err, signal }, "run-failure report drain failed");
     }
@@ -169,7 +306,7 @@ export async function finalizeServerShutdown(input: {
   // `max_connections` before the next boot gets a connection.
   if (input.closeDatabase) {
     try {
-      await input.closeDatabase();
+      await step("database pools", input.closeDatabase);
     } catch (err) {
       input.log.error({ err, signal }, "Database client shutdown failed");
     }
@@ -178,7 +315,7 @@ export async function finalizeServerShutdown(input: {
   if (input.stopEmbeddedPostgres) {
     input.log.info({ signal }, "Stopping embedded PostgreSQL");
     try {
-      await input.stopEmbeddedPostgres();
+      await step("embedded PostgreSQL stop", input.stopEmbeddedPostgres);
     } catch (err) {
       input.log.error({ err }, "Failed to stop embedded PostgreSQL cleanly");
     }
@@ -186,11 +323,11 @@ export async function finalizeServerShutdown(input: {
 
   // Flush buffered OTel spans before the process goes away; without this await
   // the exporter's final batch is dropped on exit.
-  await input.shutdownInstrumentation();
+  await step("instrumentation flush", input.shutdownInstrumentation);
 
   // Flush buffered Sentry events before the process goes away; without this
   // await the last events are dropped on exit.
-  await input.shutdownSentry();
+  await step("Sentry flush", input.shutdownSentry);
 }
 
 const COORDINATED_SHUTDOWN_SIGNALS = ["SIGINT", "SIGTERM"] as const;

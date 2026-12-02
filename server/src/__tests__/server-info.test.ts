@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   createServerInfoSnapshot,
+  getBootCommit,
   getServerInfoSnapshot,
   resetServerInfoCacheForTests,
 } from "../server-info.js";
@@ -199,5 +200,42 @@ describe("getServerInfoSnapshot", () => {
     const first = getServerInfoSnapshot({ now: 0, gitCommand: gitCommandFor("aaaaaaa", "a") });
     const second = getServerInfoSnapshot({ now: 5000, gitCommand: gitCommandFor("bbbbbbb", "b") });
     expect(second.processStartedAt).toBe(first.processStartedAt);
+  });
+});
+
+describe("getBootCommit", () => {
+  beforeEach(() => {
+    resetServerInfoCacheForTests();
+  });
+
+  // A release fast-forwarded the checkout under a process that
+  // never restarted; `commit` followed git HEAD and the smoke check passed.
+  it("stays on the boot commit while the live commit follows a fast-forward", () => {
+    const bootSha = "aaaaaaa".padEnd(40, "0");
+    const ffSha = "bbbbbbb".padEnd(40, "0");
+
+    expect(getBootCommit({ gitCommand: gitCommandFor("aaaaaaa", "Boot") })).toBe(bootSha);
+    expect(getServerInfoSnapshot({ now: 0, gitCommand: gitCommandFor("aaaaaaa", "Boot") }).git)
+      .toMatchObject({ fullSha: bootSha });
+
+    // The checkout moves; the process does not restart.
+    const after = getServerInfoSnapshot({ now: 5000, gitCommand: gitCommandFor("bbbbbbb", "FF") });
+    expect(after.git).toMatchObject({ fullSha: ffSha });
+    expect(getBootCommit({ gitCommand: gitCommandFor("bbbbbbb", "FF") })).toBe(bootSha);
+  });
+
+  it("falls back to the deployment commit marker at boot when git is unavailable", () => {
+    const markerSha = "cccccccccccccccccccccccccccccccccccccccc";
+    expect(getBootCommit({
+      gitCommand: () => { throw new Error("not a git repository"); },
+      buildCommitCommand: () => markerSha,
+    })).toBe(markerSha);
+  });
+
+  it("is null when no commit source is available at boot", () => {
+    expect(getBootCommit({
+      gitCommand: () => { throw new Error("not a git repository"); },
+      buildCommitCommand: () => null,
+    })).toBeNull();
   });
 });

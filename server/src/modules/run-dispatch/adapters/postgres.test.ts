@@ -20,6 +20,7 @@ import {
   issueDocuments,
   issueRelations,
   issueRecoveryActions,
+  issueThreadInteractions,
   issueTreeHolds,
   issues,
   nativeRunFinalizations,
@@ -1200,6 +1201,81 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
       expect(result).toMatchObject({
         outcome: "cancelled",
         errorCode: "issue_assignee_changed",
+      });
+    });
+
+    describe("interaction_pending wake for a non-assignee addressee", () => {
+      // Replays the shape of observed production cancellations: a
+      // request_confirmation card with resolver "anyone" addressed to an agent
+      // that is not the issue assignee, on an in_progress or in_review issue.
+      async function seedAddresseeWake(input: {
+        issueStatus: string;
+        interactionStatus: string;
+        addresseeIsRunAgent?: boolean;
+        sameIssue?: boolean;
+      }) {
+        const { companyId, agentId } = await seedCompanyAndAgent();
+        const assigneeAgentId = randomUUID();
+        await seedAgent({ id: assigneeAgentId, companyId, name: "IssueOwner" });
+        const issueId = randomUUID();
+        await seedIssue({ companyId, issueId, status: input.issueStatus, assigneeAgentId });
+        const otherIssueId = randomUUID();
+        await seedIssue({ companyId, issueId: otherIssueId, status: "in_progress", assigneeAgentId });
+        const interactionId = randomUUID();
+        await db.insert(issueThreadInteractions).values({
+          id: interactionId,
+          companyId,
+          issueId: input.sameIssue === false ? otherIssueId : issueId,
+          kind: "request_confirmation",
+          status: input.interactionStatus,
+          addresseeAgentId: input.addresseeIsRunAgent === false ? assigneeAgentId : agentId,
+          createdByAgentId: assigneeAgentId,
+          payload: { version: 1, prompt: "Confirm?" },
+        });
+        const runId = await seedRun({
+          companyId,
+          agentId,
+          contextSnapshot: {
+            issueId,
+            taskId: issueId,
+            interactionId,
+            interactionKind: "request_confirmation",
+            sourceCommentId: null,
+            wakeReason: "interaction_pending",
+            source: "issue.interaction.created",
+          },
+        });
+        return { companyId, runId };
+      }
+
+      async function cancel(companyId: string, runId: string) {
+        return createPostgresRunDispatchAdapter(db).cancelStaleQueuedRun({
+          runId, companyId, expectedStatus: "queued", now: new Date(),
+        });
+      }
+
+      it.each(["in_progress", "in_review"])("lets the addressee answer a pending card on a %s issue", async (issueStatus) => {
+        const { companyId, runId } = await seedAddresseeWake({ issueStatus, interactionStatus: "pending" });
+        expect(await cancel(companyId, runId)).toMatchObject({ outcome: "not_stale" });
+      });
+
+      it("cancels with interaction_not_pending once the card is settled", async () => {
+        const { companyId, runId } = await seedAddresseeWake({ issueStatus: "in_progress", interactionStatus: "accepted" });
+        expect(await cancel(companyId, runId)).toMatchObject({ outcome: "cancelled", errorCode: "interaction_not_pending" });
+      });
+
+      it("does not trust a context naming a card addressed to someone else", async () => {
+        const { companyId, runId } = await seedAddresseeWake({
+          issueStatus: "in_progress", interactionStatus: "pending", addresseeIsRunAgent: false,
+        });
+        expect(await cancel(companyId, runId)).toMatchObject({ outcome: "cancelled", errorCode: "issue_assignee_changed" });
+      });
+
+      it("does not trust a context naming a card on another issue", async () => {
+        const { companyId, runId } = await seedAddresseeWake({
+          issueStatus: "in_progress", interactionStatus: "pending", sameIssue: false,
+        });
+        expect(await cancel(companyId, runId)).toMatchObject({ outcome: "cancelled", errorCode: "issue_assignee_changed" });
       });
     });
 
