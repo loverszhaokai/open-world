@@ -61,6 +61,7 @@ import {
 } from "@/hooks/useSharedPolling";
 import { ApiError } from "../api/client";
 import { issuesApi } from "../api/issues";
+import { IssueAcceptanceControls } from "../components/IssueAcceptanceControls";
 import { CommentSubmissionUnknownError } from "../lib/comment-submit-result";
 import { approvalsApi } from "../api/approvals";
 import { activityApi, type RunForIssue } from "../api/activity";
@@ -7519,6 +7520,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
             Live
           </Badge>
         )}
+        <IssueAcceptanceControls issue={issue} />
 
         {issue.originKind === "routine_execution" && issue.originId && (
           <Link

@@ -15,6 +15,7 @@ const mockIssueService = vi.hoisted(() => ({
   listReviewAttention: vi.fn(),
   getCurrentScheduledRetry: vi.fn(),
   getActiveInboxArchiveFields: vi.fn(),
+  getUserState: vi.fn(),
   listAttachments: vi.fn(),
 }));
 
@@ -218,6 +219,7 @@ describe("issue goal context routes", () => {
     mockIssueService.listReviewAttention.mockResolvedValue(new Map());
     mockIssueService.getCurrentScheduledRetry.mockResolvedValue(null);
     mockIssueService.getActiveInboxArchiveFields.mockResolvedValue({});
+    mockIssueService.getUserState.mockResolvedValue(null);
     mockIssueService.listAttachments.mockResolvedValue([]);
     mockDocumentsService.getIssueDocumentPayload.mockResolvedValue({});
     mockDocumentsService.getIssueDocumentByKey.mockResolvedValue(null);
@@ -307,6 +309,28 @@ describe("issue goal context routes", () => {
       { includeCommentBodies: false },
     );
     expect(mockGoalService.getDefaultCompanyGoal).not.toHaveBeenCalled();
+  });
+
+  it("returns mySeenAt from the user state on GET /issues/:id", async () => {
+    mockIssueService.getUserState.mockResolvedValue({ seenAt: new Date("2026-11-30T12:00:00Z") });
+    const res = await request(createApp()).get("/api/issues/11111111-1111-4111-8111-111111111111");
+
+    expect(res.status).toBe(200);
+    expect(res.body.mySeenAt).toBe("2026-11-30T12:00:00.000Z");
+    expect(mockIssueService.getUserState).toHaveBeenCalledWith(
+      "company-1",
+      "11111111-1111-4111-8111-111111111111",
+      "local-board",
+    );
+  });
+
+  it("keeps GET /issues/:id readable when the user state lookup fails", async () => {
+    mockIssueService.getUserState.mockRejectedValue(new Error("user state unavailable"));
+    const res = await request(createApp()).get("/api/issues/11111111-1111-4111-8111-111111111111");
+
+    expect(res.status).toBe(200);
+    expect(res.body.mySeenAt).toBeNull();
+    expect(res.body.goalId).toBe(projectGoal.id);
   });
 
   it("keeps GET /issues/:id project and workspace embeds compact for fast detail loads", async () => {

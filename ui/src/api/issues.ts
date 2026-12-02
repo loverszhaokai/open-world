@@ -97,6 +97,8 @@ export type IssueListFilters = {
   touchedByUserId?: string;
   inboxArchivedByUserId?: string;
   unreadForUserId?: string;
+  /** Hide issues the current board user marked as seen (已看完). */
+  hideSeen?: boolean;
   labelId?: string;
   workspaceId?: string;
   executionWorkspaceId?: string;
@@ -138,6 +140,7 @@ function issueListSearchParams(filters?: IssueListFilters) {
     params.set("inboxArchivedByUserId", filters.inboxArchivedByUserId);
   if (filters?.unreadForUserId)
     params.set("unreadForUserId", filters.unreadForUserId);
+  if (filters?.hideSeen) params.set("hideSeen", "1");
   if (filters?.labelId) params.set("labelId", filters.labelId);
   if (filters?.workspaceId) params.set("workspaceId", filters.workspaceId);
   if (filters?.executionWorkspaceId)
@@ -271,6 +274,19 @@ export const issuesApi = {
     api.post<{ id: string; lastReadAt: Date }>(`/issues/${id}/read`, {}),
   markUnread: (id: string) =>
     api.delete<{ id: string; removed: boolean }>(`/issues/${id}/read`),
+  markSeen: (id: string) =>
+    api.post<{ issueId: string; seenAt: string }>(`/issues/${id}/seen`, {}),
+  unmarkSeen: (id: string) =>
+    api.delete<{ issueId: string; seenAt: null }>(`/issues/${id}/seen`),
+  accept: (id: string) =>
+    api.post<{ id: string; acceptedAt: string | null; acceptedByUserId: string | null }>(
+      `/issues/${id}/accept`,
+      {},
+    ),
+  revokeAcceptance: (id: string) =>
+    api.delete<{ id: string; acceptedAt: null; acceptedByUserId: null }>(
+      `/issues/${id}/accept`,
+    ),
   archiveFromInbox: (id: string) =>
     api.post<{ id: string; archivedAt: Date }>(
       `/issues/${id}/inbox-archive`,
