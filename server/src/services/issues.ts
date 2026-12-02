@@ -1921,6 +1921,7 @@ type IssueWithLabelsAndRun = IssueWithLabels & {
 type IssueUserCommentStats = {
   issueId: string;
   isUnreadForMe: boolean;
+  hasPendingRequestForMe: boolean;
   myLastCommentAt: Date | null;
   lastExternalCommentAt: Date | null;
 };
@@ -2961,8 +2962,119 @@ function issueHasUnreadHoldingRunCondition(companyId: string) {
   )`;
 }
 
+function commentMentionsUserCondition(userId: string) {
+  return sql<boolean>`POSITION(${`](user://${userId})`} IN ${issueComments.body}) > 0`;
+}
+
+// System notices (author_type 'system', or legacy rows with no author at all)
+// are routine bookkeeping. Anything that needs a person is raised as a card.
+function systemCommentCondition() {
+  return sql<boolean>`(
+    COALESCE(${issueComments.authorType}, '') = 'system'
+    OR (
+      ${issueComments.authorType} IS NULL
+      AND ${issueComments.authorUserId} IS NULL
+      AND ${issueComments.authorAgentId} IS NULL
+      AND ${issueComments.derivedAuthorAgentId} IS NULL
+      AND ${issueComments.createdByRunId} IS NULL
+    )
+  )`;
+}
+
+function otherHumanCommentCondition(userId: string) {
+  return sql<boolean>`(
+    ${issueComments.authorUserId} IS NOT NULL
+    AND ${issueComments.authorUserId} <> ${userId}
+    AND ${issueComments.authorAgentId} IS NULL
+    AND ${issueComments.derivedAuthorAgentId} IS NULL
+    AND COALESCE(${issueComments.authorType}, 'user') = 'user'
+  )`;
+}
+
+// The review stage currently waits on this user (an execution-policy reviewer
+// or approver), or the task sits in review assigned to them.
+function awaitingUserReviewCondition(userId: string) {
+  return sql<boolean>`(
+    ${issues.status} = 'in_review'
+    AND (
+      ${issues.assigneeUserId} = ${userId}
+      OR (
+        ${issues.executionState}->'currentParticipant'->>'type' = 'user'
+        AND ${issues.executionState}->'currentParticipant'->>'userId' = ${userId}
+      )
+    )
+  )`;
+}
+
+/**
+ * Mine participation: the shared touch rules plus the two routes the inbox
+ * needs on top of them — being the reviewer the task waits on, and being
+ * @-mentioned in a task you never touched.
+ */
+function inboxParticipationCondition(companyId: string, userId: string) {
+  return sql<boolean>`(
+    ${touchedByUserCondition(companyId, userId)}
+    OR ${awaitingUserReviewCondition(userId)}
+    OR EXISTS (
+      SELECT 1
+      FROM ${issueComments}
+      WHERE ${issueComments.issueId} = ${issues.id}
+        AND ${issueComments.companyId} = ${companyId}
+        AND ${issueComments.deletedAt} IS NULL
+        AND ${commentMentionsUserCondition(userId)}
+        AND ${issueComments.authorUserId} IS DISTINCT FROM ${userId}
+    )
+  )`;
+}
+
+/** A real status transition into `status`, made by someone other than the user, after `after`. */
+function statusTransitionByOtherAfterCondition(
+  companyId: string,
+  userId: string,
+  status: string,
+  after: SQL,
+) {
+  return sql<boolean>`EXISTS (
+    SELECT 1
+    FROM ${activityLog}
+    WHERE ${activityLog.companyId} = ${companyId}
+      AND ${activityLog.entityType} = 'issue'
+      AND ${activityLog.entityId} = ${issues.id}::text
+      AND ${activityLog.action} = 'issue.updated'
+      AND ${activityLog.details}->>'status' = ${status}
+      AND ${activityLog.details}->'_previous'->>'status' IS DISTINCT FROM ${status}
+      AND NOT (${activityLog.actorType} = 'user' AND ${activityLog.actorId} = ${userId})
+      AND ${activityLog.createdAt} > ${after}
+  )`;
+}
+
+// "Mark as unread" holds until the user reads the task again; a later comment
+// of their own does not clear it. markUnread drops the read row, so any
+// unmark newer than the current read row (if any) is still in force.
+function explicitlyMarkedUnreadCondition(companyId: string, userId: string) {
+  return sql<boolean>`EXISTS (
+    SELECT 1
+    FROM ${activityLog}
+    WHERE ${activityLog.companyId} = ${companyId}
+      AND ${activityLog.entityType} = 'issue'
+      AND ${activityLog.entityId} = ${issues.id}::text
+      AND ${activityLog.action} = 'issue.read_unmarked'
+      AND ${activityLog.details}->>'userId' = ${userId}
+      AND ${activityLog.createdAt} > COALESCE(${myLastReadAtExpr(companyId, userId)}, to_timestamp(0))
+  )`;
+}
+
+/*
+ * Unread rules (PEN-644 unread-rules §4, decided in PEN-643):
+ * - comments from others light the task; agent comments wait while a run on
+ *   the task is live, human comments and @mentions of you light immediately;
+ * - system notices never light (②④);
+ * - entering in_review lights only when the review waits on you (①);
+ * - a task you created lights once per real completion by someone else (⑤);
+ * - pending cards addressed to you, and an explicit "mark as unread".
+ */
 function unreadForUserCondition(companyId: string, userId: string) {
-  const touchedCondition = touchedByUserCondition(companyId, userId);
+  const participationCondition = inboxParticipationCondition(companyId, userId);
   const myLastTouchAt = myLastTouchAtExpr(companyId, userId);
   const myLastRequestReadAt = sql`GREATEST(
     COALESCE(${myLastCommentAtExpr(companyId, userId)}, to_timestamp(0)),
@@ -2970,8 +3082,8 @@ function unreadForUserCondition(companyId: string, userId: string) {
   )`;
   return sql<boolean>`
     (
-      ${touchedCondition}
-      AND ((EXISTS (
+      ${participationCondition}
+      AND (EXISTS (
         SELECT 1
         FROM ${issueComments}
         WHERE ${issueComments.issueId} = ${issues.id}
@@ -2981,9 +3093,26 @@ function unreadForUserCondition(companyId: string, userId: string) {
             ${issueComments.authorUserId} IS NULL
             OR ${issueComments.authorUserId} <> ${userId}
           )
+          AND NOT ${systemCommentCondition()}
           AND ${issueComments.createdAt} > ${myLastTouchAt}
-      ) AND NOT ${issueHasUnreadHoldingRunCondition(companyId)})
-      OR ${pendingUserRequestCondition(companyId, userId, myLastRequestReadAt)})
+          AND (
+            ${otherHumanCommentCondition(userId)}
+            OR ${commentMentionsUserCondition(userId)}
+            OR NOT ${issueHasUnreadHoldingRunCondition(companyId)}
+          )
+      )
+      OR (
+        ${awaitingUserReviewCondition(userId)}
+        AND ${statusTransitionByOtherAfterCondition(companyId, userId, "in_review", myLastTouchAt)}
+      )
+      OR (
+        ${issues.status} = 'done'
+        AND ${issues.createdByUserId} = ${userId}
+        AND ${humanCreatedIssueCondition()}
+        AND ${statusTransitionByOtherAfterCondition(companyId, userId, "done", myLastTouchAt)}
+      )
+      OR ${pendingUserRequestCondition(companyId, userId, myLastRequestReadAt)}
+      OR ${explicitlyMarkedUnreadCondition(companyId, userId)})
     )
   `;
 }
@@ -3192,6 +3321,29 @@ function issueListOrderBy(
     searchOrder,
     sortField,
     sortDir,
+    pinFirst,
+  }: {
+    hasSearch: boolean;
+    priorityOrder: SQL;
+    searchOrder: SQL;
+    sortField?: IssueFilters["sortField"];
+    sortDir?: IssueFilters["sortDir"];
+    /** Rows matching this sort ahead of everything else, so a limit cannot cut them. */
+    pinFirst?: SQL<boolean>;
+  },
+): SQL[] {
+  const orders = baseIssueListOrderBy(companyId, { hasSearch, priorityOrder, searchOrder, sortField, sortDir });
+  return pinFirst ? [desc(pinFirst), ...orders] : orders;
+}
+
+function baseIssueListOrderBy(
+  companyId: string,
+  {
+    hasSearch,
+    priorityOrder,
+    searchOrder,
+    sortField,
+    sortDir,
   }: {
     hasSearch: boolean;
     priorityOrder: SQL;
@@ -3199,7 +3351,7 @@ function issueListOrderBy(
     sortField?: IssueFilters["sortField"];
     sortDir?: IssueFilters["sortDir"];
   },
-) {
+): SQL[] {
   if (sortField === "id") return [sortDir === "desc" ? desc(issues.id) : asc(issues.id)];
   const canonicalLastActivityAt = issueCanonicalLastActivityAtExpr(companyId);
   if (sortField === "updated") {
@@ -5069,6 +5221,12 @@ async function userCommentStatsForIssues(
       unreadForUserCondition(companyId, userId),
     ));
     const unreadIds = new Set(unreadRows.map((row: { id: string }) => row.id));
+    const pendingRequestRows = await dbOrTx.select({ id: issues.id }).from(issues).where(and(
+      eq(issues.companyId, companyId),
+      inArray(issues.id, issueIdChunk),
+      pendingUserRequestCondition(companyId, userId),
+    ));
+    const pendingRequestIds = new Set(pendingRequestRows.map((row: { id: string }) => row.id));
     const commentsByIssueId = new Map<string, { myLastCommentAt: Date | null; lastExternalCommentAt: Date | null }>(
       rows.map((row: { issueId: string; myLastCommentAt: Date | null; lastExternalCommentAt: Date | null }) => [row.issueId, row]),
     );
@@ -5077,6 +5235,7 @@ async function userCommentStatsForIssues(
       myLastCommentAt: commentsByIssueId.get(issueId)?.myLastCommentAt ?? null,
       lastExternalCommentAt: commentsByIssueId.get(issueId)?.lastExternalCommentAt ?? null,
       isUnreadForMe: unreadIds.has(issueId),
+      hasPendingRequestForMe: pendingRequestIds.has(issueId),
     });
   }
   return stats;
@@ -6368,7 +6527,7 @@ async function blockedInboxIssueConditions(
   if (filters?.assigneeUserId)
     conditions.push(eq(issues.assigneeUserId, filters.assigneeUserId));
   if (touchedByUserId)
-    conditions.push(touchedByUserCondition(companyId, touchedByUserId));
+    conditions.push(inboxParticipationCondition(companyId, touchedByUserId));
   if (inboxArchivedByUserId)
     conditions.push(
       inboxVisibleForUserCondition(companyId, inboxArchivedByUserId),
@@ -8146,7 +8305,7 @@ export function issueService(db: Db) {
         conditions.push(eq(issues.assigneeUserId, filters.assigneeUserId));
       }
       if (touchedByUserId) {
-        conditions.push(touchedByUserCondition(companyId, touchedByUserId));
+        conditions.push(inboxParticipationCondition(companyId, touchedByUserId));
       }
       if (inboxArchivedByUserId) {
         conditions.push(
@@ -8238,6 +8397,10 @@ export function issueService(db: Db) {
             searchOrder,
             sortField: filters?.sortField,
             sortDir: filters?.sortDir,
+            // A card waiting on the Mine user must never fall behind the list limit.
+            pinFirst: touchedByUserId && !hasSearch
+              ? pendingUserRequestCondition(companyId, touchedByUserId)
+              : undefined,
           }),
         );
       const pageQuery =
@@ -8384,6 +8547,8 @@ export function issueService(db: Db) {
                   liveDescendantCountByIssueId.get(row.id) ?? 0,
               }
             : {}),
+          hasPendingRequestForMe:
+            statsByIssueId.get(row.id)?.hasPendingRequestForMe ?? false,
           ...deriveIssueUserContext(row, contextUserId, {
             isUnreadForMe: statsByIssueId.get(row.id)?.isUnreadForMe ?? false,
             myLastCommentAt:

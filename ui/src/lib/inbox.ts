@@ -751,6 +751,11 @@ export function getInboxKeyboardSelectionIndex(
     : Math.max(previousIndex - 1, 0);
 }
 
+/**
+ * Latest run per agent and task, kept only when it failed. Only a newer run of
+ * the same agent on the same task supersedes a failure; work on another task
+ * does not resolve it.
+ */
 export function getLatestFailedRunsByAgent(runs: HeartbeatRun[]): HeartbeatRun[] {
   const sorted = [...runs].sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
@@ -758,8 +763,9 @@ export function getLatestFailedRunsByAgent(runs: HeartbeatRun[]): HeartbeatRun[]
   const latestByAgent = new Map<string, HeartbeatRun>();
 
   for (const run of sorted) {
-    if (!latestByAgent.has(run.agentId)) {
-      latestByAgent.set(run.agentId, run);
+    const key = `${run.agentId}:${readIssueIdFromRun(run) ?? ""}`;
+    if (!latestByAgent.has(key)) {
+      latestByAgent.set(key, run);
     }
   }
 
@@ -780,7 +786,7 @@ export function readIssueIdFromRun(run: HeartbeatRun): string | null {
   return null;
 }
 
-/** Latest failed run per agent that the inbox still surfaces (not dismissed, interruption not resolved). */
+/** Latest failed run per agent and task that the inbox still surfaces (not dismissed, interruption not resolved). */
 export function selectVisibleFailedRuns(
   heartbeatRuns: HeartbeatRun[],
   dismissedAtByKey: ReadonlyMap<string, number>,

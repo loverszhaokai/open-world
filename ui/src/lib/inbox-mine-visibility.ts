@@ -123,12 +123,19 @@ export function fetchMineInboxIssues(companyId: string): Promise<Issue[]> {
   }).then((rows) => rows as Issue[]);
 }
 
-/** Recent touched issues minus local archives; archive first so the recent cap counts kept rows. */
+/**
+ * Recent touched issues minus local archives; archive first so the recent cap
+ * counts kept rows. A task with a card waiting on you stays even past the cap.
+ */
 export function selectRecentInboxIssues(
   issues: readonly Issue[],
   locallyArchivedIssueIds: ReadonlySet<string>,
 ): Issue[] {
-  return getRecentTouchedIssues(issues.filter((issue) => !locallyArchivedIssueIds.has(issue.id)));
+  const kept = issues.filter((issue) => !locallyArchivedIssueIds.has(issue.id));
+  const recent = getRecentTouchedIssues(kept);
+  const recentIds = new Set(recent.map((issue) => issue.id));
+  const pinned = kept.filter((issue) => issue.hasPendingRequestForMe === true && !recentIds.has(issue.id));
+  return pinned.length === 0 ? recent : [...recent, ...pinned];
 }
 
 export interface InboxIssueVisibilityOptions {

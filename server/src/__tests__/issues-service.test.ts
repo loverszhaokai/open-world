@@ -2302,6 +2302,261 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
     await expect(svc.countUnreadTouchedByUser(companyId, userId)).resolves.toBe(1);
   });
 
+  describe("PEN-662 unread rules", () => {
+    const userId = "board-user";
+    const otherUserId = "other-user";
+    const hourAgo = () => new Date(Date.now() - 60 * 60_000);
+
+    async function unreadIds(companyId: string) {
+      const rows = await svc.list(companyId, { touchedByUserId: userId });
+      const ids = rows.filter((issue) => issue.isUnreadForMe).map((issue) => issue.id).sort();
+      // Badge source and list rows must agree.
+      expect((await svc.list(companyId, { unreadForUserId: userId })).map((issue) => issue.id).sort()).toEqual(ids);
+      await expect(svc.countUnreadTouchedByUser(companyId, userId)).resolves.toBe(ids.length);
+      return ids;
+    }
+
+    async function logStatusChange(
+      companyId: string,
+      issueId: string,
+      from: string,
+      to: string,
+      actor: { actorType: "agent" | "user"; actorId: string },
+      createdAt = new Date(),
+    ) {
+      await db.insert(activityLog).values({
+        companyId,
+        ...actor,
+        action: "issue.updated",
+        entityType: "issue",
+        entityId: issueId,
+        details: { status: to, _previous: { status: from } },
+        createdAt,
+      });
+    }
+
+    it("② lights human comments and @mentions during a live run, holds agent comments", async () => {
+      const companyId = randomUUID();
+      const agentId = randomUUID();
+      const agentIssueId = randomUUID();
+      const humanIssueId = randomUUID();
+      const mentionIssueId = randomUUID();
+      const ids = [agentIssueId, humanIssueId, mentionIssueId];
+      await seedIssueCompany(db, companyId);
+      await seedCodexCoder(db, companyId, agentId);
+      await db.insert(issues).values(ids.map((id, index) => ({
+        id,
+        companyId,
+        title: `Live run ${index}`,
+        status: "in_progress",
+        priority: "medium",
+        createdByUserId: userId,
+        assigneeAgentId: agentId,
+        createdAt: hourAgo(),
+      })));
+      await db.insert(heartbeatRuns).values(ids.map((issueId) => ({
+        companyId, agentId, issueId, status: "running", startedAt: new Date(Date.now() - 5 * 60_000),
+      })));
+      await db.insert(issueComments).values([
+        { companyId, issueId: agentIssueId, authorAgentId: agentId, body: "Working on it." },
+        { companyId, issueId: humanIssueId, authorUserId: otherUserId, body: "Can you look at this?" },
+        { companyId, issueId: mentionIssueId, authorAgentId: agentId, body: `[@Board](user://${userId}) need your call.` },
+      ]);
+
+      expect(await unreadIds(companyId)).toEqual([humanIssueId, mentionIssueId].sort());
+    });
+
+    it("② brings a task you never touched into Mine when someone @mentions you", async () => {
+      const companyId = randomUUID();
+      const agentId = randomUUID();
+      const mentionedIssueId = randomUUID();
+      const strangerIssueId = randomUUID();
+      await seedIssueCompany(db, companyId);
+      await seedCodexCoder(db, companyId, agentId);
+      await db.insert(issues).values([mentionedIssueId, strangerIssueId].map((id, index) => ({
+        id,
+        companyId,
+        title: `Untouched ${index}`,
+        status: "todo",
+        priority: "medium",
+        createdByAgentId: agentId,
+        assigneeAgentId: agentId,
+      })));
+      await db.insert(issueComments).values([
+        { companyId, issueId: mentionedIssueId, authorAgentId: agentId, body: `[@Board](user://${userId}) please confirm.` },
+        { companyId, issueId: strangerIssueId, authorAgentId: agentId, body: "Nothing for the board." },
+        { companyId, issueId: strangerIssueId, authorAgentId: agentId, body: "Deleted ping.", deletedAt: new Date() },
+      ]);
+
+      const mine = await svc.list(companyId, { touchedByUserId: userId });
+      expect(mine.map((issue) => issue.id)).toEqual([mentionedIssueId]);
+      expect(await unreadIds(companyId)).toEqual([mentionedIssueId]);
+    });
+
+    it("④ does not light system notices", async () => {
+      const companyId = randomUUID();
+      const systemIssueId = randomUUID();
+      const legacyIssueId = randomUUID();
+      const humanIssueId = randomUUID();
+      await seedIssueCompany(db, companyId);
+      await db.insert(issues).values([systemIssueId, legacyIssueId, humanIssueId].map((id, index) => ({
+        id,
+        companyId,
+        title: `System ${index}`,
+        status: "todo",
+        priority: "medium",
+        createdByUserId: userId,
+        createdAt: hourAgo(),
+      })));
+      await db.insert(issueComments).values([
+        { companyId, issueId: systemIssueId, authorType: "system", body: "Restore point expired." },
+        { companyId, issueId: legacyIssueId, body: "Legacy authorless notice." },
+        { companyId, issueId: humanIssueId, authorUserId: otherUserId, body: "Human note." },
+      ]);
+
+      expect(await unreadIds(companyId)).toEqual([humanIssueId]);
+    });
+
+    it("① lights in_review only when the review waits on you", async () => {
+      const companyId = randomUUID();
+      const agentId = randomUUID();
+      const reviewerIssueId = randomUUID();
+      const assignedIssueId = randomUUID();
+      const agentReviewIssueId = randomUUID();
+      await seedIssueCompany(db, companyId);
+      await seedCodexCoder(db, companyId, agentId);
+      const reviewState = (participant: Record<string, unknown>) => ({
+        status: "pending",
+        currentStageId: "stage-1",
+        currentStageIndex: 0,
+        currentStageType: "review",
+        currentParticipant: participant,
+        returnAssignee: { type: "agent", agentId },
+        reviewRequest: null,
+        completedStageIds: [],
+        lastDecisionId: null,
+        lastDecisionOutcome: null,
+      });
+      await db.insert(issues).values([
+        {
+          // Agent-created, never touched: the review stage alone routes it to Mine.
+          id: reviewerIssueId, companyId, title: "Review waits on me", status: "in_review", priority: "medium",
+          createdByAgentId: agentId, assigneeAgentId: agentId,
+          executionState: reviewState({ type: "user", userId }),
+        },
+        {
+          id: assignedIssueId, companyId, title: "Handed back to me", status: "in_review", priority: "medium",
+          createdByAgentId: agentId, assigneeUserId: userId,
+        },
+        {
+          // I created it, but the review is agent-internal.
+          id: agentReviewIssueId, companyId, title: "Agent peer review", status: "in_review", priority: "medium",
+          createdByUserId: userId, assigneeAgentId: agentId, createdAt: hourAgo(),
+          executionState: reviewState({ type: "agent", agentId }),
+        },
+      ]);
+      for (const issueId of [reviewerIssueId, assignedIssueId, agentReviewIssueId]) {
+        await logStatusChange(companyId, issueId, "in_progress", "in_review", { actorType: "agent", actorId: agentId });
+      }
+
+      expect(await unreadIds(companyId)).toEqual([assignedIssueId, reviewerIssueId].sort());
+
+      await svc.markRead(companyId, reviewerIssueId, userId, new Date(Date.now() + 1000));
+      expect(await unreadIds(companyId)).toEqual([assignedIssueId]);
+    });
+
+    it("⑤ lights a task you created once per real completion by someone else", async () => {
+      const companyId = randomUUID();
+      const agentId = randomUUID();
+      const issueId = randomUUID();
+      const selfDoneIssueId = randomUUID();
+      await seedIssueCompany(db, companyId);
+      await seedCodexCoder(db, companyId, agentId);
+      const start = Date.now() - 60 * 60_000;
+      await db.insert(issues).values([
+        { id: issueId, companyId, title: "Mine to finish", status: "done", priority: "medium",
+          createdByUserId: userId, assigneeAgentId: agentId, createdAt: new Date(start) },
+        { id: selfDoneIssueId, companyId, title: "I closed it", status: "done", priority: "medium",
+          createdByUserId: userId, createdAt: new Date(start) },
+      ]);
+      await logStatusChange(companyId, issueId, "in_progress", "done", { actorType: "agent", actorId: agentId }, new Date(start + 60_000));
+      await logStatusChange(companyId, selfDoneIssueId, "in_progress", "done", { actorType: "user", actorId: userId }, new Date(start + 60_000));
+      // A later non-status update must not count as another completion.
+      await db.insert(activityLog).values({
+        companyId, actorType: "agent", actorId: agentId, action: "issue.updated", entityType: "issue",
+        entityId: issueId, details: { status: "done", _previous: { status: "done" } }, createdAt: new Date(start + 5 * 60_000),
+      });
+
+      expect(await unreadIds(companyId)).toEqual([issueId]);
+      await svc.markRead(companyId, issueId, userId, new Date(start + 2 * 60_000));
+      expect(await unreadIds(companyId)).toEqual([]);
+
+      // Reopened and finished again: lights once more.
+      await logStatusChange(companyId, issueId, "done", "todo", { actorType: "user", actorId: userId }, new Date(start + 10 * 60_000));
+      await logStatusChange(companyId, issueId, "in_progress", "done", { actorType: "agent", actorId: agentId }, new Date(start + 20 * 60_000));
+      expect(await unreadIds(companyId)).toEqual([issueId]);
+    });
+
+    it("⑥ pins tasks with a card for me ahead of the list limit and flags them", async () => {
+      const companyId = randomUUID();
+      const agentId = randomUUID();
+      const cardIssueId = randomUUID();
+      const busyIds = Array.from({ length: 3 }, () => randomUUID());
+      await seedIssueCompany(db, companyId);
+      await seedCodexCoder(db, companyId, agentId);
+      await db.insert(issues).values([
+        { id: cardIssueId, companyId, title: "Low priority with a card", status: "todo", priority: "low",
+          createdByAgentId: agentId, assigneeAgentId: agentId },
+        ...busyIds.map((id, index) => ({
+          id, companyId, title: `Busy ${index}`, status: "todo", priority: "critical", createdByUserId: userId,
+        })),
+      ]);
+      await db.insert(issueThreadInteractions).values({
+        companyId,
+        issueId: cardIssueId,
+        kind: "request_confirmation",
+        status: "pending",
+        createdByAgentId: agentId,
+        addresseeUserId: userId,
+        payload: { version: 1, prompt: "Proceed?" },
+      });
+
+      const limited = await svc.list(companyId, { touchedByUserId: userId, limit: 2 });
+      expect(limited[0]?.id).toBe(cardIssueId);
+      expect(limited[0]?.hasPendingRequestForMe).toBe(true);
+      expect(limited[1]?.hasPendingRequestForMe).toBe(false);
+    });
+
+    it("keeps an explicit mark-as-unread until the task is read again", async () => {
+      const companyId = randomUUID();
+      const agentId = randomUUID();
+      const issueId = randomUUID();
+      await seedIssueCompany(db, companyId);
+      await seedCodexCoder(db, companyId, agentId);
+      await db.insert(issues).values({
+        id: issueId, companyId, title: "Come back to this", status: "in_progress", priority: "medium",
+        createdByUserId: userId, assigneeAgentId: agentId, createdAt: hourAgo(),
+      });
+      await db.insert(issueComments).values({ companyId, issueId, authorAgentId: agentId, body: "Result." });
+      await svc.markRead(companyId, issueId, userId);
+      expect(await unreadIds(companyId)).toEqual([]);
+
+      await svc.markUnread(companyId, issueId, userId);
+      await db.insert(activityLog).values({
+        companyId, actorType: "user", actorId: userId, action: "issue.read_unmarked",
+        entityType: "issue", entityId: issueId, details: { userId },
+      });
+      // My own later comment used to swallow the unmark.
+      await db.insert(issueComments).values({
+        companyId, issueId, authorUserId: userId, body: "Note to self.", createdAt: new Date(Date.now() + 1000),
+      });
+      expect(await unreadIds(companyId)).toEqual([issueId]);
+
+      await svc.markRead(companyId, issueId, userId, new Date(Date.now() + 2000));
+      expect(await unreadIds(companyId)).toEqual([]);
+    });
+  });
+
   it("accepts array-form status filters in list and count", async () => {
     const companyId = randomUUID();
     const todoIssueId = randomUUID();

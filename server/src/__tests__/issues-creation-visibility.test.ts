@@ -121,7 +121,8 @@ describeEmbeddedPostgres("issue creation visibility", () => {
       providerMessageId: name, direction: name === "legacyLink" ? "inbound" : "outbound",
     })));
     await ctx.db.insert(activityLog).values({ companyId, entityType: "issue", entityId: ids.manualRun!, actorType: "user", actorId: userId, action: "issue.inbox_touched", details: { source: "manual_routine_run" } });
-    await ctx.db.insert(issueComments).values(names.map((name) => ({ companyId, issueId: ids[name]!, body: "New agent result", createdAt: newer })));
+    // PEN-662 ④: authorless comments are system notices and no longer light a task; the agent writes this result.
+    await ctx.db.insert(issueComments).values(names.map((name) => ({ companyId, issueId: ids[name]!, authorAgentId: agent!.id, body: "New agent result", createdAt: newer })));
     const app = routeApp(ctx.db, actor, issueRoutes);
     const path = `/api/companies/${companyId}/issues`;
     const expected = [ids.direct, ids.outbound, ids.human].sort();

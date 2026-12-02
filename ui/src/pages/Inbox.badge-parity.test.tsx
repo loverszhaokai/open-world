@@ -11,7 +11,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Approval, HeartbeatRun, Issue } from "@paperclipai/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useInboxBadge } from "../hooks/useInboxBadge";
-import { READ_ITEMS_KEY } from "../lib/inbox";
+import { READ_ITEMS_KEY, RECENT_ISSUES_LIMIT } from "../lib/inbox";
 import { inboxCollectionPreferenceLocation, DEFAULT_INBOX_FILTER_PREFERENCES } from "../lib/inbox-mine-visibility";
 import {
   beginLocalInboxArchive,
@@ -431,5 +431,42 @@ describe("Inbox badge matches the Mine list (PEN-644)", () => {
     localStorage.setItem(READ_ITEMS_KEY, JSON.stringify(["run:run-marked-read"]));
     await renderBoth("Hire Agent: New teammate");
     await expectParity(2); // run-open + approval-pending
+  });
+
+  it("PEN-662 ⑥: shows and counts a folded scan that has a card waiting on me", async () => {
+    const scan = createIssue({
+      id: "scan-card", identifier: "PEN-9", title: "Scan asking me something", status: "done",
+      labels: [SCAN_LABEL], isUnreadForMe: true, hasPendingRequestForMe: true,
+    });
+    apiMocks.issuesList.mockResolvedValue([scan]);
+    await renderBoth(scan.title);
+    await expectParity(1);
+  });
+
+  it("PEN-662 ⑥: keeps a task with a card for me past the 100-row cap", async () => {
+    const recent = Array.from({ length: RECENT_ISSUES_LIMIT }, (_, index) => createIssue({
+      id: `recent-${index}`, identifier: `PEN-${1000 + index}`, title: `Recent read ${index}`,
+      lastActivityAt: new Date(Date.UTC(2026, 2, 12, 0, index)),
+    }));
+    const old = createIssue({
+      id: "old-card", identifier: "PEN-10", title: "Old task with a card", isUnreadForMe: true,
+      hasPendingRequestForMe: true, lastActivityAt: new Date("2026-01-01T00:00:00.000Z"),
+    });
+    apiMocks.issuesList.mockResolvedValue([...recent, old]);
+    await renderBoth(old.title);
+    await expectParity(1);
+  });
+
+  it("PEN-662: a failed run is not cleared by the same agent working on another task", async () => {
+    apiMocks.heartbeatRunsList.mockResolvedValue([
+      createFailedRun({ id: "run-failed-a", agentId: "agent-1", issueId: "issue-a" }),
+      createFailedRun({
+        id: "run-ok-b", agentId: "agent-1", issueId: "issue-b", status: "succeeded", error: null,
+        createdAt: new Date("2026-03-11T00:05:00.000Z"),
+      }),
+    ]);
+    apiMocks.issuesList.mockResolvedValue([createIssue({ id: "anchor", identifier: "PEN-11", title: "Anchor task" })]);
+    await renderBoth("Anchor task");
+    await expectParity(1);
   });
 });
