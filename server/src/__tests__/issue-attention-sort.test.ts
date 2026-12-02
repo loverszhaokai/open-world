@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { activityLog, companies, createDb, issues } from "@paperclipai/db";
+import { activityLog, agents, companies, createDb, issues, issueUserStates } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -135,6 +135,48 @@ describeEmbeddedPostgres("Tasks attention sort (PEN-708)", () => {
     const readCondition = sql<boolean>`${issues.id} <> ${secret}`;
 
     expect(ids(await roots(companyId, true, { readCondition }))).toEqual([orphan]);
+  });
+
+  async function seedAgent(companyId: string) {
+    const [agent] = await db.insert(agents).values({ companyId, name: "Worker", role: "engineer", adapterType: "process" }).returning();
+    return agent!.id;
+  }
+
+  it("keeps a sub-task as a root when the list hides its agent-created parent (r1)", async () => {
+    const companyId = await seedCompany();
+    const agentId = await seedAgent(companyId);
+    const agentParent = await seedIssue(companyId, null, { status: "todo", createdByAgentId: agentId, createdByUserId: null });
+    const humanChild = await seedIssue(companyId, agentParent, { status: "in_progress", createdByUserId: userId });
+
+    const plain = await svc.list(companyId, { includeAgentCreatedTasks: false });
+    expect(ids(plain)).toEqual([humanChild]);
+    const open = await roots(companyId, true, { includeAgentCreatedTasks: false });
+    expect(ids(open)).toEqual([humanChild]);
+    expect(await svc.count(companyId, { rootsOnly: true, subtreeOpen: true, includeAgentCreatedTasks: false })).toBe(1);
+    // With agent-created tasks shown, the parent is the root again.
+    expect(ids(await roots(companyId, true))).toEqual([agentParent]);
+  });
+
+  it("keeps a sub-task as a root when a participant filter drops its parent (r1)", async () => {
+    const companyId = await seedCompany();
+    const agentId = await seedAgent(companyId);
+    const parent = await seedIssue(companyId, null, { status: "todo" });
+    const child = await seedIssue(companyId, parent, { status: "done", assigneeAgentId: agentId });
+
+    expect(ids(await svc.list(companyId, { participantAgentId: agentId }))).toEqual([child]);
+    expect(ids(await roots(companyId, false, { participantAgentId: agentId }))).toEqual([child]);
+    expect(ids(await roots(companyId, true, { participantAgentId: agentId }))).toEqual([]);
+  });
+
+  it("hides a seen parent together with its sub-tasks", async () => {
+    const companyId = await seedCompany();
+    const parent = await seedIssue(companyId, null, { status: "done" });
+    await seedIssue(companyId, parent, { status: "done" });
+    await db.insert(issueUserStates).values({ companyId, issueId: parent, userId, seenAt: new Date(Date.now() + 1000) });
+
+    // The sub-task must not pop up as a root of its own once its parent is hidden.
+    expect(ids(await roots(companyId, false, { hideSeenForUserId: userId }))).toEqual([]);
+    expect(ids(await roots(companyId, false))).toEqual([parent]);
   });
 
   it("pages the closed roots by (updatedAt, id) without gaps or repeats (⑤)", async () => {

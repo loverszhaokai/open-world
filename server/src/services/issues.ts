@@ -6583,19 +6583,49 @@ function subtreeOpenCondition(
     : sql<boolean>`${issues.id} NOT IN ${openIds}`;
 }
 
-/** No parent, or a parent the tree would not show (so this row is drawn as a root). */
-function treeRootCondition(companyId: string, readCondition: SQL<boolean> | undefined) {
-  const nodeCondition = issueTreeNodeCondition(companyId, readCondition);
+/**
+ * Whether a row could appear in this list at all, judged on the list's own
+ * membership filters (tree gate, creation visibility, participant, workspace,
+ * project, assignee). Status, cursor and 已看完 are left out on purpose: a
+ * parent hidden as seen still takes its sub-tasks with it.
+ */
+function listMembershipCondition(companyId: string, filters: IssueFilters): SQL {
+  const conditions: SQL[] = [issueTreeNodeCondition(companyId, filters.readCondition)];
+  const creationCondition = creationVisibilityCondition(companyId, filters);
+  if (creationCondition) conditions.push(creationCondition);
+  if (filters.participantAgentId) {
+    conditions.push(participatedByAgentCondition(companyId, filters.participantAgentId));
+  }
+  if (filters.workspaceId) {
+    conditions.push(or(
+      eq(issues.executionWorkspaceId, filters.workspaceId),
+      eq(issues.projectWorkspaceId, filters.workspaceId),
+    )!);
+  }
+  if (filters.projectId) conditions.push(eq(issues.projectId, filters.projectId));
+  if (filters.assigneeUserId) conditions.push(eq(issues.assigneeUserId, filters.assigneeUserId));
+  const assigneeAgentFilter = parseIssueAssigneeAgentFilter(filters.assigneeAgentId);
+  if (assigneeAgentFilter === null) conditions.push(isNull(issues.assigneeAgentId));
+  else if (assigneeAgentFilter) conditions.push(eq(issues.assigneeAgentId, assigneeAgentFilter));
+  return and(...conditions)!;
+}
+
+/**
+ * Drawn as a root: no parent, or a parent this same list would not show.
+ * Otherwise a sub-task under a filtered-out parent (e.g. an agent-created one
+ * while those are hidden) would be neither a root nor under one, and vanish.
+ */
+function treeRootCondition(companyId: string, filters: IssueFilters) {
   return sql<boolean>`(
     ${issues.parentId} IS NULL
-    OR ${issues.parentId} NOT IN (SELECT ${issues.id} FROM ${issues} WHERE ${nodeCondition})
+    OR ${issues.parentId} NOT IN (SELECT ${issues.id} FROM ${issues} WHERE ${listMembershipCondition(companyId, filters)})
   )`;
 }
 
 /** `subtreeOpen` / `rootsOnly` list conditions, shared by list and count. */
 function attentionTreeConditions(companyId: string, filters?: IssueFilters): SQL<boolean>[] {
   const conditions: SQL<boolean>[] = [];
-  if (filters?.rootsOnly) conditions.push(treeRootCondition(companyId, filters.readCondition));
+  if (filters?.rootsOnly) conditions.push(treeRootCondition(companyId, filters));
   if (filters?.subtreeOpen !== undefined) {
     conditions.push(subtreeOpenCondition(
       companyId,

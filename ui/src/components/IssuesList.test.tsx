@@ -2636,13 +2636,28 @@ describe("IssuesList", () => {
       act(() => root.unmount());
     });
 
+    it("drops the Done count while browser-side filters are on", async () => {
+      localStorage.setItem(
+        taskCollectionPreferencesStorageKey({ companyId: "company-1", collectionKey }),
+        JSON.stringify({
+          version: 1, companyId: "company-1", collectionKey,
+          viewState: { sortField: "attention", attentionSortOffered: true, statuses: ["done", "in_progress", "in_review"] },
+          columns: [],
+        }),
+      );
+      const { root } = renderWithQueryClient(renderList(), container);
+      await waitForAssertion(() => expect(headers(container)).toContain("已完成"), 40);
+      expect(headers(container).some((label) => label?.includes("99+"))).toBe(false);
+      act(() => root.unmount());
+    });
+
     it("unfolds Done on demand, pages it by cursor and remembers it", async () => {
       const { root } = renderWithQueryClient(renderList(), container);
       await waitForAssertion(() => expect(headers(container)).toContain("已完成 · 99+"), 40);
 
       const doneHeader = container.querySelector<HTMLButtonElement>("button[data-attention-segment-header]")!;
       expect(doneHeader.getAttribute("aria-expanded")).toBe("false");
-      act(() => doneHeader.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+      act(() => { doneHeader.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
 
       await waitForAssertion(() => expect(rowTitles(container)).toContain("All wrapped up"), 40);
       const doneCall = mockIssuesApi.list.mock.calls.find(([, filters]) => filters.subtreeOpen === false)![1];
@@ -2667,8 +2682,8 @@ describe("IssuesList", () => {
         expect(container.querySelector("[data-testid='issue-attention-updates-pill']")?.textContent).toBe("1 条有更新 · 点此刷新");
       }, 40);
 
-      act(() => container.querySelector<HTMLButtonElement>("[data-testid='issue-attention-updates-pill']")!
-        .dispatchEvent(new MouseEvent("click", { bubbles: true })));
+      act(() => { container.querySelector<HTMLButtonElement>("[data-testid='issue-attention-updates-pill']")!
+        .dispatchEvent(new MouseEvent("click", { bubbles: true })); });
       await waitForAssertion(() => {
         expect(headers(container)).toEqual(["进行中 · 2", "已完成 · 99+"]);
         expect(container.querySelector("[data-testid='issue-attention-updates-pill']")).toBeNull();
@@ -2687,7 +2702,7 @@ describe("IssuesList", () => {
       await waitForAssertion(() => expect(headers(container).length).toBeGreaterThan(0), 40);
 
       const sortButton = Array.from(container.querySelectorAll("button")).find((button) => button.getAttribute("title") === "Sort");
-      act(() => sortButton?.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+      act(() => { sortButton?.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
       const updatedOption = await (async () => {
         let option: HTMLButtonElement | undefined;
         await waitForAssertion(() => {
@@ -2696,7 +2711,7 @@ describe("IssuesList", () => {
         });
         return option!;
       })();
-      act(() => updatedOption.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+      act(() => { updatedOption.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
 
       await waitForAssertion(() => {
         expect(onActive).toHaveBeenLastCalledWith(false);

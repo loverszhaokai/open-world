@@ -2374,7 +2374,8 @@ function StreamlinedIssuesList({
                 {group.key === "attention:done" ? (
                   <AttentionSegmentHeader
                     label={group.label}
-                    count={attentionLists.done.count}
+                    // The server count cannot see filters applied here in the browser; drop N rather than mislead.
+                    count={countActiveIssueFilters(viewState, false) > 0 ? null : attentionLists.done.count}
                     collapsed={!viewState.attentionDoneExpanded}
                     onToggle={() => updateView({ attentionDoneExpanded: !viewState.attentionDoneExpanded })}
                   />
