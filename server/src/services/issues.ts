@@ -5,7 +5,7 @@ import { readNativeMonitorSource } from "./native-runtime/native-monitor-deliver
 import { readNativeContinuationSource } from "./native-runtime/native-continuation-delivery.js";
 import { assertNoCaseHandoffMutation, cancelCaseHandoffsForIssue, completeTerminalCaseHandoffsForIssue } from "./heartbeat/case-handoff-lifecycle.js";
 import { measureRunPhase } from "./execution-preparation-timing.js";
-import { automaticReadRecoveryCleanupCondition, directHumanCommentCondition, humanCreatedIssueCondition, pendingUserRequestCondition, touchedByUserCondition } from "./issue-participation.js";
+import { automaticReadRecoveryCleanupCondition, awaitingUserReviewCondition, directHumanCommentCondition, humanCreatedIssueCondition, needsUserCondition, pendingUserRequestCondition, touchedByUserCondition } from "./issue-participation.js";
 import { resolveProjectDefaultWorkspaceId } from "./project-default-workspace.js";
 import { type AuthorizationActor, executionWorkspaceReadSqlCondition, projectReadSqlCondition } from "./authorization.js";
 import { assertExecutionWorkspaceRecordAccess, assertTaskWorkspaceSourceProjectAccess } from "./task-workspace-access.js";
@@ -1852,6 +1852,8 @@ export interface IssueFilters {
   touchedByUserId?: string;
   inboxArchivedByUserId?: string;
   unreadForUserId?: string;
+  /** Inbox "Needs me": answerable cards and reviews waiting on this user. */
+  needsUserId?: string;
   /** Hide issues this user marked as seen (已看完) with no newer activity. */
   hideSeenForUserId?: string;
   projectId?: string;
@@ -2993,21 +2995,6 @@ function otherHumanCommentCondition(userId: string) {
     AND ${issueComments.authorAgentId} IS NULL
     AND ${issueComments.derivedAuthorAgentId} IS NULL
     AND COALESCE(${issueComments.authorType}, 'user') = 'user'
-  )`;
-}
-
-// The review stage currently waits on this user (an execution-policy reviewer
-// or approver), or the task sits in review assigned to them.
-function awaitingUserReviewCondition(userId: string) {
-  return sql<boolean>`(
-    ${issues.status} = 'in_review'
-    AND (
-      ${issues.assigneeUserId} = ${userId}
-      OR (
-        ${issues.executionState}->'currentParticipant'->>'type' = 'user'
-        AND ${issues.executionState}->'currentParticipant'->>'userId' = ${userId}
-      )
-    )
   )`;
 }
 
@@ -8276,7 +8263,7 @@ export function issueService(db: Db) {
       ];
       if (!filters?.q?.trim()) {
         conditions.push(isNull(issues.conversationAgentId));
-        if (!filters?.touchedByUserId && !filters?.unreadForUserId && !filters?.inboxArchivedByUserId) {
+        if (!filters?.touchedByUserId && !filters?.unreadForUserId && !filters?.inboxArchivedByUserId && !filters?.needsUserId) {
           conditions.push(nonIdleSlackIssueCondition());
         }
       }
@@ -8300,8 +8287,9 @@ export function issueService(db: Db) {
       const inboxArchivedByUserId =
         filters?.inboxArchivedByUserId?.trim() || undefined;
       const unreadForUserId = filters?.unreadForUserId?.trim() || undefined;
+      const needsUserId = filters?.needsUserId?.trim() || undefined;
       const contextUserId =
-        unreadForUserId ?? touchedByUserId ?? inboxArchivedByUserId;
+        unreadForUserId ?? touchedByUserId ?? inboxArchivedByUserId ?? needsUserId;
       const includeBlockedBy = filters?.includeBlockedBy === true;
       const includeBlockedInboxAttention =
         filters?.includeBlockedInboxAttention === true;
@@ -8365,6 +8353,9 @@ export function issueService(db: Db) {
       }
       if (unreadForUserId) {
         conditions.push(unreadForUserCondition(companyId, unreadForUserId));
+      }
+      if (needsUserId) {
+        conditions.push(needsUserCondition(companyId, needsUserId));
       }
       if (filters?.hideSeenForUserId) {
         conditions.push(

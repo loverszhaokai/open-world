@@ -94,6 +94,7 @@ import { IssueAssigneeInlinePicker } from "../components/IssueAssigneeInlinePick
 import { cn, projectUrl } from "../lib/utils";
 import { StatusBadge } from "../components/StatusBadge";
 import { approvalLabel, defaultTypeIcon, typeIcon } from "../components/ApprovalPayload";
+import { buildNeedsMeInboxSection, INBOX_NEEDS_ME_SECTION_KEY, withoutNeedsMeItems } from "../lib/inbox-needs-me";
 import { timeAgo } from "../lib/timeAgo";
 import { Button } from "@/components/ui/button";
 import {
@@ -976,6 +977,20 @@ function StreamlinedInbox({
     enabled: !!selectedCompanyId,
   });
   usePublishSharedQueryData(sharedTouchedIssues, touchedIssuesRaw, touchedIssuesUpdatedAt);
+  // "Needs me" sits above Mine; its key lives under issues.list so live
+  // updates refetch it, but outside the archive-cache prefixes on purpose.
+  const { data: needsMeIssuesRaw = [] } = useQuery({
+    queryKey: [...queryKeys.issues.listNeedsMe(selectedCompanyId!), "compact", INBOX_ISSUE_LIST_LIMIT] as const,
+    queryFn: () =>
+      issuesApi.listCompact(selectedCompanyId!, {
+        needsUserId: "me",
+        includeRoutineExecutions: true,
+        limit: INBOX_ISSUE_LIST_LIMIT,
+      }).then((rows) => rows as Issue[]),
+    enabled: !!selectedCompanyId && tab === "mine",
+    refetchOnWindowFocus: false,
+    staleTime: INBOX_HOT_PATH_STALE_MS,
+  });
 
   const { data: heartbeatRuns, isLoading: isRunsLoading } = useQuery({
     queryKey: [...queryKeys.heartbeats(selectedCompanyId!), "limit", INBOX_HEARTBEAT_RUN_LIMIT],
@@ -1473,8 +1488,20 @@ function StreamlinedInbox({
       return next;
     });
   }, [selectedCompanyId]);
+  const needsMeSection = useMemo(
+    () => tab === "mine" && !normalizedSearchQuery
+      ? buildNeedsMeInboxSection(needsMeIssuesRaw, approvals ?? [], currentUserId)
+      : null,
+    [approvals, currentUserId, needsMeIssuesRaw, normalizedSearchQuery, tab],
+  );
   const freshGroupedSections = useMemo<InboxGroupedSection[]>(() => [
-    ...buildGroupedInboxSections(filteredWorkItems, groupBy, inboxWorkspaceGrouping, { nestingEnabled }),
+    ...(needsMeSection ? [needsMeSection] : []),
+    ...buildGroupedInboxSections(
+      withoutNeedsMeItems(filteredWorkItems, needsMeSection),
+      groupBy,
+      inboxWorkspaceGrouping,
+      { nestingEnabled },
+    ),
     ...buildGroupedInboxSections(
       getInboxWorkItems({ issues: archivedSearchIssues, approvals: [] }),
       groupBy,
@@ -1493,6 +1520,7 @@ function StreamlinedInbox({
     groupBy,
     inboxWorkspaceGrouping,
     issueSearchSupplementResults,
+    needsMeSection,
     nestingEnabled,
   ]);
 
@@ -3044,7 +3072,8 @@ function StreamlinedInbox({
                   if (group.label) {
                     const groupNavIdx = groupFlatIndex.get(group.key) ?? -1;
                     const isGroupSelected = groupNavIdx >= 0 && selectedIndex === groupNavIdx;
-                    const canCreateIssueInGroup = group.displayItems.some((item) => item.kind === "issue");
+                    const canCreateIssueInGroup = group.key !== INBOX_NEEDS_ME_SECTION_KEY
+                      && group.displayItems.some((item) => item.kind === "issue");
                     elements.push(
                       <div
                         key={`group-${group.key}`}
