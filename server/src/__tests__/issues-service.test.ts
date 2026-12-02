@@ -2247,6 +2247,30 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
       .toContain(runningIssueId);
   });
 
+  it("keeps a comment on a task assigned to me unread even though it bumps updatedAt", async () => {
+    const companyId = randomUUID();
+    const userId = "board-user";
+    const agentId = randomUUID();
+    const issueId = randomUUID();
+
+    await seedIssueCompany(db, companyId);
+    await seedCodexCoder(db, companyId, agentId);
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Handed back for review",
+      status: "in_review",
+      priority: "medium",
+      assigneeUserId: userId,
+    });
+    await svc.addComment(issueId, "Done, please review.", { agentId });
+
+    const [row] = await svc.list(companyId, { touchedByUserId: userId });
+    expect(row?.id).toBe(issueId);
+    expect(row?.isUnreadForMe).toBe(true);
+    await expect(svc.countUnreadTouchedByUser(companyId, userId)).resolves.toBe(1);
+  });
+
   it("does not let a deleted comment mark an issue unread", async () => {
     const companyId = randomUUID();
     const userId = "board-user";

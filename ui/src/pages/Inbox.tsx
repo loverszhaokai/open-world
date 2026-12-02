@@ -1291,11 +1291,20 @@ function StreamlinedInbox({
   const showFailedRunsCategory =
     allCategoryFilter === "everything" || allCategoryFilter === "failed_runs";
   const showAlertsCategory = allCategoryFilter === "everything" || allCategoryFilter === "alerts";
+  // Mine resolves a run's task from the Mine query, the same lookup the sidebar
+  // badge has, so a run hidden here is never counted there (and vice versa).
+  const mineIssueById = useMemo(
+    () => new Map(mineIssuesRaw.map((issue) => [issue.id, issue] as const)),
+    [mineIssuesRaw],
+  );
   const failedRunsForTab = useMemo(() => {
     if (tab === "all" && !showFailedRunsCategory) return [];
-    if (tab === "mine") return failedRuns.filter((run) => isHeartbeatRunVisibleInMine(run, currentUserId));
+    if (tab === "mine") {
+      return selectVisibleFailedRuns(heartbeatRuns ?? [], dismissedAtByKey, mineIssueById)
+        .filter((run) => isHeartbeatRunVisibleInMine(run, currentUserId));
+    }
     return failedRuns;
-  }, [failedRuns, tab, showFailedRunsCategory, currentUserId]);
+  }, [failedRuns, tab, showFailedRunsCategory, currentUserId, heartbeatRuns, dismissedAtByKey, mineIssueById]);
 
   const joinRequestsForTab = useMemo(() => {
     if (tab === "all" && !showJoinRequestsCategory) return [];
