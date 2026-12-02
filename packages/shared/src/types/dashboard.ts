@@ -52,3 +52,98 @@ export interface DashboardSummary {
   };
   runActivity: DashboardRunActivityDay[];
 }
+
+/**
+ * Where a ticket stands on the release train:
+ * scheduled = the forecast puts it on a train within the horizon;
+ * waiting = approved and queued, but not on any train within the horizon;
+ * blocked = the train won't take it as is (no APPROVED, red line not cleared, …);
+ * not_queued = approved, but neither in QUEUE nor in_review with the release officer;
+ * merged = folded into another ticket, ships with it.
+ */
+export type ReleaseTrainTicketState = "scheduled" | "waiting" | "blocked" | "not_queued" | "merged";
+
+export interface ReleaseTrainTicket {
+  identifier: string;
+  issueId: string;
+  title: string;
+  status: string;
+  /** Approved head from the last roll call, 10 chars. */
+  head: string | null;
+  redline: string[];
+  /** `@pc-…` written in QUEUE: the earliest train it may board. */
+  queueSlot: string | null;
+  needs: string[];
+  state: ReleaseTrainTicketState;
+  /** Forecast train (also set for `merged`: the train of the ticket it was folded into). */
+  version: string | null;
+  departsAt: string | null;
+  /** Why it waits / is blocked / moved past its QUEUE slot. */
+  note: string | null;
+  /** In QUEUE but added after the last roll call, so DELIVERY / APPROVED aren't checked yet. */
+  unverified: boolean;
+}
+
+export interface ReleaseTrainSlot {
+  version: string;
+  departsAt: string;
+  /** Started but no RELEASES.md row yet. */
+  running: boolean;
+  /** The 17:00 red-line train: red-line tickets only, one at a time. */
+  redline: boolean;
+  tickets: string[];
+}
+
+export interface ReleaseTrainRun {
+  version: string;
+  departsAt: string;
+  outcome: "shipped" | "empty" | "not_run";
+  tickets: string[];
+  deployedAt: string | null;
+  commit: string | null;
+  /** Empty / not-run reason, cut out of the RELEASES.md result cell. */
+  reason: string | null;
+  /** Tickets train.sh deferred on this train, with its reason (`顺延 KEY-N: …`). */
+  deferred: { issue: string; reason: string }[];
+}
+
+export interface ReleaseTrainReport {
+  /** False when there is no release dir, or none of its tickets belong to this company. */
+  available: boolean;
+  generatedAt: string;
+  maxPerSlot: number;
+  horizonSlots: number;
+  /** The train whose candidates.json the approvals come from. */
+  rollCallFrom: string | null;
+  nextTrain: ReleaseTrainSlot | null;
+  upcoming: ReleaseTrainSlot[];
+  tickets: ReleaseTrainTicket[];
+  /** Newest first. */
+  recentTrains: ReleaseTrainRun[];
+}
+
+export type ReleaseTrainIssueState = ReleaseTrainTicketState | "shipped" | "none";
+
+/** One ticket's train line on its detail page; `none` = not on the train at all. */
+export interface ReleaseTrainIssueStatus {
+  /** False when there is no release dir or the ticket isn't this company's / readable. */
+  available: boolean;
+  generatedAt: string;
+  identifier: string;
+  state: ReleaseTrainIssueState;
+  /** Shipped: the train it went out on. Scheduled / merged: the forecast train. */
+  version: string | null;
+  departsAt: string | null;
+  deployedAt: string | null;
+  commit: string | null;
+  head: string | null;
+  redline: string[];
+  queueSlot: string | null;
+  needs: string[];
+  /** Why it waits / is blocked / moved past its QUEUE slot (train_lib's roll-call reason when blocked). */
+  note: string | null;
+  unverified: boolean;
+  /** Newest train that deferred it, with train.sh's reason. */
+  lastDeferred: { version: string; departsAt: string; reason: string } | null;
+  rollCallFrom: string | null;
+}

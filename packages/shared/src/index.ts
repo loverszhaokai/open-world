@@ -181,8 +181,16 @@ export type {
   AttentionSubjectKind,
   AttentionTriageAttribution,
   AttentionWorkspaceRef,
+  PendingInteractionAgeBucket,
+  PendingInteractionSummary,
 } from "./types/attention.js";
-export { ATTENTION_SOURCE_KINDS } from "./types/attention.js";
+export {
+  ATTENTION_SOURCE_KINDS,
+  PENDING_INTERACTION_AGE_BUCKETS,
+  pendingInteractionAgeBucket,
+  roundWaitingHours,
+  summarizePendingInteractions,
+} from "./types/attention.js";
 export { questionSetToAskUserQuestionsPayload } from "./question-set.js";
 export type {
   DecisionQueue,
@@ -1198,6 +1206,7 @@ export type {
   IssueThreadInteractionResult,
   IssueDocument,
   IssueDocumentSummary,
+  DocumentPresentation,
   DocumentRevision,
   DocumentFormat,
   LegacyPlanDocument,
@@ -1268,6 +1277,13 @@ export type {
   LiveEvent,
   DashboardRunActivityDay,
   DashboardSummary,
+  ReleaseTrainIssueState,
+  ReleaseTrainIssueStatus,
+  ReleaseTrainReport,
+  ReleaseTrainRun,
+  ReleaseTrainSlot,
+  ReleaseTrainTicket,
+  ReleaseTrainTicketState,
   TimelineActorType,
   TimelineEventKind,
   TimelineEdgeKind,
@@ -2055,6 +2071,7 @@ export {
   issueDocumentFormatSchema,
   issueDocumentKeySchema,
   upsertIssueDocumentSchema,
+  setDocumentPresentationSchema,
   restoreIssueDocumentRevisionSchema,
   createIssueTreeHoldSchema,
   issueTreeControlModeSchema,

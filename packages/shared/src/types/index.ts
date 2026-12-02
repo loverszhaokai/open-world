@@ -53,8 +53,16 @@ export type {
   AttentionSubjectKind,
   AttentionTriageAttribution,
   AttentionWorkspaceRef,
+  PendingInteractionAgeBucket,
+  PendingInteractionSummary,
 } from "./attention.js";
-export { ATTENTION_SOURCE_KINDS } from "./attention.js";
+export {
+  ATTENTION_SOURCE_KINDS,
+  PENDING_INTERACTION_AGE_BUCKETS,
+  pendingInteractionAgeBucket,
+  roundWaitingHours,
+  summarizePendingInteractions,
+} from "./attention.js";
 export type {
   DecisionQueue,
   DecisionQueueItem,
@@ -799,6 +807,7 @@ export type {
   IssueThreadInteractionResult,
   IssueDocument,
   IssueDocumentSummary,
+  DocumentPresentation,
   DocumentRevision,
   DocumentFormat,
   LegacyPlanDocument,
@@ -931,7 +940,17 @@ export type {
   InstanceSchedulerHeartbeatAgent,
 } from "./heartbeat.js";
 export type { LiveEvent } from "./live.js";
-export type { DashboardRunActivityDay, DashboardSummary } from "./dashboard.js";
+export type {
+  DashboardRunActivityDay,
+  DashboardSummary,
+  ReleaseTrainIssueState,
+  ReleaseTrainIssueStatus,
+  ReleaseTrainReport,
+  ReleaseTrainRun,
+  ReleaseTrainSlot,
+  ReleaseTrainTicket,
+  ReleaseTrainTicketState,
+} from "./dashboard.js";
 export type {
   TimelineActorType,
   TimelineEventKind,

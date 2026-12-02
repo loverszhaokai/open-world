@@ -153,7 +153,17 @@ export interface IssueAssigneeAdapterOverrides {
 
 export type DocumentFormat = "markdown";
 
+export interface DocumentPresentation {
+  documentRevisionId: string;
+  attachmentId: string | null;
+  attachmentSha256: string | null;
+  version: string;
+  kind: "html";
+}
+
 export interface IssueDocumentSummary {
+  presentation?: DocumentPresentation | null;
+  presentationStale?: boolean;
   id: string;
   companyId: string;
   issueId: string;
@@ -179,6 +189,7 @@ export interface IssueDocument extends IssueDocumentSummary {
 }
 
 export interface DocumentRevision {
+  presentation?: DocumentPresentation | null;
   id: string;
   companyId: string;
   documentId: string;
@@ -913,6 +924,11 @@ export interface Issue {
   completedAt: Date | null;
   cancelledAt: Date | null;
   hiddenAt: Date | null;
+  /** Explicit board-user acceptance (✅), separate from agent-reported done. */
+  acceptedAt?: Date | null;
+  acceptedByUserId?: string | null;
+  /** When the requesting board user marked this issue as seen (已看完). */
+  mySeenAt?: Date | null;
   sourceTrust?: SourceTrustMetadata | null;
   labelIds?: string[];
   labels?: IssueLabel[];
@@ -947,6 +963,8 @@ export interface Issue {
   lastExternalCommentAt?: Date | null;
   lastActivityAt?: Date | null;
   isUnreadForMe?: boolean;
+  /** A pending card on this task is addressed to the Mine user. */
+  hasPendingRequestForMe?: boolean;
   archivedAt?: Date | null;
   archivedByActorType?: "user" | "agent" | null;
   archivedByAgentId?: string | null;
@@ -1007,6 +1025,8 @@ export type CompactIssue = Pick<
   lastExternalCommentAt?: Date | null;
   lastActivityAt?: Date | null;
   isUnreadForMe?: boolean;
+  /** A pending card on this task is addressed to the Mine user. */
+  hasPendingRequestForMe?: boolean;
   archivedAt?: Date | null;
   archivedByActorType?: "user" | "agent" | null;
   archivedByAgentId?: string | null;
@@ -1342,6 +1362,8 @@ export interface AskUserQuestionsResult {
 }
 
 export interface RequestConfirmationIssueDocumentTarget {
+  /** Server-captured visual evidence for this exact revision. */
+  presentationSha256?: string | null;
   type: "issue_document";
   issueId?: string | null;
   documentId?: string | null;
