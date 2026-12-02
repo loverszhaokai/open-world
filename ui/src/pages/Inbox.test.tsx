@@ -11,7 +11,11 @@ import {
   clearLocalInboxArchive,
   getLocalInboxArchiveIssueIds,
 } from "../lib/inboxArchiveCache";
-import { taskCollectionPreferencesStorageKey } from "../lib/task-collection-preferences";
+import { queryKeys } from "../lib/queryKeys";
+import {
+  TASK_COLLECTION_COLUMNS_REVISION,
+  taskCollectionPreferencesStorageKey,
+} from "../lib/task-collection-preferences";
 
 const routerMock = vi.hoisted(() => ({
   location: { pathname: "/", search: "", hash: "" },
@@ -35,6 +39,7 @@ const apiMocks = vi.hoisted(() => ({
   retryTask: vi.fn(),
   archiveFromInbox: vi.fn(),
   unarchiveFromInbox: vi.fn(),
+  issuesUpdate: vi.fn(),
   agentsList: vi.fn(),
   heartbeatRunsList: vi.fn(),
   liveRunsForCompany: vi.fn(),
@@ -80,6 +85,7 @@ vi.mock("../api/issues", () => ({
     markUnread: vi.fn(),
     archiveFromInbox: apiMocks.archiveFromInbox,
     unarchiveFromInbox: apiMocks.unarchiveFromInbox,
+    update: apiMocks.issuesUpdate,
   },
 }));
 
@@ -110,8 +116,10 @@ vi.mock("../context/BreadcrumbContext", () => ({
   useBreadcrumbs: () => ({ setBreadcrumbs: vi.fn() }),
 }));
 
+const toastMocks = vi.hoisted(() => ({ pushToast: vi.fn() }));
+
 vi.mock("../context/ToastContext", () => ({
-  useToastActions: () => ({ pushToast: vi.fn() }),
+  useToastActions: () => ({ pushToast: toastMocks.pushToast }),
 }));
 
 vi.mock("../context/DialogContext", () => ({
@@ -1525,6 +1533,231 @@ describe("InboxIssueMetaLeading", () => {
     act(() => {
       root.unmount();
     });
+  });
+});
+
+describe("Inbox inline row edits", () => {
+  let container: HTMLDivElement;
+
+  const agents = [
+    { id: "agent-alpha", name: "Alpha Agent" },
+    { id: "agent-beta", name: "Beta Agent" },
+  ];
+
+  beforeEach(() => {
+    localStorage.clear();
+    resetInboxApiMocks();
+    toastMocks.pushToast.mockReset();
+    routerMock.location.pathname = "/inbox/mine";
+    apiMocks.agentsList.mockResolvedValue(agents);
+    localStorage.setItem(
+      taskCollectionPreferencesStorageKey({ companyId: "company-1", collectionKey: "inbox" }),
+      JSON.stringify({
+        version: 1,
+        companyId: "company-1",
+        collectionKey: "inbox",
+        viewState: {},
+        columns: ["status", "id", "assignee", "updated"],
+        columnsRevision: TASK_COLLECTION_COLUMNS_REVISION,
+      }),
+    );
+    container = document.createElement("div");
+    document.body.appendChild(container);
+  });
+
+  afterEach(() => {
+    container.remove();
+  });
+
+  async function renderInbox(issue: Issue) {
+    // A detail page visited earlier: it must refetch after an inline edit.
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    queryClient.setQueryData(queryKeys.issues.detail(issue.id), issue);
+    queryClient.setQueryData(queryKeys.issues.detail(issue.identifier!), issue);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<QueryClientProvider client={queryClient}><Inbox /></QueryClientProvider>);
+    });
+    await vi.waitFor(() => expect(container.textContent).toContain(issue.title));
+    return { queryClient, root };
+  }
+
+  function openPicker(trigger: HTMLButtonElement) {
+    // The row is a link to the task; the picker must swallow the click.
+    const followed = trigger.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(followed).toBe(false);
+  }
+
+  function clickPortalButton(label: string) {
+    // Status options repeat their label in the glyph title ("TodoTodo").
+    const option = Array.from(document.body.querySelectorAll<HTMLButtonElement>("[data-radix-popper-content-wrapper] button"))
+      .find((button) => {
+        const text = button.textContent?.trim();
+        return text === label || text === label + label;
+      });
+    expect(option, `option ${label}`).toBeDefined();
+    return act(() => option!.click());
+  }
+
+  it("changes the responsible from the row without opening the task (PEN-620)", async () => {
+    const issue = createIssue({ title: "Needs a new owner", assigneeAgentId: "agent-alpha" });
+    const reassigned = { ...issue, assigneeAgentId: "agent-beta" };
+    apiMocks.issuesList.mockResolvedValue([issue]);
+    apiMocks.issuesUpdate.mockImplementation(async () => {
+      apiMocks.issuesList.mockResolvedValue([reassigned]);
+      return reassigned;
+    });
+    const { queryClient, root } = await renderInbox(issue);
+    try {
+      const trigger = await vi.waitFor(() => {
+        const button = container.querySelector<HTMLButtonElement>('button[aria-label="Change responsible"]');
+        expect(button?.textContent).toContain("Alpha Agent");
+        return button!;
+      });
+
+      openPicker(trigger);
+      expect(routerMock.navigate).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(document.body.textContent).toContain("No responsible"));
+
+      await clickPortalButton("Beta Agent");
+
+      expect(apiMocks.issuesUpdate).toHaveBeenCalledWith(issue.id, {
+        assigneeAgentId: "agent-beta",
+        assigneeUserId: null,
+      });
+      // List: the row re-renders with the new responsible.
+      await vi.waitFor(() => {
+        const button = container.querySelector('button[aria-label="Change responsible"]');
+        expect(button?.textContent).toContain("Beta Agent");
+      });
+      // Detail page: both cache keys it can be opened under are refetched.
+      expect(queryClient.getQueryState(queryKeys.issues.detail(issue.id))?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(queryKeys.issues.detail(issue.identifier!))?.isInvalidated).toBe(true);
+      expect(routerMock.navigate).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+      queryClient.clear();
+    }
+  });
+
+  it("shows a dashed Assignee placeholder for unassigned rows and can assign to me", async () => {
+    const issue = createIssue({ title: "Nobody owns this" });
+    apiMocks.issuesList.mockResolvedValue([issue]);
+    apiMocks.issuesUpdate.mockResolvedValue({ ...issue, assigneeUserId: "local-board" });
+    const { queryClient, root } = await renderInbox(issue);
+    try {
+      const trigger = await vi.waitFor(() => {
+        const button = container.querySelector<HTMLButtonElement>('button[aria-label="Change responsible"]');
+        expect(button?.textContent).toBe("Assignee");
+        return button!;
+      });
+      expect(trigger.className).toContain("hover:bg-accent/50");
+      openPicker(trigger);
+      await vi.waitFor(() => expect(document.body.textContent).toContain("No responsible"));
+      await clickPortalButton("Me");
+      expect(apiMocks.issuesUpdate).toHaveBeenCalledWith(issue.id, {
+        assigneeAgentId: null,
+        assigneeUserId: "local-board",
+      });
+    } finally {
+      act(() => root.unmount());
+      queryClient.clear();
+    }
+  });
+
+  it("changes status from the row icon without opening the task (PEN-619)", async () => {
+    const issue = createIssue({ title: "Status from inbox", status: "todo" });
+    apiMocks.issuesList.mockResolvedValue([issue]);
+    apiMocks.issuesUpdate.mockResolvedValue({ ...issue, status: "in_progress" });
+    const { queryClient, root } = await renderInbox(issue);
+    try {
+      const trigger = await vi.waitFor(() => {
+        const button = container.querySelector<HTMLButtonElement>('button[aria-label^="Change status"]');
+        expect(button).not.toBeNull();
+        return button!;
+      });
+      openPicker(trigger);
+      await vi.waitFor(() => expect(document.body.querySelector("[data-radix-popper-content-wrapper]")).not.toBeNull());
+      await clickPortalButton("In Progress");
+      expect(apiMocks.issuesUpdate).toHaveBeenCalledWith(issue.id, { status: "in_progress" });
+      await vi.waitFor(() => {
+        expect(queryClient.getQueryState(queryKeys.issues.detail(issue.id))?.isInvalidated).toBe(true);
+      });
+      expect(routerMock.navigate).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+      queryClient.clear();
+    }
+  });
+
+  async function openStatusPicker(currentLabel: string) {
+    const trigger = await vi.waitFor(() => {
+      const button = container.querySelector<HTMLButtonElement>(
+        `button[aria-label="Change status (current: ${currentLabel})"]`,
+      );
+      expect(button).not.toBeNull();
+      return button!;
+    });
+    openPicker(trigger);
+    await vi.waitFor(() => expect(document.body.querySelector("[data-radix-popper-content-wrapper]")).not.toBeNull());
+  }
+
+  it("marks a task done from the row icon: status updates in place, task not opened (PEN-619)", async () => {
+    const issue = createIssue({ title: "Finish from inbox", status: "todo" });
+    const finished = { ...issue, status: "done" as const };
+    apiMocks.issuesList.mockResolvedValue([issue]);
+    apiMocks.issuesUpdate.mockImplementation(async () => {
+      apiMocks.issuesList.mockResolvedValue([finished]);
+      return finished;
+    });
+    const { queryClient, root } = await renderInbox(issue);
+    try {
+      await openStatusPicker("Todo");
+      await clickPortalButton("Done");
+      expect(apiMocks.issuesUpdate).toHaveBeenCalledWith(issue.id, { status: "done" });
+      // Mine lists done tasks, so the row stays and shows the new status; no undo toast.
+      await vi.waitFor(() => {
+        expect(container.querySelector('button[aria-label="Change status (current: Done)"]')).not.toBeNull();
+      });
+      expect(container.textContent).toContain("Finish from inbox");
+      expect(toastMocks.pushToast).not.toHaveBeenCalled();
+      expect(routerMock.navigate).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+      queryClient.clear();
+    }
+  });
+
+  it("offers an undo toast when the new status drops the row out of the tab (PEN-619)", async () => {
+    const issue = createIssue({ title: "Cancel from inbox", status: "todo" });
+    apiMocks.issuesList.mockResolvedValue([issue]);
+    apiMocks.issuesUpdate.mockImplementation(async (_id: string, data: { status: Issue["status"] }) => {
+      // The inbox query never returns cancelled tasks.
+      apiMocks.issuesList.mockResolvedValue(data.status === "cancelled" ? [] : [{ ...issue, status: data.status }]);
+      return { ...issue, status: data.status };
+    });
+    const { queryClient, root } = await renderInbox(issue);
+    try {
+      await openStatusPicker("Todo");
+      await clickPortalButton("Cancelled");
+      expect(apiMocks.issuesUpdate).toHaveBeenCalledWith(issue.id, { status: "cancelled" });
+      await vi.waitFor(() => expect(toastMocks.pushToast).toHaveBeenCalledTimes(1));
+      const toast = toastMocks.pushToast.mock.calls[0]![0];
+      expect(toast.title).toBe(`${issue.identifier} moved to Cancelled`);
+      expect(toast.action.label).toBe("Undo");
+      expect(routerMock.navigate).not.toHaveBeenCalled();
+
+      await act(async () => toast.action.onClick());
+      expect(apiMocks.issuesUpdate).toHaveBeenLastCalledWith(issue.id, { status: "todo" });
+      await vi.waitFor(() => {
+        expect(container.querySelector('button[aria-label="Change status (current: Todo)"]')).not.toBeNull();
+      });
+    } finally {
+      act(() => root.unmount());
+      queryClient.clear();
+    }
   });
 });
 

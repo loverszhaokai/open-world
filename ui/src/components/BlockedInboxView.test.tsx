@@ -309,6 +309,46 @@ describe("BlockedInboxView", () => {
     act(() => root.unmount());
   });
 
+  it("lets the row status icon change status without opening the task (PEN-619)", async () => {
+    const issue = makeIssue("issue-status", "PAP-55", "Blocked status row", attention());
+    mockIssuesApi.list.mockResolvedValue([issue]);
+    const onStatusChange = vi.fn();
+
+    const { root } = renderWithClient(
+      <BlockedInboxView {...blockedViewProps} presentation="task" onStatusChange={onStatusChange} />,
+      container,
+    );
+    await waitFor(() => container.textContent?.includes("Blocked status row") === true);
+
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-label^="Change status"]');
+    expect(trigger).not.toBeNull();
+    // The row is a link to the task; the status click must not follow it.
+    const followed = trigger!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(followed).toBe(false);
+    await waitFor(() => document.body.querySelector("[data-radix-popper-content-wrapper]") !== null);
+
+    const done = Array.from(document.body.querySelectorAll<HTMLButtonElement>("[data-radix-popper-content-wrapper] button"))
+      .find((button) => button.textContent?.trim().endsWith("Done"));
+    expect(done).toBeDefined();
+    act(() => done!.click());
+    expect(onStatusChange).toHaveBeenCalledWith(issue, "done");
+
+    act(() => root.unmount());
+  });
+
+  it("keeps the status icon display-only without an onStatusChange handler", async () => {
+    mockIssuesApi.list.mockResolvedValue([
+      makeIssue("issue-readonly", "PAP-56", "Read-only status row", attention()),
+    ]);
+
+    const { root } = renderWithClient(<BlockedInboxView {...blockedViewProps} presentation="task" />, container);
+    await waitFor(() => container.textContent?.includes("Read-only status row") === true);
+
+    expect(container.querySelector('button[aria-label^="Change status"]')).toBeNull();
+
+    act(() => root.unmount());
+  });
+
   it("filters rows by search query against title, identifier, owner and action", async () => {
     const issues: Issue[] = [
       makeIssue(

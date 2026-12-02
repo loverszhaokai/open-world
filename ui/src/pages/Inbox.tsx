@@ -92,7 +92,9 @@ import { SwipeToArchive } from "../components/SwipeToArchive";
 import { useStreamlinedUiEnabled } from "../hooks/useStreamlinedUiEnabled";
 import { Inbox as LegacyInbox } from "./LegacyInbox";
 
-import { StatusIcon } from "../components/StatusIcon";
+import { StatusIcon, statusLabel } from "../components/StatusIcon";
+import { inboxRowStaysVisibleAfterStatusChange, type InboxInlineStatusScope } from "../lib/inbox-inline-status";
+import { IssueAssigneeInlinePicker } from "../components/IssueAssigneeInlinePicker";
 import { cn, projectUrl } from "../lib/utils";
 import { StatusBadge } from "../components/StatusBadge";
 import { approvalLabel, defaultTypeIcon, typeIcon } from "../components/ApprovalPayload";
@@ -2083,6 +2085,54 @@ function StreamlinedInbox({
     },
   });
 
+  // Inline row edits (status icon, responsible picker) — same update the task list uses.
+  const updateIssueMutation = useMutation({
+    mutationFn: ({ issue, data }: { issue: Issue; data: Record<string, unknown> }) =>
+      issuesApi.update(issue.id, data),
+    onMutate: () => {
+      noteInboxSortInteraction();
+      setActionError(null);
+    },
+    onError: (err) => {
+      setActionError(err instanceof Error ? err.message : "Failed to update task");
+    },
+    onSettled: (_data, _error, { issue }) => {
+      if (selectedCompanyId) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.issues.list(selectedCompanyId) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.sidebarBadges(selectedCompanyId) });
+      }
+      void queryClient.invalidateQueries({ queryKey: queryKeys.issues.detail(issue.id) });
+      if (issue.identifier) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.issues.detail(issue.identifier) });
+      }
+    },
+  });
+
+  // If the new status drops the row out of the current tab, say so and offer an
+  // undo instead of letting the row silently vanish on the next refetch.
+  const changeIssueStatusInline = useCallback(
+    (issue: Issue, status: string, scope: InboxInlineStatusScope) => {
+      if (status === issue.status) return;
+      const previousStatus = issue.status;
+      const staysVisible = inboxRowStaysVisibleAfterStatusChange(status, scope, issueFilters.statuses);
+      updateIssueMutation.mutate({ issue, data: { status } }, {
+        onSuccess: () => {
+          if (staysVisible) return;
+          pushToast({
+            title: `${issue.identifier ?? "Task"} moved to ${statusLabel(status)}`,
+            body: "It no longer shows in this view.",
+            tone: "info",
+            action: {
+              label: "Undo",
+              onClick: () => updateIssueMutation.mutate({ issue, data: { status: previousStatus } }),
+            },
+          });
+        },
+      });
+    },
+    [issueFilters.statuses, pushToast, updateIssueMutation],
+  );
+
   const handleMarkNonIssueRead = useCallback((key: string) => {
     setFadingNonIssueItems((prev) => new Set(prev).add(key));
     markItemRead(key);
@@ -2807,6 +2857,7 @@ function StreamlinedInbox({
           showIdentifierColumn={visibleIssueColumnSet.has("id") && availableIssueColumnSet.has("id")}
           showUpdatedColumn={visibleIssueColumnSet.has("updated") && availableIssueColumnSet.has("updated")}
           presentation={streamlinedUiEnabled ? "task" : "legacy"}
+          onStatusChange={(issue, status) => changeIssueStatusInline(issue, status, "blocked")}
         />
         </div>
       ) : null}
@@ -2887,7 +2938,15 @@ function StreamlinedInbox({
                     && blockerAttention?.state === "covered"
                   );
                   const rowStatusIcon = (
-                    <StatusIcon status={issue.status} externalConversationState={issue.externalConversationState} blockerAttention={blockerAttention} size="md" />
+                    <span className="inline-flex items-center" onClick={(e) => { e.preventDefault(); e.stopPropagation(); }}>
+                      <StatusIcon
+                        status={issue.status}
+                        externalConversationState={issue.externalConversationState}
+                        blockerAttention={blockerAttention}
+                        size="md"
+                        onChange={(status) => changeIssueStatusInline(issue, status, "inbox")}
+                      />
+                    </span>
                   );
                   return (
                     <IssueRow
@@ -3022,6 +3081,21 @@ function StreamlinedInbox({
                             currentUserId={currentUserId}
                             parentIdentifier={issue.parentId ? (issueById.get(issue.parentId)?.identifier ?? null) : null}
                             parentTitle={issue.parentId ? (issueById.get(issue.parentId)?.title ?? null) : null}
+                            assigneeContent={(
+                              <IssueAssigneeInlinePicker
+                                issue={issue}
+                                agents={agents}
+                                currentUserId={currentUserId}
+                                assigneeUserLabel={
+                                  formatAssigneeUserLabel(issue.assigneeUserId, currentUserId, companyUserLabelMap)
+                                  ?? assigneeUserProfile?.label
+                                  ?? null
+                                }
+                                assigneeUserAvatarUrl={assigneeUserProfile?.image ?? null}
+                                onAssign={(assigneeAgentId, assigneeUserId) =>
+                                  updateIssueMutation.mutate({ issue, data: { assigneeAgentId, assigneeUserId } })}
+                              />
+                            )}
                           />
                         ) : undefined
                       }
