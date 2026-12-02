@@ -81,7 +81,9 @@ vi.mock("../api/execution-workspaces", () => ({
 vi.mock("../api/issues", () => ({
   issuesApi: {
     list: apiMocks.issuesList,
-    listCompact: apiMocks.issuesList,
+    // "Needs me" (PEN-698) is its own query; these parity cases cover Mine only.
+    listCompact: (companyId: string, filters?: { needsUserId?: string }) =>
+      filters?.needsUserId ? Promise.resolve([]) : apiMocks.issuesList(companyId, filters),
     count: apiMocks.issuesCount,
     listLabels: apiMocks.issueLabels,
     retryTask: apiMocks.retryTask,

@@ -2578,6 +2578,122 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
     });
   });
 
+  describe("PEN-698 inbox Needs me", () => {
+    const userId = "board-user";
+    const otherUserId = "other-user";
+
+    async function needsMeIds(companyId: string) {
+      return (await svc.list(companyId, { needsUserId: userId })).map((issue) => issue.id).sort();
+    }
+
+    const questionPayload = {
+      version: 1,
+      questions: [{ id: "q", prompt: "Pick one", selectionMode: "single", options: [{ id: "a", label: "A" }] }],
+    } as never;
+
+    it("admits cards I can answer, ignores cards for agents, other users, or my own not_creator", async () => {
+      const companyId = randomUUID();
+      const agentId = randomUUID();
+      await seedIssueCompany(db, companyId);
+      await seedCodexCoder(db, companyId, agentId);
+      const names = [
+        "addressedToMe", "anyoneUnaddressed", "humanOnly", "notCreatorFromAgent",
+        "addressedToAgent", "addressedToOther", "myOwnNotCreator", "blockedNoCard", "doneWithCard",
+      ] as const;
+      const id = Object.fromEntries(names.map((name) => [name, randomUUID()])) as Record<(typeof names)[number], string>;
+      await db.insert(issues).values(names.map((name) => ({
+        id: id[name],
+        companyId,
+        title: name,
+        status: name === "doneWithCard" ? "done" : name === "blockedNoCard" ? "blocked" : "todo",
+        priority: "medium",
+        createdByAgentId: agentId,
+        assigneeAgentId: agentId,
+      })));
+      const card = (issueId: string, extra: Record<string, unknown>) => ({
+        companyId, issueId, kind: "ask_user_questions", status: "pending", payload: questionPayload,
+        createdByAgentId: agentId, ...extra,
+      });
+      await db.insert(issueThreadInteractions).values([
+        card(id.addressedToMe, { addresseeUserId: userId, effectiveResolverPolicy: "human_only" }),
+        card(id.anyoneUnaddressed, {}),
+        card(id.humanOnly, { effectiveResolverPolicy: "human_only" }),
+        card(id.notCreatorFromAgent, { effectiveResolverPolicy: "not_creator" }),
+        card(id.addressedToAgent, { addresseeAgentId: agentId }),
+        card(id.addressedToOther, { addresseeUserId: otherUserId }),
+        card(id.myOwnNotCreator, { createdByAgentId: null, createdByUserId: userId, effectiveResolverPolicy: "not_creator" }),
+        card(id.doneWithCard, { addresseeUserId: userId }),
+      ] as never);
+
+      expect(await needsMeIds(companyId)).toEqual(
+        [id.addressedToMe, id.anyoneUnaddressed, id.humanOnly, id.notCreatorFromAgent].sort(),
+      );
+    });
+
+    it("admits reviews waiting on me, not agent peer review", async () => {
+      const companyId = randomUUID();
+      const agentId = randomUUID();
+      const assignedId = randomUUID();
+      const reviewerId = randomUUID();
+      const peerReviewId = randomUUID();
+      const assignedTodoId = randomUUID();
+      await seedIssueCompany(db, companyId);
+      await seedCodexCoder(db, companyId, agentId);
+      const reviewState = (participant: Record<string, unknown>) => ({
+        status: "pending", currentStageId: "stage-1", currentStageIndex: 0, currentStageType: "review",
+        currentParticipant: participant, returnAssignee: { type: "agent", agentId }, reviewRequest: null,
+        completedStageIds: [], lastDecisionId: null, lastDecisionOutcome: null,
+      });
+      await db.insert(issues).values([
+        { id: assignedId, companyId, title: "Assigned review", status: "in_review", priority: "medium",
+          createdByAgentId: agentId, assigneeUserId: userId },
+        { id: reviewerId, companyId, title: "Reviewer stage", status: "in_review", priority: "medium",
+          createdByAgentId: agentId, assigneeAgentId: agentId, executionState: reviewState({ type: "user", userId }) },
+        { id: peerReviewId, companyId, title: "Peer review", status: "in_review", priority: "medium",
+          createdByUserId: userId, assigneeAgentId: agentId, executionState: reviewState({ type: "agent", agentId }) },
+        { id: assignedTodoId, companyId, title: "Assigned todo", status: "todo", priority: "medium",
+          createdByAgentId: agentId, assigneeUserId: userId },
+      ]);
+
+      expect(await needsMeIds(companyId)).toEqual([assignedId, reviewerId].sort());
+    });
+
+    it("stays after reading; leaves when the card is answered or the task leaves in_review", async () => {
+      const companyId = randomUUID();
+      const agentId = randomUUID();
+      const cardIssueId = randomUUID();
+      const reviewIssueId = randomUUID();
+      await seedIssueCompany(db, companyId);
+      await seedCodexCoder(db, companyId, agentId);
+      await db.insert(issues).values([
+        { id: cardIssueId, companyId, title: "Card", status: "blocked", priority: "medium",
+          createdByAgentId: agentId, assigneeAgentId: agentId },
+        { id: reviewIssueId, companyId, title: "Review", status: "in_review", priority: "medium",
+          createdByAgentId: agentId, assigneeUserId: userId },
+      ]);
+      const interactionId = randomUUID();
+      await db.insert(issueThreadInteractions).values({
+        id: interactionId, companyId, issueId: cardIssueId, kind: "ask_user_questions", status: "pending",
+        payload: questionPayload, createdByAgentId: agentId,
+      });
+      expect(await needsMeIds(companyId)).toEqual([cardIssueId, reviewIssueId].sort());
+
+      // Opening a task is not handling it.
+      const later = new Date(Date.now() + 60_000);
+      await svc.markRead(companyId, cardIssueId, userId, later);
+      await svc.markRead(companyId, reviewIssueId, userId, later);
+      expect(await needsMeIds(companyId)).toEqual([cardIssueId, reviewIssueId].sort());
+
+      await db.update(issueThreadInteractions)
+        .set({ status: "answered", resolvedAt: new Date() })
+        .where(eq(issueThreadInteractions.id, interactionId));
+      expect(await needsMeIds(companyId)).toEqual([reviewIssueId]);
+
+      await db.update(issues).set({ status: "in_progress" }).where(eq(issues.id, reviewIssueId));
+      expect(await needsMeIds(companyId)).toEqual([]);
+    });
+  });
+
   it("accepts array-form status filters in list and count", async () => {
     const companyId = randomUUID();
     const todoIssueId = randomUUID();

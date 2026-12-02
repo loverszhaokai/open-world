@@ -103,6 +103,7 @@ export type IssueListFilters = {
   touchedByUserId?: string;
   inboxArchivedByUserId?: string;
   unreadForUserId?: string;
+  needsUserId?: string;
   /** Hide issues the current board user marked as seen (已看完). */
   hideSeen?: boolean;
   labelId?: string;
@@ -146,6 +147,8 @@ function issueListSearchParams(filters?: IssueListFilters) {
     params.set("inboxArchivedByUserId", filters.inboxArchivedByUserId);
   if (filters?.unreadForUserId)
     params.set("unreadForUserId", filters.unreadForUserId);
+  if (filters?.needsUserId)
+    params.set("needsUserId", filters.needsUserId);
   if (filters?.hideSeen) params.set("hideSeen", "1");
   if (filters?.labelId) params.set("labelId", filters.labelId);
   if (filters?.workspaceId) params.set("workspaceId", filters.workspaceId);

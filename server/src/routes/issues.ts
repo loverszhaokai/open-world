@@ -8342,6 +8342,8 @@ export function issueRoutes(
       string | undefined;
     const unreadForUserFilterRaw = req.query.unreadForUserId as
       string | undefined;
+    const needsUserFilterRaw = req.query.needsUserId as
+      string | undefined;
     const assigneeUserId =
       assigneeUserFilterRaw === "me" && req.actor.type === "board"
         ? req.actor.userId
@@ -8358,6 +8360,10 @@ export function issueRoutes(
       unreadForUserFilterRaw === "me" && req.actor.type === "board"
         ? req.actor.userId
         : unreadForUserFilterRaw;
+    const needsUserId =
+      needsUserFilterRaw === "me" && req.actor.type === "board"
+        ? req.actor.userId
+        : needsUserFilterRaw;
     const hideSeen =
       req.query.hideSeen === "1" || req.query.hideSeen === "true";
     if (hideSeen && (req.actor.type !== "board" || !req.actor.userId)) {
@@ -8443,6 +8449,15 @@ export function issueRoutes(
       res
         .status(403)
         .json({ error: "unreadForUserId=me requires board authentication" });
+      return;
+    }
+    if (
+      needsUserFilterRaw === "me" &&
+      (!needsUserId || req.actor.type !== "board")
+    ) {
+      res
+        .status(403)
+        .json({ error: "needsUserId=me requires board authentication" });
       return;
     }
     if (attention !== undefined && attention !== "blocked") {
@@ -8542,6 +8557,7 @@ export function issueRoutes(
       touchedByUserId,
       inboxArchivedByUserId,
       unreadForUserId,
+      needsUserId,
       hideSeenForUserId:
         hideSeen && req.actor.type === "board"
           ? req.actor.userId ?? undefined
