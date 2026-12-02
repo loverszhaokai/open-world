@@ -537,8 +537,12 @@ describe("Agents", () => {
 
     const row = findAgentRow(container, "Paperclip Engineer With A Much Longer Display Name");
     expect(row).not.toBeNull();
-    expect(row?.querySelector(".sm\\:hidden")).toBeNull();
+    expect(row?.querySelector(".sm\\:hidden:not([data-agent-status-dot])")).toBeNull();
     expect(row?.querySelector(".hidden.sm\\:flex")).not.toBeNull();
+    // The badge column is desktop-only, so phones keep a status dot.
+    const dot = row?.querySelector("[data-agent-status-dot]");
+    expect(dot?.classList.contains("sm:hidden")).toBe(true);
+    expect(dot?.getAttribute("aria-label")).toBe("Idle");
 
     expect(row?.classList.contains("text-foreground/55")).toBe(false);
     expect(row?.classList.contains("sm:text-foreground/55")).toBe(false);
@@ -964,7 +968,7 @@ describe("Agents", () => {
     { mode: "streamlined", AgentList: Agents, isMobile: true },
     { mode: "production", AgentList: ProductionAgents, isMobile: false },
     { mode: "production", AgentList: ProductionAgents, isMobile: true },
-  ])("keeps paused and left-membership agent names readable in $mode (mobile: $isMobile)", async ({ AgentList, isMobile }) => {
+  ])("keeps paused and left-membership agent names readable in $mode (mobile: $isMobile)", async ({ mode, AgentList, isMobile }) => {
     mockSidebarState.isMobile = isMobile;
     mockAgentsApi.list.mockResolvedValue([
       makeAgent({ status: "paused", pausedAt: new Date("2026-01-02T00:00:00Z") }),
@@ -995,7 +999,10 @@ describe("Agents", () => {
     expect(row?.classList.contains("text-foreground/55")).toBe(false);
     expect(row?.classList.contains("sm:text-foreground/55")).toBe(false);
     expect(row?.classList.contains("opacity-50")).toBe(false);
-    expect(row?.querySelector(".sm\\:hidden")?.textContent).toContain("paused");
+    expect(row?.querySelector(".sm\\:hidden:not([data-agent-status-dot])")?.textContent).toContain("paused");
+    if (mode === "streamlined") {
+      expect(row?.querySelector("[data-agent-status-dot]")?.getAttribute("aria-label")).toBe("Paused");
+    }
   });
 
   it("keeps invalid-org-chain agents visible with a warning marker", async () => {

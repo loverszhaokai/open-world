@@ -40,6 +40,21 @@ describe("buildMonitorSurfaceCopy", () => {
     expect(copy!.workspaceWait).toBe(true);
     expect(copy!.bannerMeta.join(" ")).not.toMatch(/Attempt|overdue|retry/i);
   });
+  it("says the task is waiting for AI quota and when it is expected back", () => {
+    const copy = buildMonitorSurfaceCopy(derived({
+      state: "scheduled",
+      nextCheckAt: new Date(NOW.getTime() + (3 * 60 + 5) * 60_000).toISOString(),
+      attemptCount: 2,
+      serviceName: "AI provider quota",
+    }), NOW);
+    expect(copy!.bannerTitle).toBe("Waiting for AI quota — resumes in 3h 5m");
+    expect(copy!.stripTitle).toBe("Waiting for AI quota — resumes in 3h 5m");
+    expect(copy!.bannerMeta[0]).toMatch(/^Expected back .+ \(your time\)$/);
+    expect(copy!.bannerMeta.join(" ")).toContain("resumes here automatically");
+    expect(copy!.bannerMeta.join(" ")).not.toMatch(/Attempt|Watching/);
+    expect(copy!.tone).toBe("info");
+  });
+
   it("leads with two-unit relative time while scheduled", () => {
     const copy = buildMonitorSurfaceCopy(
       derived({
@@ -225,7 +240,7 @@ describe("IssueMonitorBanner / IssueMonitorComposerStrip rendering", () => {
     } as Issue;
     const root = createRoot(container);
     flushSync(() => root.render(<><IssueMonitorBanner issue={issue} onCheckNow={vi.fn()} /><IssueMonitorComposerStrip issue={issue} onCheckNow={vi.fn()} /></>));
-    expect(container.textContent).toContain("Pool exhausted");
+    expect(container.textContent).toContain("Waiting for AI quota — resumes in 1m");
     expect(container.textContent).toContain("Usage recheck in 1m");
     expect(container.textContent).toContain("Tasks with a selected account keep it while waiting.");
     expect(container.textContent).toContain("Work resumes when usage permits.");

@@ -3,3 +3,5 @@ export { ExternalObjectRows } from "./external-object-rows";
 export { PropertyPicker } from "./property-picker";
 export { PropertyChip, PropertyRow, PropertySection } from "./primitives";
 export { ExpandRelationListButton, RemovableIssueReferencePill } from "./relation-controls";
+export { ProjectPickerOptions } from "./project-picker-options";
+export { AssigneePickerOptions, type AssigneeSelection } from "./assignee-picker-options";

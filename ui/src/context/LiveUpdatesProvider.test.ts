@@ -268,6 +268,41 @@ describe("LiveUpdatesProvider issue invalidation", () => {
     });
   });
 
+  it("refreshes inbox unread lists only when a run reaches a terminal status", () => {
+    const inboxKeys = [
+      queryKeys.issues.listMineByMe("company-1"),
+      queryKeys.issues.listTouchedByMe("company-1"),
+      queryKeys.issues.listUnreadTouchedByMe("company-1"),
+    ];
+    const invalidationsFor = (payload: Record<string, unknown>) => {
+      const invalidations: unknown[] = [];
+      __liveUpdatesTestUtils.invalidateHeartbeatQueries(
+        { invalidateQueries: (input: unknown) => invalidations.push(input) } as never,
+        "company-1",
+        payload,
+      );
+      return invalidations;
+    };
+
+    for (const status of ["succeeded", "failed", "cancelled", "timed_out", "interrupted"]) {
+      const invalidations = invalidationsFor({ runId: "run-1", agentId: "agent-1", status, issueId: null });
+      for (const queryKey of inboxKeys) {
+        expect(invalidations).toContainEqual({ queryKey });
+      }
+    }
+
+    for (const payload of [
+      { runId: "run-1", agentId: "agent-1", status: "running" },
+      { runId: "run-1", agentId: "agent-1", status: "queued" },
+      { runId: "run-1", agentId: "agent-1" },
+    ]) {
+      const invalidations = invalidationsFor(payload);
+      for (const queryKey of inboxKeys) {
+        expect(invalidations).not.toContainEqual({ queryKey });
+      }
+    }
+  });
+
   it("applies heartbeat progress payloads directly to cached visible issue runs", () => {
     const cache = new Map<string, unknown>([
       [JSON.stringify(queryKeys.liveRuns("company-1")), [{ id: "run-1", currentStatusMessage: null }]],

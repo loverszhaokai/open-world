@@ -240,8 +240,37 @@ describe("Projects", () => {
     await flushReact();
   }
 
-  it("groups joined projects above left projects and defaults sorting by name", async () => {
+  it("defaults to most recent task activity first and shows rolled-up task counts", async () => {
+    mockProjectsApi.list.mockResolvedValue([
+      makeProject({ id: "quiet", urlKey: "quiet", name: "Quiet", status: "planned", lastActivityAt: new Date("2026-10-01T00:00:00Z") }),
+      makeProject({ id: "fresh", urlKey: "fresh", name: "Fresh", status: "planned", inProgressCount: 3, inReviewCount: 2, blockedCount: 1,
+        lastActivityAt: new Date("2026-11-22T00:00:00Z") }),
+      makeProject({ id: "none", urlKey: "none", name: "Aardvark", status: "planned", lastActivityAt: null }),
+      makeProject({ id: "mid", urlKey: "mid", name: "Middle", status: "planned", blockedCount: 2, lastActivityAt: new Date("2026-11-01T00:00:00Z") }),
+    ]);
+    mockResourceMembershipsApi.listMine.mockResolvedValue({ projectMemberships: {}, agentMemberships: {}, updatedAt: null });
     await renderProjects();
+
+    expect(container.querySelector('button[title="Sort"]')?.textContent).toContain("Sort: Recent activity");
+    const names = Array.from(container.querySelectorAll("a")).map(link => link.textContent ?? "");
+    expect(names.map(name => name.match(/Quiet|Fresh|Aardvark|Middle/)?.[0])).toEqual(["Fresh", "Middle", "Quiet", "Aardvark"]);
+
+    const rows = Array.from(container.querySelectorAll<HTMLElement>("[style]"));
+    const rowText = (name: string) => rows.find(row => row.textContent?.includes(name))?.textContent ?? "";
+    expect(rowText("Fresh")).toContain("3 in progress");
+    expect(rowText("Fresh")).toContain("2 in review");
+    expect(rowText("Fresh")).toContain("1 blocked");
+    expect(rowText("Fresh")).toContain("in progress");
+    expect(rowText("Fresh")).not.toContain("planned");
+    expect(rowText("Middle")).toContain("2 blocked");
+    expect(rowText("Middle")).toContain("planned");
+    expect(rowText("Quiet")).not.toContain("in progress");
+  });
+
+  it("groups joined projects above left projects and can sort by name", async () => {
+    await renderProjects();
+    await openSortMenu();
+    await chooseSortField("Name");
 
     const content = container.textContent ?? "";
     expect(container.querySelector('button[title="Sort"]')?.textContent).toContain("Sort: Name");

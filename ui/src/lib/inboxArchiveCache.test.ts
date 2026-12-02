@@ -11,6 +11,7 @@ import {
   getLocalInboxArchiveIssueIds,
   removeIssueFromInboxCaches,
   restoreIssueToInboxCaches,
+  setIssuesUnreadInInboxCaches,
   snapshotInboxIssueCaches,
 } from "./inboxArchiveCache";
 import { queryKeys } from "./queryKeys";
@@ -109,5 +110,29 @@ describe("inboxArchiveCache", () => {
     expect(getIssuePresenceInActiveInboxCaches(queryClient, companyId, "issue-a")).toBe("absent");
 
     unsubscribe();
+  });
+
+  it("flips the unread flag in every inbox list without waiting for a refetch", () => {
+    const companyId = "company-1";
+    const queryClient = new QueryClient();
+    const unread = (id: string) => ({ id, isUnreadForMe: true }) as Issue;
+    const mineKey = [...queryKeys.issues.listMineByMe(companyId), "compact"] as const;
+    const touchedKey = [...queryKeys.issues.listTouchedByMe(companyId), "compact"] as const;
+    const otherCompanyKey = queryKeys.issues.listMineByMe("company-2");
+    const untouchedList = [unread("issue-b")];
+
+    queryClient.setQueryData<Issue[]>(mineKey, [unread("issue-a"), unread("issue-b")]);
+    queryClient.setQueryData<Issue[]>(touchedKey, untouchedList);
+    queryClient.setQueryData<Issue[]>(otherCompanyKey, [unread("issue-a")]);
+
+    setIssuesUnreadInInboxCaches(queryClient, companyId, ["issue-a"], false);
+
+    expect(queryClient.getQueryData<Issue[]>(mineKey)?.map((i) => i.isUnreadForMe)).toEqual([false, true]);
+    // Lists that don't contain the issue keep their identity (no needless re-render).
+    expect(queryClient.getQueryData<Issue[]>(touchedKey)).toBe(untouchedList);
+    expect(queryClient.getQueryData<Issue[]>(otherCompanyKey)?.[0]?.isUnreadForMe).toBe(true);
+
+    setIssuesUnreadInInboxCaches(queryClient, companyId, ["issue-a"], true);
+    expect(queryClient.getQueryData<Issue[]>(mineKey)?.[0]?.isUnreadForMe).toBe(true);
   });
 });

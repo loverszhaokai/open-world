@@ -3,10 +3,11 @@ import { ToolbarSearch } from "./ToolbarSearch";
 import { Button } from "./ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 
-export type ProjectSortField = "name" | "updated" | "created" | "targetDate";
+export type ProjectSortField = "activity" | "name" | "updated" | "created" | "targetDate";
 export type ProjectSortDir = "asc" | "desc";
 
 const PROJECT_SORT_OPTIONS: Array<{ field: ProjectSortField; label: string }> = [
+  { field: "activity", label: "Recent activity" },
   { field: "name", label: "Name" },
   { field: "updated", label: "Updated" },
   { field: "created", label: "Created" },
@@ -22,7 +23,7 @@ export function ProjectsToolbar({ query, onQueryChange, sortField, sortDir, onSo
   onSortChange: (field: ProjectSortField, direction: ProjectSortDir) => void;
   onNewProject: () => void;
 }) {
-  const sortLabel = PROJECT_SORT_OPTIONS.find(option => option.field === sortField)?.label ?? "Name";
+  const sortLabel = PROJECT_SORT_OPTIONS.find(option => option.field === sortField)?.label ?? "Recent activity";
   return <div data-canonical-toolbar="projects" role="toolbar" aria-label="Projects controls" className="flex flex-wrap items-center gap-4">
     <ToolbarSearch query={query} onQueryChange={onQueryChange} label="Search projects" placeholder="Search projects…" />
     <Popover>
@@ -32,7 +33,7 @@ export function ProjectsToolbar({ query, onQueryChange, sortField, sortDir, onSo
           <span>Sort: {sortLabel}</span>
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-44 p-0">
+      <PopoverContent align="start" className="w-48 p-0">
         <div className="p-2 space-y-0.5">
           {PROJECT_SORT_OPTIONS.map((option) => (
             <button

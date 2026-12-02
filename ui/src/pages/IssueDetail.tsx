@@ -34,6 +34,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type ComponentProps,
   type DragEvent,
   type ReactNode,
   type Ref,
@@ -60,6 +61,7 @@ import {
 } from "@/hooks/useSharedPolling";
 import { ApiError } from "../api/client";
 import { issuesApi } from "../api/issues";
+import { IssueAcceptanceControls } from "../components/IssueAcceptanceControls";
 import { CommentSubmissionUnknownError } from "../lib/comment-submit-result";
 import { approvalsApi } from "../api/approvals";
 import { activityApi, type RunForIssue } from "../api/activity";
@@ -144,6 +146,7 @@ import {
   getIssuePresenceInActiveInboxCaches,
   removeIssueFromInboxCaches,
   restoreIssueToInboxCaches,
+  setIssuesUnreadInInboxCaches,
   snapshotInboxIssueCaches,
   type InboxIssueCacheSnapshot,
 } from "../lib/inboxArchiveCache";
@@ -190,6 +193,7 @@ import {
 import { liveBlueBadge } from "../lib/status-colors";
 import { ApprovalCard } from "../components/ApprovalCard";
 import { ProjectTile } from "../components/ProjectTile";
+import { IssueTitleProjectChip } from "../components/IssueTitleProjectChip";
 import { InlineEditor } from "../components/InlineEditor";
 import { useDesignSandbox } from "../context/DesignSandboxContext";
 import {
@@ -229,10 +233,15 @@ import {
 } from "../components/IssueMonitorBanner";
 import { IssueScheduledRetryCard } from "../components/IssueScheduledRetryCard";
 import { ExternallyConnectedTaskBanner } from "../components/chat/ExternallyConnectedTaskBanner";
+import { IssueReleaseTrainLine } from "../components/IssueReleaseTrainLine";
 import {
   IssueProperties,
   type IssuePropertiesDocumentDeepLink,
 } from "../components/IssueProperties";
+import {
+  AssigneePickerOptions,
+  type AssigneeSelection,
+} from "../components/issue-properties";
 import { TaskSidePanel, type TaskSidePanelProps } from "../components/task-side-panel";
 import { SidePanelToggleButton } from "../components/side-panel";
 import {
@@ -328,6 +337,7 @@ import {
   successfulRunHandoffActivityTone,
 } from "../lib/successful-run-handoff";
 import { hasAssignedBacklogBlocker } from "../lib/issue-blockers";
+import { selectArtifactAttachments } from "../lib/issue-artifacts";
 import {
   Activity as ActivityIcon,
   AlertTriangle,
@@ -337,6 +347,7 @@ import {
   ChevronRight,
   Copy,
   EyeOff,
+  FileText,
   ScanEye,
   Flag,
   FileCode2,
@@ -354,6 +365,7 @@ import { IssuePrivacyActions } from "@/components/IssuePrivacyActions";
 import type { ShareSheetImplicitPrincipal } from "@/components/IssueShareSheet";
 import {
   deriveOriginatingActor,
+  isArtifactReviewDocumentKey,
   isClosedIsolatedExecutionWorkspace,
   ISSUE_CONTINUATION_SUMMARY_DOCUMENT_KEY,
   ONBOARDING_FIRST_TASK_ORIGIN_KIND,
@@ -688,7 +700,7 @@ function ActorIdentity({
   const id = evt.actorId;
   if (evt.actorType === "agent") {
     const agent = agentMap.get(id);
-    return <AgentIdentity agent={agent ?? { id, name: id.slice(0, 8) }} size="sm" />;
+    return <AgentIdentity agent={agent ?? { id, name: "Unknown agent" }} size="sm" />;
   }
   if (evt.actorType === "system") return <Identity name="System" size="sm" />;
   if (evt.actorType === "user") {
@@ -719,6 +731,62 @@ function attributionInitials(name: string): string {
   return name.slice(0, 2).toUpperCase();
 }
 
+function AttributionAvatarFace({
+  actor,
+  size,
+}: {
+  actor: AttributionActor;
+  size: "xs" | "sm";
+}) {
+  if (actor.kind === "agent") {
+    return <AgentAvatar agent={actor} size={size === "xs" ? 20 : 32} />;
+  }
+  return (
+    <Avatar
+      size={size}
+      className={size === "xs" ? "ring-2 ring-background" : "ring-1 ring-background/30"}
+    >
+      {actor.avatarUrl ? <AvatarImage src={actor.avatarUrl} alt="" /> : null}
+      <AvatarFallback>{attributionInitials(actor.name)}</AvatarFallback>
+    </Avatar>
+  );
+}
+
+function AttributionTooltipContent({
+  label,
+  actor,
+  via,
+}: {
+  label: "Assignee" | "Originating";
+  actor: AttributionActor;
+  via?: string | null;
+}) {
+  return (
+    <TooltipContent side="top" sideOffset={6} className="px-2 py-1.5">
+      <div
+        className="flex items-center gap-2"
+        data-testid={`issue-${label.toLowerCase()}-tooltip`}
+      >
+        <AttributionAvatarFace actor={actor} size="sm" />
+        <div className="min-w-0">
+          <div className="text-(length:--text-nano) font-medium uppercase leading-none text-background/70">
+            {label}
+          </div>
+          <div className="max-w-48 truncate text-xs font-medium leading-4 text-background">
+            {actor.name}
+          </div>
+          {via ? (
+            <div className="max-w-48 truncate text-(length:--text-nano) leading-3 text-background/60">
+              via {via}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </TooltipContent>
+  );
+}
+
+/** Read-only avatar: the originator can't be changed, so no hover or pointer. */
 function AttributionAvatar({
   label,
   actor,
@@ -731,47 +799,113 @@ function AttributionAvatar({
   const accessibleLabel = via
     ? `${label}: ${actor.name} · via ${via}`
     : `${label}: ${actor.name}`;
-  const testIdLabel = label.toLowerCase();
 
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <span aria-label={accessibleLabel} data-testid={`issue-${testIdLabel}-avatar`}>
-          {actor.kind === "agent" ? <AgentAvatar agent={actor} size={20} /> : (
-            <Avatar size="xs" className="ring-2 ring-background">
-              {actor.avatarUrl ? <AvatarImage src={actor.avatarUrl} alt="" /> : null}
-              <AvatarFallback>{attributionInitials(actor.name)}</AvatarFallback>
-            </Avatar>
-          )}
+        <span
+          aria-label={accessibleLabel}
+          data-testid={`issue-${label.toLowerCase()}-avatar`}
+          className="cursor-default"
+        >
+          <AttributionAvatarFace actor={actor} size="xs" />
         </span>
       </TooltipTrigger>
-      <TooltipContent side="top" sideOffset={6} className="px-2 py-1.5">
-        <div
-          className="flex items-center gap-2"
-          data-testid={`issue-${testIdLabel}-tooltip`}
-        >
-          {actor.kind === "agent" ? <AgentAvatar agent={actor} size={32} /> : (
-            <Avatar size="sm" className="ring-1 ring-background/30">
-              {actor.avatarUrl ? <AvatarImage src={actor.avatarUrl} alt="" /> : null}
-              <AvatarFallback>{attributionInitials(actor.name)}</AvatarFallback>
-            </Avatar>
-          )}
-          <div className="min-w-0">
-            <div className="text-(length:--text-nano) font-medium uppercase leading-none text-background/70">
-              {label}
-            </div>
-            <div className="max-w-48 truncate text-xs font-medium leading-4 text-background">
-              {actor.name}
-            </div>
-            {via ? (
-              <div className="max-w-48 truncate text-(length:--text-nano) leading-3 text-background/60">
-                via {via}
-              </div>
-            ) : null}
-          </div>
-        </div>
-      </TooltipContent>
+      <AttributionTooltipContent label={label} actor={actor} via={via} />
     </Tooltip>
+  );
+}
+
+export type IssueAssigneePickerProps = {
+  agents: Agent[] | undefined;
+  users: ComponentProps<typeof AssigneePickerOptions>["users"];
+  currentUserId: string | null | undefined;
+  companyId: string | null | undefined;
+  hasActiveRun: boolean;
+  onChange: (next: AssigneeSelection) => void;
+};
+
+/**
+ * Assignee avatar under the task title. Clicking it opens the same picker as
+ * the properties panel's Assignee row and saves through the same update; with
+ * no assignee it shows a dashed "+ Assignee" placeholder instead.
+ */
+function AssigneeAvatarPicker({
+  issue,
+  actor,
+  picker,
+}: {
+  issue: Issue;
+  actor: AttributionActor | null;
+  picker: IssueAssigneePickerProps;
+}) {
+  const [open, setOpen] = useState(false);
+  const content = (
+    <PopoverContent className="p-1 w-52" align="start" collisionPadding={16}>
+      <AssigneePickerOptions
+        agents={picker.agents}
+        users={picker.users}
+        currentUserId={picker.currentUserId}
+        companyId={picker.companyId}
+        requesterUserId={issue.createdByUserId}
+        selectedAgentId={issue.assigneeAgentId}
+        selectedUserId={issue.assigneeUserId}
+        hasActiveRun={picker.hasActiveRun}
+        onApply={(next) => {
+          setOpen(false);
+          picker.onChange(next);
+        }}
+        onDismiss={() => setOpen(false)}
+      />
+    </PopoverContent>
+  );
+
+  if (!actor) {
+    return (
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            aria-label="Set assignee"
+            data-testid="issue-assignee-placeholder"
+            className={cn(
+              "inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 rounded-full border border-dashed border-muted-foreground/50 pl-1 pr-1.5 text-xs text-muted-foreground transition-colors",
+              "hover:border-foreground/40 hover:bg-accent/50 hover:text-foreground",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            )}
+          >
+            <Plus className="h-3 w-3" aria-hidden />
+            Assignee
+          </button>
+        </PopoverTrigger>
+        {content}
+      </Popover>
+    );
+  }
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              aria-label={`Assignee: ${actor.name}`}
+              data-testid="issue-assignee-avatar"
+              className={cn(
+                "relative inline-flex cursor-pointer rounded-full transition-shadow",
+                "hover:z-10 hover:ring-2 hover:ring-primary/50",
+                "focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              )}
+            >
+              <AttributionAvatarFace actor={actor} size="xs" />
+            </button>
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <AttributionTooltipContent label="Assignee" actor={actor} />
+      </Tooltip>
+      {content}
+    </Popover>
   );
 }
 
@@ -780,6 +914,7 @@ function IssueAttributionByline({
   agentMap,
   userProfileMap,
   userLabelMap,
+  assigneePicker,
 }: {
   issue: Issue;
   agentMap: Map<string, Agent>;
@@ -788,6 +923,7 @@ function IssueAttributionByline({
     import("../lib/company-members").CompanyUserProfile
   >;
   userLabelMap: ReadonlyMap<string, string>;
+  assigneePicker: IssueAssigneePickerProps;
 }) {
   const assignee: AttributionActor | null = issue.assigneeAgentId
     ? {
@@ -795,8 +931,7 @@ function IssueAttributionByline({
         id: issue.assigneeAgentId,
         appearance: agentMap.get(issue.assigneeAgentId)?.appearance,
         name:
-          agentMap.get(issue.assigneeAgentId)?.name ??
-          issue.assigneeAgentId.slice(0, 8),
+          agentMap.get(issue.assigneeAgentId)?.name ?? "Unknown agent",
       }
     : issue.assigneeUserId
       ? {
@@ -817,8 +952,7 @@ function IssueAttributionByline({
           id: originatingActor.id,
           appearance: agentMap.get(originatingActor.id)?.appearance,
           name:
-            agentMap.get(originatingActor.id)?.name ??
-            originatingActor.id.slice(0, 8),
+            agentMap.get(originatingActor.id)?.name ?? "Unknown agent",
         }
       : {
           kind: "user",
@@ -832,29 +966,34 @@ function IssueAttributionByline({
     : null;
   const originatorVia =
     originatingActor?.kind === "user" && originatingActor.viaAgentId
-      ? (agentMap.get(originatingActor.viaAgentId)?.name ??
-        originatingActor.viaAgentId.slice(0, 8))
+      ? (agentMap.get(originatingActor.viaAgentId)?.name ?? "Unknown agent")
       : null;
-  if (!assignee && !originator) return null;
 
   return (
     <TooltipProvider>
-      <AvatarGroup
-        className="-space-x-1.5"
-        aria-label="Task people"
-        data-testid="issue-attribution-avatar-stack"
-      >
-        {assignee ? (
-          <AttributionAvatar label="Assignee" actor={assignee} />
-        ) : null}
-        {originator ? (
-          <AttributionAvatar
-            label="Originating"
-            actor={originator}
-            via={originatorVia}
-          />
-        ) : null}
-      </AvatarGroup>
+      {/* No assignee: the dashed placeholder sits beside the stack rather than
+          overlapping the originator avatar. */}
+      {!assignee ? (
+        <AssigneeAvatarPicker issue={issue} actor={null} picker={assigneePicker} />
+      ) : null}
+      {assignee || originator ? (
+        <AvatarGroup
+          className="-space-x-1.5"
+          aria-label="Task people"
+          data-testid="issue-attribution-avatar-stack"
+        >
+          {assignee ? (
+            <AssigneeAvatarPicker issue={issue} actor={assignee} picker={assigneePicker} />
+          ) : null}
+          {originator ? (
+            <AttributionAvatar
+              label="Originating"
+              actor={originator}
+              via={originatorVia}
+            />
+          ) : null}
+        </AvatarGroup>
+      ) : null}
     </TooltipProvider>
   );
 }
@@ -981,8 +1120,7 @@ function IssueDetailLoadingState({
 }: {
   headerSeed: ReturnType<typeof readIssueDetailHeaderSeed>;
 }) {
-  const identifier =
-    headerSeed?.identifier ?? headerSeed?.id.slice(0, 8) ?? null;
+  const identifier = headerSeed?.identifier ?? null;
   const { taskChatShellEnabled } = useTaskDetailInterfaceMode();
 
   return (
@@ -1029,7 +1167,7 @@ function IssueDetailLoadingState({
                 <span className="inline-flex items-center gap-1 text-xs text-muted-foreground rounded px-1 -mx-1 py-0.5 min-w-0">
                   <ProjectTile size="xs" />
                   <span className="truncate">
-                    {headerSeed.projectName ?? headerSeed.projectId.slice(0, 8)}
+                    {headerSeed.projectName ?? "Project"}
                   </span>
                 </span>
               ) : (
@@ -3147,6 +3285,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     issueId: string;
     requestId: number;
     handled?: boolean;
+    activate?: boolean;
   } | null>(null);
   const [openAttachment, setOpenAttachment] = useState<{ issueId: string; id: string; title: string; requestId: number } | null>(null);
   const [openSkill, setOpenSkill] = useState<{ id: string; name: string } | null>(null);
@@ -3722,7 +3861,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       const profile = userProfileMap.get(userId);
       list.push({
         id: `user:${userId}`,
-        displayName: profile?.label ?? userId.slice(0, 5),
+        displayName: profile?.label ?? "User",
         roleLabel,
         avatarUrl: profile?.image ?? null,
       });
@@ -3733,7 +3872,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       const agent = agentMap.get(agentId);
       list.push({
         id: `agent:${agentId}`,
-        displayName: agent?.name ?? agentId.slice(0, 8),
+        displayName: agent?.name ?? "Unknown agent",
         roleLabel,
       });
     };
@@ -3896,6 +4035,17 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       requestId: (previous?.requestId ?? 0) + 1,
     }));
   }, [issue?.id]);
+  // Header "Docs / Attachments" chips: a user click, so the Artifacts tab comes to the front.
+  const openArtifactsFromHeader = useCallback(() => {
+    if (!issue?.id) return;
+    setArtifactsOpenRequest((previous) => ({
+      issueId: issue.id,
+      requestId: (previous?.requestId ?? 0) + 1,
+      activate: true,
+    }));
+    openTaskSidePanel();
+    if (isMobile) setMobilePropsOpen(true);
+  }, [issue?.id, openTaskSidePanel, isMobile]);
   const handleArtifactsOpened = useCallback((requestId: number) => {
     setArtifactsOpenRequest((request) => request?.requestId === requestId
       ? { ...request, handled: true } : request);
@@ -4256,20 +4406,16 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
 
   const markIssueRead = useMutation({
     mutationFn: (id: string) => issuesApi.markRead(id),
-    onSuccess: () => {
+    // Clear the dot in the cached inbox lists now, so going back to the Inbox
+    // (or the sidebar badge) doesn't show it until the refetch lands.
+    onMutate: async (id) => {
+      if (!selectedCompanyId) return;
+      await cancelInboxIssueQueries(queryClient, selectedCompanyId);
+      setIssuesUnreadInInboxCaches(queryClient, selectedCompanyId, [id], false);
+    },
+    onSettled: () => {
       if (selectedCompanyId) {
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.issues.listMineByMe(selectedCompanyId),
-        });
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.issues.listTouchedByMe(selectedCompanyId),
-        });
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.issues.listUnreadTouchedByMe(selectedCompanyId),
-        });
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.sidebarBadges(selectedCompanyId),
-        });
+        invalidateInboxIssueQueries(queryClient, selectedCompanyId);
       }
     },
   });
@@ -6002,6 +6148,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
             tasksTab={resolvedTasksTab}
             artifactsOpenRequestId={!isMobile && !artifactsOpenRequest?.handled && artifactsOpenRequest?.issueId === panelIssue.id
               ? artifactsOpenRequest.requestId : undefined}
+            artifactsOpenRequestActivate={artifactsOpenRequest?.activate}
             onArtifactsOpened={handleArtifactsOpened}
           />
         </IssueGalleryContext.Provider>,
@@ -7231,6 +7378,50 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       />
     ) : null;
 
+  // Same counting rules as the Artifacts tab, so the chip number matches what opens.
+  const headerDocumentCount = (issue.documentSummaries ?? []).filter(
+    (doc) => !isArtifactReviewDocumentKey(doc.key),
+  ).length;
+  const headerAttachmentCount = selectArtifactAttachments(attachments, workProducts).length;
+  const revealIssueArtifacts = (anchorSelector: string) => {
+    if (taskChatShellEnabled) {
+      openArtifactsFromHeader();
+      return;
+    }
+    document.querySelector(anchorSelector)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+  const artifactChipClass =
+    "inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-ring focus-visible:ring-(length:--rad-3) focus-visible:outline-none";
+  const issueArtifactChips =
+    headerDocumentCount > 0 || headerAttachmentCount > 0 ? (
+      <div data-testid="issue-artifact-chips" className="flex items-center gap-1.5">
+        {headerDocumentCount > 0 ? (
+          <button
+            type="button"
+            data-testid="issue-documents-chip"
+            className={artifactChipClass}
+            onClick={() => revealIssueArtifacts('[id^="document-"]')}
+            title="Open documents"
+          >
+            <FileText className="h-3 w-3" aria-hidden />
+            Docs <span className="tabular-nums">{headerDocumentCount}</span>
+          </button>
+        ) : null}
+        {headerAttachmentCount > 0 ? (
+          <button
+            type="button"
+            data-testid="issue-attachments-chip"
+            className={artifactChipClass}
+            onClick={() => revealIssueArtifacts('[id^="attachment-"]')}
+            title="Open attachments"
+          >
+            <Paperclip className="h-3 w-3" aria-hidden />
+            Attachments <span className="tabular-nums">{headerAttachmentCount}</span>
+          </button>
+        ) : null}
+      </div>
+    ) : null;
+
   const issueStatusControl = (
     <StatusIcon
       status={issue.status} externalConversationState={issue.externalConversationState}
@@ -7267,12 +7458,12 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                 "leading-normal",
               )}
             />
-            {!proposedTaskHeader ? (
+            {!proposedTaskHeader && issue.identifier ? (
               <span
                 data-slot="task-title-identifier"
                 className="hidden shrink-0 font-mono text-sm text-muted-foreground md:inline"
               >
-                {issue.identifier ?? issue.id.slice(0, 8)}
+                {issue.identifier}
               </span>
             ) : null}
           </div>
@@ -7289,17 +7480,19 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         {proposedTaskHeader ? (
           <div className="flex shrink-0 items-center gap-2">
             {issueStatusControl}
-            <span data-slot="task-title-identifier" className="font-mono text-sm text-muted-foreground">
-              {issue.identifier ?? issue.id.slice(0, 8)}
-            </span>
+            {issue.identifier ? (
+              <span data-slot="task-title-identifier" className="font-mono text-sm text-muted-foreground">
+                {issue.identifier}
+              </span>
+            ) : null}
           </div>
         ) : null}
         {streamlinedTaskDetailEnabled && !proposedTaskHeader ? (
           <div className="md:hidden">{issueStatusControl}</div>
         ) : null}
-        {streamlinedTaskDetailEnabled && !proposedTaskHeader ? (
+        {streamlinedTaskDetailEnabled && !proposedTaskHeader && issue.identifier ? (
           <span className="shrink-0 font-mono text-sm text-muted-foreground md:hidden">
-            {issue.identifier ?? issue.id.slice(0, 8)}
+            {issue.identifier}
           </span>
         ) : null}
         {!streamlinedTaskDetailEnabled ? issueStatusControl : null}
@@ -7310,9 +7503,9 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
             onChange={(priority) => updateIssue.mutate({ priority })}
           />
         )}
-        {!streamlinedTaskDetailEnabled ? (
+        {!streamlinedTaskDetailEnabled && issue.identifier ? (
           <span className="shrink-0 font-mono text-sm text-muted-foreground">
-            {issue.identifier ?? issue.id.slice(0, 8)}
+            {issue.identifier}
           </span>
         ) : null}
         {hasLiveRuns && (
@@ -7327,6 +7520,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
             Live
           </Badge>
         )}
+        <IssueAcceptanceControls issue={issue} />
 
         {issue.originKind === "routine_execution" && issue.originId && (
           <Link
@@ -7387,40 +7581,28 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
           </Badge>
         ) : null}
 
-        {/* Project reads as a tile plus a name, matching the project rows in
-              the sidebar and the Projects list rather than a bare outline
-              glyph. The tile stays neutral here on purpose: the eyebrow already
-              carries the status glyph's colour, and a second tinted swatch
-              beside it competes with the one signal that means something.
-              Project colour still identifies the project on project-native
-              surfaces. */}
-        {issue.projectId ? (
-          <Link
-            to={`/projects/${issue.projectId}`}
-            className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors rounded px-1 -mx-1 py-0.5 min-w-0"
-          >
-            <ProjectTile
-              size="xs"
-              icon={resolvedProject?.icon ?? issue.project?.icon}
-            />
-            <span className="truncate">
-              {resolvedProject?.name ??
-                issue.project?.name ??
-                issue.projectId.slice(0, 8)}
-            </span>
-          </Link>
-        ) : (
-          <span className="inline-flex items-center gap-1 text-xs text-muted-foreground opacity-50 px-1 -mx-1 py-0.5">
-            <ProjectTile size="xs" />
-            No project
-          </span>
-        )}
+        {issueArtifactChips}
+
+        <IssueTitleProjectChip
+          projectId={issue.projectId ?? null}
+          project={resolvedProject ?? issue.project ?? null}
+          projects={orderedProjects}
+          onChange={(projectId) => updateIssue.mutate({ projectId })}
+        />
 
         <IssueAttributionByline
           issue={issue}
           agentMap={agentMap}
           userProfileMap={userProfileMap}
           userLabelMap={userLabelMap}
+          assigneePicker={{
+            agents,
+            users: companyMembers?.users,
+            currentUserId,
+            companyId: issue.companyId ?? selectedCompanyId,
+            hasActiveRun: resolvedHasActiveRun,
+            onChange: (next) => updateIssue.mutate(next),
+          }}
         />
 
         {!streamlinedTaskDetailEnabled && (issue.labels ?? []).length > 0 && (
@@ -7681,6 +7863,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       {taskChatShellEnabled && !streamlinedTaskDetailEnabled
         ? subTasksTree
         : null}
+
+      <IssueReleaseTrainLine companyId={issue.companyId} identifier={issue.identifier ?? null} />
 
       <IssueMonitorBanner
         key={issue.id}
@@ -8592,6 +8776,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                     tasksTab={resolvedTasksTab}
                     artifactsOpenRequestId={isMobile && !artifactsOpenRequest?.handled && artifactsOpenRequest?.issueId === issue.id
                       ? artifactsOpenRequest.requestId : undefined}
+                    artifactsOpenRequestActivate={artifactsOpenRequest?.activate}
                     onArtifactsOpened={handleArtifactsOpened}
                     onAttachmentOpened={handleAttachmentOpened}
                     openAttachment={openAttachment?.issueId === issue.id ? openAttachment : null}

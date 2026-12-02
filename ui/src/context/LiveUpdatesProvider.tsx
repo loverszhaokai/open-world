@@ -1263,6 +1263,17 @@ function invalidateHeartbeatQueries(
   if (runId) {
     queryClient.invalidateQueries({ queryKey: queryKeys.runDetail(runId) });
   }
+
+  // The server holds comment-unread while a run is live on the issue,
+  // and a run finishing emits no issue event. Refetch the inbox lists on a
+  // terminal status so held comments light up once the run ends. Not gated on
+  // issueId: the main run-status payload usually carries none.
+  const status = readString(payload.status);
+  if (status && TERMINAL_RUN_STATUSES.has(status)) {
+    queryClient.invalidateQueries({ queryKey: queryKeys.issues.listMineByMe(companyId) });
+    queryClient.invalidateQueries({ queryKey: queryKeys.issues.listTouchedByMe(companyId) });
+    queryClient.invalidateQueries({ queryKey: queryKeys.issues.listUnreadTouchedByMe(companyId) });
+  }
 }
 
 function invalidateHeartbeatProgressQueries(

@@ -227,6 +227,36 @@ export function restoreIssueToInboxCaches(
   }
 }
 
+/**
+ * Flip `isUnreadForMe` in every cached inbox list right away.
+ * Without this the unread dot (and the sidebar badge, which reads the same
+ * lists) only cleared after the POST /read round-trip plus a refetch of every
+ * inbox list — 1–2 s on a busy instance, and the Inbox row's 300 ms fade ended
+ * first, so the dot came back until the refetch landed. The settle-time
+ * invalidate still reconciles with the server, and reverts this on failure.
+ */
+export function setIssuesUnreadInInboxCaches(
+  queryClient: QueryClient,
+  companyId: string,
+  issueIds: Iterable<string>,
+  isUnreadForMe: boolean,
+) {
+  const ids = new Set(issueIds);
+  if (ids.size === 0) return;
+  for (const queryKey of inboxIssueQueryPrefixes(companyId)) {
+    queryClient.setQueriesData<Issue[]>({ queryKey }, (cached) => {
+      if (!Array.isArray(cached)) return cached;
+      let changed = false;
+      const next = cached.map((issue) => {
+        if (!ids.has(issue.id) || issue.isUnreadForMe === isUnreadForMe) return issue;
+        changed = true;
+        return { ...issue, isUnreadForMe };
+      });
+      return changed ? next : cached;
+    });
+  }
+}
+
 export function invalidateInboxIssueQueries(queryClient: QueryClient, companyId: string) {
   return Promise.all([
     ...inboxIssueQueryPrefixes(companyId).map((queryKey) =>

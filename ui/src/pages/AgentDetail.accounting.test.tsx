@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AgentActionButtons } from "../components/AgentActionButtons";
 import type { Agent, HeartbeatRun } from "@paperclipai/shared";
 import { describe, expect, it, vi } from "vitest";
-import { RunAccountingMetrics } from "./AgentDetail";
+import { RunAccountingMetrics, RunContextBreakdown } from "./AgentDetail";
 import { hasUnavailableProviderAccounting } from "../lib/utils";
 
 vi.mock("@/lib/router", () => ({ useNavigate: () => vi.fn() }));
@@ -71,5 +71,27 @@ describe("provider trace support", () => {
     expect(markup).toContain("Pause");
     expect(markup).not.toContain("Run with provider trace");
     expect(markup).not.toContain("Capture exact provider traffic");
+  });
+});
+
+describe("run context breakdown", () => {
+  it("shows the four estimated sections from usageJson.contextBreakdown", () => {
+    const markup = renderToStaticMarkup(<RunContextBreakdown run={run({
+      contextBreakdown: {
+        estimated: true,
+        resumedSession: false,
+        skillCount: 4,
+        segments: { instructions: 1200, runtimeSkills: 800, wakePayload: 3000, threadHistory: 1500, other: 500 },
+      },
+    })} />);
+    expect(markup).toContain("estimated");
+    for (const label of ["Instructions", "Runtime skills (4)", "Wake payload", "Thread history"]) {
+      expect(markup).toContain(label);
+    }
+    expect(markup).toContain("7.0k");
+  });
+
+  it("renders nothing for runs without a breakdown", () => {
+    expect(renderToStaticMarkup(<RunContextBreakdown run={run({ inputTokens: 10 })} />)).toBe("");
   });
 });

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { AttentionFeed, AttentionItem, AttentionSourceKind } from "@paperclipai/shared";
+import { pendingInteractionAgeBucket, summarizePendingInteractions } from "@paperclipai/shared";
 import {
   ATTENTION_GROUP_BY_KEY,
   ATTENTION_GROUP_BY_OPTIONS,
@@ -7,6 +8,7 @@ import {
   attentionDateBucket,
   attentionDetailLine,
   attentionIsNewToday,
+  attentionItemMatchesInteractionKind,
   attentionKind,
   attentionStatus,
   attentionTaskRef,
@@ -23,6 +25,7 @@ import {
   saveAttentionGroupBy,
   severityStyle,
   sortAttentionItems,
+  sortAttentionItemsByBlockedWork,
   sourceMeta,
 } from "./attention";
 
@@ -672,5 +675,56 @@ describe("planAttentionRenderRows (PAP-13784 incremental rendering)", () => {
     expect(plan.snoozedRows).toHaveLength(2);
     expect(plan.dismissedRows).toHaveLength(0);
     expect(plan.hasMoreRows).toBe(true);
+  });
+});
+
+describe("decision summary", () => {
+  const interaction = (id: string, kind: string, overrides: Partial<AttentionItem> = {}) =>
+    buildItem({
+      id,
+      sourceKind: "issue_thread_interaction",
+      subject: { kind: "interaction", id, companyId: "c1", title: id, identifier: null, status: "pending", href: null, metadata: { kind } },
+      ...overrides,
+    });
+
+  it("buckets waits with both 24h and 72h boundaries in the middle bucket", () => {
+    expect(pendingInteractionAgeBucket(23.9)).toBe("lt24h");
+    expect(pendingInteractionAgeBucket(24)).toBe("h24to72");
+    expect(pendingInteractionAgeBucket(72)).toBe("h24to72");
+    expect(pendingInteractionAgeBucket(72.1)).toBe("gt72h");
+  });
+
+  it("summarizes kinds, buckets and the oldest wait", () => {
+    const now = Date.parse("2026-11-24T00:00:00Z");
+    const hoursAgo = (hours: number) => new Date(now - hours * 3_600_000).toISOString();
+    expect(summarizePendingInteractions([
+      { kind: "ask_user_questions", createdAt: hoursAgo(117) },
+      { kind: "request_confirmation", createdAt: hoursAgo(30) },
+      { kind: "request_confirmation", createdAt: hoursAgo(1) },
+    ], now)).toEqual({
+      total: 3,
+      byKind: { ask_user_questions: 1, request_confirmation: 2 },
+      byAgeBucket: { lt24h: 1, h24to72: 1, gt72h: 1 },
+      oldestAgeHours: 117,
+    });
+    expect(summarizePendingInteractions([], now).oldestAgeHours).toBeNull();
+  });
+
+  it("orders by blocked work, then longest wait", () => {
+    const items = [
+      interaction("fresh-free", "ask_user_questions", { createdAt: "2026-11-23T10:00:00Z", blockedWorkCount: 0 }),
+      interaction("old-free", "ask_user_questions", { createdAt: "2026-11-20T10:00:00Z", blockedWorkCount: 0 }),
+      interaction("holds-3", "ask_user_questions", { createdAt: "2026-11-23T11:00:00Z", blockedWorkCount: 3 }),
+      buildItem({ id: "no-count", createdAt: "2026-11-19T10:00:00Z" }),
+    ];
+    expect(sortAttentionItemsByBlockedWork(items).map((item) => item.id))
+      .toEqual(["holds-3", "no-count", "old-free", "fresh-free"]);
+    expect(sortAttentionItems(items, "blocking")[0]?.id).toBe("holds-3");
+  });
+
+  it("matches summary-bar kind chips against interaction rows only", () => {
+    expect(attentionItemMatchesInteractionKind(interaction("q", "ask_user_questions"), "ask_user_questions")).toBe(true);
+    expect(attentionItemMatchesInteractionKind(interaction("c", "request_confirmation"), "ask_user_questions")).toBe(false);
+    expect(attentionItemMatchesInteractionKind(buildItem(), "ask_user_questions")).toBe(false);
   });
 });

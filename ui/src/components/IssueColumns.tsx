@@ -286,6 +286,7 @@ export function InboxIssueTrailingColumns({
   parentTitle,
   assigneeContent,
   onFilterWorkspace,
+  onOpenProject,
 }: {
   issue: Issue;
   columns: InboxIssueColumn[];
@@ -307,6 +308,7 @@ export function InboxIssueTrailingColumns({
   parentTitle: string | null;
   assigneeContent?: ReactNode;
   onFilterWorkspace?: (workspaceId: string) => void;
+  onOpenProject?: () => void;
 }) {
   const activityText = issueActivityTimestamp(issue);
   const userLabel = assigneeUserName ?? formatAssigneeUserLabel(issue.assigneeUserId, currentUserId) ?? "User";
@@ -406,24 +408,46 @@ export function InboxIssueTrailingColumns({
           if (projectName) {
             // token-extraction: allowlisted — accentColor also feeds pickTextColorForPillBg() contrast math; a var() string can't be parsed as a hex color there.
             const accentColor = projectColor ?? "#64748b";
-            return (
-              <span
-                key={column}
-                className="inline-flex min-w-0 items-center gap-2 text-xs font-medium"
-                style={{ color: pickTextColorForPillBg(accentColor, 0.12) }}
-              >
+            const content = (
+              <>
                 <span
                   className="h-1.5 w-1.5 shrink-0 rounded-full"
                   style={{ backgroundColor: accentColor }}
                 />
                 <span className="truncate">{projectName}</span>
+              </>
+            );
+            const className = "inline-flex min-w-0 items-center gap-2 text-xs font-medium";
+            const style = { color: pickTextColorForPillBg(accentColor, 0.12) };
+            if (onOpenProject) {
+              // A button, not a link: the whole row is already an <a> to the task.
+              return (
+                <button
+                  key={column}
+                  type="button"
+                  className={cn(className, "rounded-sm text-left hover:underline")}
+                  style={style}
+                  title={`Open project ${projectName}`}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onOpenProject();
+                  }}
+                >
+                  {content}
+                </button>
+              );
+            }
+            return (
+              <span key={column} className={className} style={style} title={projectName}>
+                {content}
               </span>
             );
           }
 
           return (
-            <span key={column} className="min-w-0 truncate text-xs text-muted-foreground">
-              No project
+            <span key={column} className="min-w-0 truncate text-xs text-muted-foreground" aria-label="No project">
+              —
             </span>
           );
         }

@@ -50,7 +50,11 @@ export const inboxIssueColumns = [
   "updated",
 ] as const;
 export type InboxIssueColumn = (typeof inboxIssueColumns)[number];
-export const DEFAULT_INBOX_ISSUE_COLUMNS: InboxIssueColumn[] = ["status", "id", "updated"];
+export const DEFAULT_INBOX_ISSUE_COLUMNS: InboxIssueColumn[] = ["status", "id", "project", "updated"];
+/** Defaults before `project` joined them; stored choices equal to this were never customized. */
+const PRE_PROJECT_DEFAULT_INBOX_ISSUE_COLUMNS: readonly InboxIssueColumn[] = ["status", "id", "updated"];
+/** Column-set revision that introduced `project` as a default; pairs with TASK_COLLECTION_COLUMNS_REVISION. */
+export const INBOX_ISSUE_COLUMNS_PROJECT_DEFAULT_REVISION = 2;
 export interface InboxFilterPreferences {
   allCategoryFilter: InboxCategoryFilter;
   allApprovalFilter: InboxApprovalFilter;
@@ -359,9 +363,16 @@ export function loadReadInboxItems(): Set<string> {
   }
 }
 
+/** Same-tab signal: the `storage` event only reaches other tabs, but the sidebar badge shares this tab with the Inbox. */
+export const READ_ITEMS_CHANGED = "paperclip:inbox:read-items-changed";
+
 export function saveReadInboxItems(ids: Set<string>) {
   try {
     localStorage.setItem(READ_ITEMS_KEY, JSON.stringify([...ids]));
+    // Deferred: callers save from inside a state updater, where other components must not update.
+    if (typeof window !== "undefined") {
+      queueMicrotask(() => window.dispatchEvent(new Event(READ_ITEMS_CHANGED)));
+    }
   } catch {
     // Ignore localStorage failures.
   }
@@ -370,6 +381,21 @@ export function saveReadInboxItems(ids: Set<string>) {
 export function normalizeInboxIssueColumns(columns: Iterable<string | InboxIssueColumn>): InboxIssueColumn[] {
   const selected = new Set(columns);
   return inboxIssueColumns.filter((column) => selected.has(column));
+}
+
+/**
+ * Upgrades columns stored before `project` became a default. Only a selection
+ * identical to the old default set gains `project`; anything the user changed
+ * (including one saved at the current revision) is returned untouched.
+ */
+export function upgradeStoredInboxIssueColumns(
+  columns: InboxIssueColumn[],
+  storedRevision: number,
+): InboxIssueColumn[] {
+  if (storedRevision >= INBOX_ISSUE_COLUMNS_PROJECT_DEFAULT_REVISION) return columns;
+  const isOldDefault = columns.length === PRE_PROJECT_DEFAULT_INBOX_ISSUE_COLUMNS.length
+    && PRE_PROJECT_DEFAULT_INBOX_ISSUE_COLUMNS.every((column) => columns.includes(column));
+  return isOldDefault ? normalizeInboxIssueColumns([...columns, "project"]) : columns;
 }
 
 export function getAvailableInboxIssueColumns(enableWorkspaceColumn: boolean): InboxIssueColumn[] {
@@ -725,6 +751,11 @@ export function getInboxKeyboardSelectionIndex(
     : Math.max(previousIndex - 1, 0);
 }
 
+/**
+ * Latest run per agent and task, kept only when it failed. Only a newer run of
+ * the same agent on the same task supersedes a failure; work on another task
+ * does not resolve it.
+ */
 export function getLatestFailedRunsByAgent(runs: HeartbeatRun[]): HeartbeatRun[] {
   const sorted = [...runs].sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
@@ -732,12 +763,39 @@ export function getLatestFailedRunsByAgent(runs: HeartbeatRun[]): HeartbeatRun[]
   const latestByAgent = new Map<string, HeartbeatRun>();
 
   for (const run of sorted) {
-    if (!latestByAgent.has(run.agentId)) {
-      latestByAgent.set(run.agentId, run);
+    const key = `${run.agentId}:${readIssueIdFromRun(run) ?? ""}`;
+    if (!latestByAgent.has(key)) {
+      latestByAgent.set(key, run);
     }
   }
 
   return Array.from(latestByAgent.values()).filter((run) => FAILED_RUN_STATUSES.has(run.status));
+}
+
+export function readIssueIdFromRun(run: HeartbeatRun): string | null {
+  if (run.issueId) return run.issueId;
+  const context = run.contextSnapshot;
+  if (!context) return null;
+
+  const issueId = context["issueId"];
+  if (typeof issueId === "string" && issueId.length > 0) return issueId;
+
+  const taskId = context["taskId"];
+  if (typeof taskId === "string" && taskId.length > 0) return taskId;
+
+  return null;
+}
+
+/** Latest failed run per agent and task that the inbox still surfaces (not dismissed, interruption not resolved). */
+export function selectVisibleFailedRuns(
+  heartbeatRuns: HeartbeatRun[],
+  dismissedAtByKey: ReadonlyMap<string, number>,
+  issueById: ReadonlyMap<string, Pick<Issue, "interruption">>,
+): HeartbeatRun[] {
+  return getLatestFailedRunsByAgent(heartbeatRuns).filter(
+    (run) => !isInboxEntityDismissed(dismissedAtByKey, `run:${run.id}`, run.createdAt)
+      && issueById.get(readIssueIdFromRun(run) ?? "")?.interruption?.state !== "resolved",
+  );
 }
 
 export function normalizeTimestamp(value: string | Date | null | undefined): number {
@@ -802,6 +860,11 @@ export function isApprovalVisibleInMine(
   if (ACTIONABLE_APPROVAL_STATUSES.has(approval.status)) return true;
   if (!currentUserId) return false;
   return approval.requestedByUserId === currentUserId || approval.decidedByUserId === currentUserId;
+}
+
+/** A decided approval is not news: the Inbox drops its unread dot, and the badge stops counting it. */
+export function isApprovalResolvedForInbox(approval: Pick<Approval, "status">): boolean {
+  return approval.status !== "pending";
 }
 
 export function approvalActivityTimestamp(approval: Approval): number {
@@ -1267,28 +1330,38 @@ export function computeInboxBadgeData({
   dismissedAlerts,
   dismissedAtByKey,
   currentUserId,
+  issueById = new Map(),
+  readItems = new Set(),
 }: {
   approvals: Approval[];
   joinRequests: JoinRequest[];
   dashboard: DashboardSummary | undefined;
   heartbeatRuns: HeartbeatRun[];
+  /** The Mine rows the user can see: pass them through selectVisibleInboxIssues first. */
   mineIssues: Issue[];
   dismissedAlerts: Set<string>;
   dismissedAtByKey: ReadonlyMap<string, number>;
   currentUserId?: string | null;
+  /** Lookup for the failed-run issue, so runs whose interruption is resolved are not counted. */
+  issueById?: ReadonlyMap<string, Pick<Issue, "interruption">>;
+  /** Non-task rows the user marked read in the Inbox; their unread dot is gone, so they are not counted. */
+  readItems?: ReadonlySet<string>;
 }): InboxBadgeData {
+  // Count exactly the Mine rows that show an unread dot (see Inbox nonIssueUnreadState).
   const actionableApprovals = approvals.filter(
     (approval) =>
       isApprovalVisibleInMine(approval, currentUserId) &&
-      ACTIONABLE_APPROVAL_STATUSES.has(approval.status) &&
+      !isApprovalResolvedForInbox(approval) &&
+      !readItems.has(`approval:${approval.id}`) &&
       !isInboxEntityDismissed(dismissedAtByKey, `approval:${approval.id}`, approval.updatedAt),
   ).length;
-  const visibleFailedRuns = getLatestFailedRunsByAgent(heartbeatRuns).filter(
-    (run) => !isInboxEntityDismissed(dismissedAtByKey, `run:${run.id}`, run.createdAt),
-  );
-  const failedRuns = visibleFailedRuns.filter((run) => isHeartbeatRunVisibleInMine(run, currentUserId)).length;
+  const visibleFailedRuns = selectVisibleFailedRuns(heartbeatRuns, dismissedAtByKey, issueById);
+  const failedRuns = visibleFailedRuns.filter(
+    (run) => isHeartbeatRunVisibleInMine(run, currentUserId) && !readItems.has(`run:${run.id}`),
+  ).length;
   const visibleJoinRequests = joinRequests.filter(
-    (jr) => !isInboxEntityDismissed(dismissedAtByKey, `join:${jr.id}`, jr.updatedAt ?? jr.createdAt),
+    (jr) => !readItems.has(`join:${jr.id}`)
+      && !isInboxEntityDismissed(dismissedAtByKey, `join:${jr.id}`, jr.updatedAt ?? jr.createdAt),
   ).length;
   const visibleMineIssues = mineIssues.filter((issue) => issue.isUnreadForMe).length;
   const agentErrorCount = dashboard?.agents.error ?? 0;

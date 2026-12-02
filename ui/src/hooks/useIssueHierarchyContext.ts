@@ -5,8 +5,16 @@ import { issuesApi } from "../api/issues";
 import { ApiError } from "../api/client";
 import { queryKeys } from "../lib/queryKeys";
 
-export function useIssueHierarchyContext(companyId: string | null, matches: Issue[], collapsedParents: string[], enabled: boolean, rowBudget: number) {
-  const parents = [...new Set(matches.map((issue) => issue.parentId).filter((id): id is string => Boolean(id)))];
+export function useIssueHierarchyContext(
+  companyId: string | null,
+  matches: Issue[],
+  collapsedParents: string[],
+  enabled: boolean,
+  rowBudget: number,
+  options: { loadedIssues?: Issue[]; includeChildren?: boolean } = {},
+) {
+  const { loadedIssues = [], includeChildren = true } = options;
+  const parents = missingAncestorIds(matches, loadedIssues);
   const ancestorQueries = useQueries({ queries: parents.map((parentId) => ({
     queryKey: [...queryKeys.issues.list(companyId ?? "__unscoped__"), "hierarchy-ancestors", parentId],
     enabled: enabled && Boolean(companyId),
@@ -32,7 +40,7 @@ export function useIssueHierarchyContext(companyId: string | null, matches: Issu
   })) });
   const children = useQuery<Awaited<ReturnType<typeof loadIssueHierarchyChildren>>>({
     queryKey: [...queryKeys.issues.list(companyId ?? "__unscoped__"), "hierarchy-children", matches.map((issue) => issue.id), collapsedParents, rowBudget],
-    enabled: enabled && Boolean(companyId) && matches.length > 0,
+    enabled: enabled && includeChildren && Boolean(companyId) && matches.length > 0,
     staleTime: 30_000,
     placeholderData: (previous) => previous ? {
       ...previous, issues: previous.issues.filter((issue) => issue.companyId === companyId),
@@ -47,4 +55,27 @@ export function useIssueHierarchyContext(companyId: string | null, matches: Issu
     isFetching: children.isFetching,
     error: queries.find((query) => query.error)?.error,
   };
+}
+
+/**
+ * First ancestor of each match that is not already loaded. Walking up through
+ * loaded parents means only the genuinely missing part of a chain is fetched.
+ */
+export function missingAncestorIds(matches: Issue[], loadedIssues: Issue[]): string[] {
+  const loadedById = new Map([...loadedIssues, ...matches].map((issue) => [issue.id, issue]));
+  const missing = new Set<string>();
+  for (const match of matches) {
+    const visited = new Set([match.id]);
+    let parentId = match.parentId;
+    while (parentId && !visited.has(parentId)) {
+      visited.add(parentId);
+      const parent = loadedById.get(parentId);
+      if (!parent) {
+        missing.add(parentId);
+        break;
+      }
+      parentId = parent.parentId;
+    }
+  }
+  return [...missing];
 }
