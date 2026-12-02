@@ -2247,6 +2247,61 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
       .toContain(runningIssueId);
   });
 
+  it("keeps a comment on a task assigned to me unread even though it bumps updatedAt", async () => {
+    const companyId = randomUUID();
+    const userId = "board-user";
+    const agentId = randomUUID();
+    const issueId = randomUUID();
+
+    await seedIssueCompany(db, companyId);
+    await seedCodexCoder(db, companyId, agentId);
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Handed back for review",
+      status: "in_review",
+      priority: "medium",
+      assigneeUserId: userId,
+    });
+    await svc.addComment(issueId, "Done, please review.", { agentId });
+
+    const [row] = await svc.list(companyId, { touchedByUserId: userId });
+    expect(row?.id).toBe(issueId);
+    expect(row?.isUnreadForMe).toBe(true);
+    await expect(svc.countUnreadTouchedByUser(companyId, userId)).resolves.toBe(1);
+  });
+
+  it("does not let a deleted comment mark an issue unread", async () => {
+    const companyId = randomUUID();
+    const userId = "board-user";
+    const agentId = randomUUID();
+    const deletedIssueId = randomUUID();
+    const liveIssueId = randomUUID();
+
+    await seedIssueCompany(db, companyId);
+    await seedCodexCoder(db, companyId, agentId);
+    await db.insert(issues).values([deletedIssueId, liveIssueId].map((id, index) => ({
+      id,
+      companyId,
+      title: `Deleted comment ${index}`,
+      status: "in_progress",
+      priority: "medium",
+      createdByUserId: userId,
+      assigneeAgentId: agentId,
+    })));
+    await db.insert(issueComments).values([
+      { companyId, issueId: deletedIssueId, authorAgentId: agentId, body: "Retracted.", deletedAt: new Date() },
+      { companyId, issueId: liveIssueId, authorAgentId: agentId, body: "Done, see report." },
+    ]);
+
+    const touched = await svc.list(companyId, { touchedByUserId: userId });
+    const byId = new Map(touched.map((issue) => [issue.id, issue]));
+    expect(byId.get(deletedIssueId)?.isUnreadForMe).toBe(false);
+    expect(byId.get(deletedIssueId)?.lastExternalCommentAt ?? null).toBeNull();
+    expect(byId.get(liveIssueId)?.isUnreadForMe).toBe(true);
+    await expect(svc.countUnreadTouchedByUser(companyId, userId)).resolves.toBe(1);
+  });
+
   it("accepts array-form status filters in list and count", async () => {
     const companyId = randomUUID();
     const todoIssueId = randomUUID();

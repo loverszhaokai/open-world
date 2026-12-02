@@ -76,19 +76,20 @@ describe("deriveIssueUserContext", () => {
     }
   });
 
-  it("uses issue updated time as fallback touch point for assignee", () => {
+  it("does not treat being the assignee as a read: a hand-back comment stays unread", () => {
+    // A comment bumps issues.updatedAt just after its own createdAt.
     const context = deriveIssueUserContext(
-      makeIssue({ assigneeUserId: "user-1", updatedAt: new Date("2026-03-06T15:00:00.000Z") }),
+      makeIssue({ assigneeUserId: "user-1", updatedAt: new Date("2026-03-06T15:00:00.002Z") }),
       "user-1",
       {
         myLastCommentAt: null,
-        myLastReadAt: null,
-        lastExternalCommentAt: new Date("2026-03-06T14:59:00.000Z"),
+        myLastReadAt: new Date("2026-03-06T14:00:00.000Z"),
+        lastExternalCommentAt: new Date("2026-03-06T15:00:00.000Z"),
       },
     );
 
-    expect(context.myLastTouchAt?.toISOString()).toBe("2026-03-06T15:00:00.000Z");
-    expect(context.isUnreadForMe).toBe(false);
+    expect(context.myLastTouchAt?.toISOString()).toBe("2026-03-06T14:00:00.000Z");
+    expect(context.isUnreadForMe).toBe(true);
   });
 
   it("uses latest read timestamp to clear unread without requiring a comment", () => {
