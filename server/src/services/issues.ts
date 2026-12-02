@@ -212,6 +212,7 @@ import {
   type IssueLivenessFinding,
 } from "./recovery/issue-graph-liveness.js";
 import { visibleIssueCondition } from "./issue-visibility.js";
+import { ISSUE_HIERARCHY_CONTEXT_MAX_ROWS } from "./issue-hierarchy-context-limits.js";
 import { finalizeStatusCardsForStalledGeneration } from "./status-card-finalization.js";
 import { finalizeSummarySlotsForTerminalIssue } from "./summary-slot-finalization.js";
 import {
@@ -1858,6 +1859,8 @@ export interface IssueFilters {
   workspaceId?: string;
   executionWorkspaceId?: string;
   parentId?: string;
+  /** Restrict to these ids; an empty array matches nothing. */
+  ids?: string[];
   descendantOf?: string;
   createdFromIssueId?: string;
   labelId?: string;
@@ -6506,6 +6509,127 @@ function creationVisibilityCondition(companyId: string, filters?: IssueFilters) 
     : humanCreatedIssueCondition();
 }
 
+const ISSUE_HIERARCHY_CONTEXT_MAX_DEPTH = 32;
+
+export type IssueHierarchyContextIds = {
+  ancestorIds: string[];
+  descendantIds: string[];
+  childCountByParentId: Record<string, number>;
+  truncated: boolean;
+};
+
+/**
+ * Ancestors and descendants of `rootIds` that the sub-task list would show.
+ * Every node, anchors included, must pass the same visibility and read
+ * filters; an unreadable node ends the walk in both directions so nothing
+ * beneath it can surface detached from its parent.
+ */
+async function issueHierarchyContextIds(
+  dbOrTx: any,
+  companyId: string,
+  input: {
+    rootIds: string[];
+    collapsedParentIds: string[];
+    includeDescendants: boolean;
+    readCondition?: SQL<boolean>;
+  },
+): Promise<IssueHierarchyContextIds> {
+  const empty = { ancestorIds: [], descendantIds: [], childCountByParentId: {}, truncated: false };
+  const rootIds = [...new Set(input.rootIds.filter(isUuidLike))];
+  if (rootIds.length === 0) return empty;
+  const nodeCondition = and(
+    eq(issues.companyId, companyId),
+    visibleIssueCondition(),
+    isNull(issues.conversationAgentId),
+    nonIdleSlackIssueCondition(),
+    nonPluginOperationIssueCondition(),
+    ...(input.readCondition ? [input.readCondition] : []),
+  )!;
+  const anchorRows: Array<{ id: string }> = await dbOrTx
+    .select({ id: issues.id })
+    .from(issues)
+    .where(and(inArray(issues.id, rootIds), nodeCondition));
+  const anchorIds = anchorRows.map((row) => row.id);
+  if (anchorIds.length === 0) return empty;
+  const anchorList = sql.join(anchorIds.map((id) => sql`${id}::uuid`), sql`, `);
+  const maxDepth = ISSUE_HIERARCHY_CONTEXT_MAX_DEPTH;
+
+  const ancestorResult = await dbOrTx.execute(sql`
+    WITH RECURSIVE ancestors(id, parent_id, depth) AS (
+      SELECT ${issues.id}, ${issues.parentId}, 0
+      FROM ${issues}
+      WHERE ${issues.id} IN (${anchorList})
+      UNION
+      SELECT ${issues.id}, ${issues.parentId}, ancestors.depth + 1
+      FROM ${issues}
+      JOIN ancestors ON ${issues.id} = ancestors.parent_id
+      WHERE ${nodeCondition} AND ancestors.depth < ${maxDepth}
+    )
+    SELECT id::text AS id, MIN(depth) AS depth FROM ancestors
+    WHERE id NOT IN (${anchorList})
+    GROUP BY id
+    ORDER BY MIN(depth), id
+    LIMIT ${ISSUE_HIERARCHY_CONTEXT_MAX_ROWS + 1}
+  `);
+  const ancestorIds = (ancestorResult.rows ?? ancestorResult).map((row: { id: string }) => row.id) as string[];
+  let truncated = ancestorIds.length > ISSUE_HIERARCHY_CONTEXT_MAX_ROWS;
+  ancestorIds.splice(ISSUE_HIERARCHY_CONTEXT_MAX_ROWS);
+
+  const collapsed = new Set(input.collapsedParentIds.filter(isUuidLike));
+  const descendantIds: string[] = [];
+  const remaining = ISSUE_HIERARCHY_CONTEXT_MAX_ROWS - ancestorIds.length;
+  if (input.includeDescendants && remaining > 0) {
+    const expandedAnchors = anchorIds.filter((id) => !collapsed.has(id));
+    if (expandedAnchors.length > 0) {
+      const expandedList = sql.join(expandedAnchors.map((id) => sql`${id}::uuid`), sql`, `);
+      // Collapsed parents stay in the result but are not walked into.
+      const notCollapsed = collapsed.size > 0
+        ? sql`descendants.id NOT IN (${sql.join([...collapsed].map((id) => sql`${id}::uuid`), sql`, `)})`
+        : sql`true`;
+      const descendantResult = await dbOrTx.execute(sql`
+        WITH RECURSIVE descendants(id, depth) AS (
+          SELECT ${issues.id}, 1
+          FROM ${issues}
+          WHERE ${issues.parentId} IN (${expandedList}) AND ${nodeCondition}
+          UNION
+          SELECT ${issues.id}, descendants.depth + 1
+          FROM ${issues}
+          JOIN descendants ON ${issues.parentId} = descendants.id
+          WHERE ${nodeCondition} AND ${notCollapsed} AND descendants.depth < ${maxDepth}
+        )
+        SELECT id::text AS id, MIN(depth) AS depth FROM descendants
+        WHERE id NOT IN (${anchorList})
+        GROUP BY id
+        ORDER BY MIN(depth), id
+        LIMIT ${remaining + 1}
+      `);
+      // Breadth-first order keeps every kept row's parent inside the cut.
+      for (const row of (descendantResult.rows ?? descendantResult) as Array<{ id: string }>) descendantIds.push(row.id);
+      if (descendantIds.length > remaining) {
+        truncated = true;
+        descendantIds.splice(remaining);
+      }
+    }
+  } else if (input.includeDescendants) {
+    truncated = true;
+  }
+
+  const childCountByParentId: Record<string, number> = {};
+  if (input.includeDescendants) {
+    const inTree = new Set([...anchorIds, ...descendantIds]);
+    const countedParents = [...collapsed].filter((id) => inTree.has(id));
+    if (countedParents.length > 0) {
+      const countRows: Array<{ parentId: string | null; count: number }> = await dbOrTx
+        .select({ parentId: issues.parentId, count: sql<number>`count(*)::int` })
+        .from(issues)
+        .where(and(inArray(issues.parentId, countedParents), nodeCondition))
+        .groupBy(issues.parentId);
+      for (const row of countRows) if (row.parentId) childCountByParentId[row.parentId] = Number(row.count);
+    }
+  }
+  return { ancestorIds, descendantIds, childCountByParentId, truncated };
+}
+
 async function blockedInboxIssueConditions(
   dbOrTx: any,
   companyId: string,
@@ -8252,6 +8376,11 @@ export function issueService(db: Db) {
     clearCheckoutRunIfTerminal,
     addStopRelayCommentIfNeeded,
 
+    hierarchyContextIds: (
+      companyId: string,
+      input: Parameters<typeof issueHierarchyContextIds>[2],
+    ) => issueHierarchyContextIds(db, companyId, input),
+
     list: async (companyId: string, filters?: IssueFilters) => {
       if (filters?.sortField === "id" && filters.attention) {
         throw unprocessable("ID ordering is not supported for blocked attention lists");
@@ -8388,6 +8517,10 @@ export function issueService(db: Db) {
       }
       if (filters?.parentId)
         conditions.push(eq(issues.parentId, filters.parentId));
+      if (filters?.ids) {
+        if (filters.ids.length === 0) return [];
+        conditions.push(inArray(issues.id, filters.ids));
+      }
       if (filters?.originKind)
         conditions.push(eq(issues.originKind, filters.originKind));
       if (filters?.originKindPrefix)

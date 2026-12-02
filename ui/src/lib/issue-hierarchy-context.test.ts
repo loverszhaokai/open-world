@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Issue } from "@paperclipai/shared";
-import { includeIssueHierarchyContext, loadIssueHierarchyChildren } from "./issue-hierarchy-context";
+import { includeIssueHierarchyContext, withholdUnplacedSubtasks } from "./issue-hierarchy-context";
 
 const task = (id: string, parentId: string | null = null) => ({ id, parentId, companyId: "company" } as Issue);
 
@@ -26,32 +26,14 @@ describe("task hierarchy context", () => {
   });
 });
 
-describe("bounded hierarchy reads", () => {
-  it("caps rows and requests, and shares overlapping matching subtrees", async () => {
-    const root = task("root");
-    const child = task("child", "root");
-    const calls: string[] = [];
-    const read = async (id: string, limit: number, offset: number) => {
-      calls.push(id);
-      const rows = id === "root" ? [child] : id === "child"
-        ? Array.from({ length: 500 }, (_, index) => task(`nested-${index}`, "child")) : [];
-      return rows.slice(offset, offset + limit);
-    };
-    const first = await loadIssueHierarchyChildren("company", [root, child], [], 5, read);
-    expect(first.issues).toHaveLength(5);
-    expect(first.hasMore).toBe(true);
-    expect(calls).toEqual(["root", "child"]);
-    calls.length = 0;
-    expect((await loadIssueHierarchyChildren("company", [root, child], [], 10, read)).issues).toHaveLength(10);
-    expect(calls).toEqual(["root", "child"]);
+describe("withholding unplaced sub-tasks", () => {
+  const ids = (issues: Issue[]) => issues.map((issue) => issue.id);
+  it("holds back a sub-task whose parent is missing until its context is covered", () => {
+    const items = [task("root"), task("orphan", "missing"), task("orphan-child", "orphan"), task("placed", "root")];
+    expect(ids(withholdUnplacedSubtasks(items, new Set()))).toEqual(["root", "placed"]);
+    expect(ids(withholdUnplacedSubtasks(items, new Set(["orphan"])))).toEqual(["root", "orphan", "orphan-child", "placed"]);
   });
-  it("probes collapsed parents without fetching their tree and rejects foreign-company rows", async () => {
-    const calls: Array<[string, number]> = [];
-    const rows = await loadIssueHierarchyChildren("company", [task("root")], ["root"], 5,
-      async (id, limit) => { calls.push([id, limit]); return [task("child", "root")]; });
-    expect(rows.issues.map((issue) => issue.id)).toEqual(["child"]);
-    expect(calls).toEqual([["root", 1]]);
-    expect(await loadIssueHierarchyChildren("company", [task("root")], [], 1,
-      async () => [{ ...task("foreign", "root"), companyId: "other" }])).toEqual({ issues: [], hasMore: true });
+  it("terminates on a parent cycle among loaded rows", () => {
+    expect(ids(withholdUnplacedSubtasks([task("a", "b"), task("b", "a")], new Set()))).toEqual(["a", "b"]);
   });
 });
