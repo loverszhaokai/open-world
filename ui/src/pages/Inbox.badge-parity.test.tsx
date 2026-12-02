@@ -1,0 +1,435 @@
+// @vitest-environment jsdom
+
+// PEN-644: the sidebar badge said 1 while Mine showed no unread row. The badge
+// and the Mine list now share one filter path; these tests render both against
+// the same data and require badge === number of rows carrying an unread dot.
+
+import type { ComponentProps } from "react";
+import { flushSync } from "react-dom";
+import { createRoot, type Root } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { Approval, HeartbeatRun, Issue } from "@paperclipai/shared";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useInboxBadge } from "../hooks/useInboxBadge";
+import { READ_ITEMS_KEY } from "../lib/inbox";
+import { inboxCollectionPreferenceLocation, DEFAULT_INBOX_FILTER_PREFERENCES } from "../lib/inbox-mine-visibility";
+import {
+  beginLocalInboxArchive,
+  clearLocalInboxArchive,
+  getLocalInboxArchiveIssueIds,
+} from "../lib/inboxArchiveCache";
+import { saveTaskCollectionPreferences } from "../lib/task-collection-preferences";
+import { DEFAULT_INBOX_ISSUE_COLUMNS } from "../lib/inbox";
+
+const routerMock = vi.hoisted(() => ({
+  location: { pathname: "/", search: "", hash: "" },
+  navigate: vi.fn(),
+}));
+
+const externalObjectMocks = vi.hoisted(() => ({
+  summaries: new Map(),
+}));
+
+const apiMocks = vi.hoisted(() => ({
+  approvalsList: vi.fn(),
+  joinRequestsList: vi.fn(),
+  userDirectoryList: vi.fn(),
+  authSession: vi.fn(),
+  dashboardSummary: vi.fn(),
+  executionWorkspaceSummaries: vi.fn(),
+  issuesList: vi.fn(),
+  issuesCount: vi.fn(),
+  issueLabels: vi.fn(),
+  retryTask: vi.fn(),
+  archiveFromInbox: vi.fn(),
+  unarchiveFromInbox: vi.fn(),
+  issuesUpdate: vi.fn(),
+  agentsList: vi.fn(),
+  heartbeatRunsList: vi.fn(),
+  liveRunsForCompany: vi.fn(),
+  experimentalSettings: vi.fn(),
+  projectsList: vi.fn(),
+}));
+
+vi.mock("../api/approvals", () => ({
+  approvalsApi: { list: apiMocks.approvalsList },
+}));
+
+vi.mock("../api/access", async () => {
+  const actual = await vi.importActual<typeof import("../api/access")>("../api/access");
+  return {
+    ...actual,
+    accessApi: {
+      listJoinRequests: apiMocks.joinRequestsList,
+      listUserDirectory: apiMocks.userDirectoryList,
+    },
+  };
+});
+
+vi.mock("../api/auth", () => ({
+  authApi: { getSession: apiMocks.authSession },
+}));
+
+vi.mock("../api/dashboard", () => ({
+  dashboardApi: { summary: apiMocks.dashboardSummary },
+}));
+
+vi.mock("../api/execution-workspaces", () => ({
+  executionWorkspacesApi: { listSummaries: apiMocks.executionWorkspaceSummaries },
+}));
+
+vi.mock("../api/issues", () => ({
+  issuesApi: {
+    list: apiMocks.issuesList,
+    listCompact: apiMocks.issuesList,
+    count: apiMocks.issuesCount,
+    listLabels: apiMocks.issueLabels,
+    retryTask: apiMocks.retryTask,
+    markRead: vi.fn(),
+    markUnread: vi.fn(),
+    archiveFromInbox: apiMocks.archiveFromInbox,
+    unarchiveFromInbox: apiMocks.unarchiveFromInbox,
+    update: apiMocks.issuesUpdate,
+  },
+}));
+
+vi.mock("../api/agents", () => ({
+  agentsApi: { list: apiMocks.agentsList },
+}));
+
+vi.mock("../api/heartbeats", () => ({
+  heartbeatsApi: {
+    list: apiMocks.heartbeatRunsList,
+    liveRunsForCompany: apiMocks.liveRunsForCompany,
+  },
+}));
+
+vi.mock("../api/instanceSettings", () => ({
+  instanceSettingsApi: { getExperimental: apiMocks.experimentalSettings },
+}));
+
+vi.mock("../api/projects", () => ({
+  projectsApi: { list: apiMocks.projectsList },
+}));
+
+vi.mock("../context/CompanyContext", () => ({
+  useCompany: () => ({ selectedCompanyId: "company-1" }),
+}));
+
+vi.mock("../context/BreadcrumbContext", () => ({
+  useBreadcrumbs: () => ({ setBreadcrumbs: vi.fn() }),
+}));
+
+const toastMocks = vi.hoisted(() => ({ pushToast: vi.fn() }));
+
+vi.mock("../context/ToastContext", () => ({
+  useToastActions: () => ({ pushToast: toastMocks.pushToast }),
+}));
+
+vi.mock("../context/DialogContext", () => ({
+  useDialogActions: () => ({ openNewIssue: vi.fn() }),
+}));
+
+vi.mock("../context/SidebarContext", () => ({
+  useSidebar: () => ({ isMobile: false }),
+}));
+
+vi.mock("../api/inboxDismissals", () => ({
+  inboxDismissalsApi: { list: () => Promise.resolve([]), dismiss: vi.fn(), snooze: vi.fn(), restore: vi.fn() },
+}));
+
+vi.mock("../hooks/useIssueExternalObjects", () => ({
+  useIssueExternalObjectSummaries: () => ({
+    summaries: externalObjectMocks.summaries,
+    isLoading: false,
+    isReady: true,
+  }),
+}));
+
+import { Inbox } from "./Inbox";
+
+vi.mock("@/lib/router", () => ({
+  Link: ({ children, className, to, ...props }: ComponentProps<"a"> & { to?: string }) => (
+    <a className={className} href={to} {...props}>{children}</a>
+  ),
+  useLocation: () => routerMock.location,
+  useNavigate: () => routerMock.navigate,
+}));
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+async function act(callback: () => void | Promise<void>) {
+  let result: void | Promise<void> = undefined;
+  flushSync(() => {
+    result = callback();
+  });
+  await result;
+}
+
+if (typeof Element !== "undefined" && !Element.prototype.scrollIntoView) {
+  Element.prototype.scrollIntoView = () => {};
+}
+
+function createIssue(overrides: Partial<Issue> = {}): Issue {
+  return {
+    id: "issue-1",
+    identifier: "PAP-904",
+    companyId: "company-1",
+    projectId: null,
+    projectWorkspaceId: null,
+    goalId: null,
+    parentId: null,
+    title: "Inbox item",
+    description: null,
+    status: "todo",
+    priority: "medium",
+    reviewPolicy: null,
+    assigneeAgentId: null,
+    assigneeUserId: null,
+    responsibleUserId: null,
+    createdByAgentId: null,
+    createdByUserId: null,
+    issueNumber: 904,
+    requestDepth: 0,
+    billingCode: null,
+    assigneeAdapterOverrides: null,
+    executionWorkspaceId: null,
+    executionWorkspacePreference: null,
+    executionWorkspaceSettings: null,
+    checkoutRunId: null,
+    executionRunId: null,
+    executionAgentNameKey: null,
+    executionLockedAt: null,
+    startedAt: null,
+    completedAt: null,
+    cancelledAt: null,
+    hiddenAt: null,
+    createdAt: new Date("2026-03-11T00:00:00.000Z"),
+    updatedAt: new Date("2026-03-11T00:00:00.000Z"),
+    labels: [],
+    labelIds: [],
+    myLastTouchAt: null,
+    lastExternalCommentAt: null,
+    lastActivityAt: new Date("2026-03-11T00:00:00.000Z"),
+    isUnreadForMe: false,
+    ...overrides,
+    workMode: overrides.workMode ?? "standard",
+  };
+}
+
+function createApproval(overrides: Partial<Approval> = {}): Approval {
+  return {
+    id: "approval-1",
+    companyId: "company-1",
+    type: "hire_agent",
+    requestedByAgentId: null,
+    requestedByUserId: "local-board",
+    status: "pending",
+    payload: { name: "New teammate" },
+    decisionNote: null,
+    decidedByUserId: null,
+    decidedAt: null,
+    createdAt: new Date("2026-03-11T00:00:00.000Z"),
+    updatedAt: new Date("2026-03-11T00:00:00.000Z"),
+    ...overrides,
+  };
+}
+
+function createFailedRun(overrides: Partial<HeartbeatRun> = {}): HeartbeatRun {
+  return {
+    id: "run-1",
+    issueId: null,
+    scopeKind: "company",
+    companyId: "company-1",
+    agentId: "agent-1",
+    responsibleUserId: null,
+    invocationSource: "assignment",
+    triggerDetail: null,
+    status: "failed",
+    error: "boom",
+    wakeupRequestId: null,
+    exitCode: null,
+    signal: null,
+    usageJson: null,
+    resultJson: null,
+    sessionIdBefore: null,
+    sessionIdAfter: null,
+    logStore: null,
+    logRef: null,
+    logBytes: null,
+    logSha256: null,
+    logCompressed: false,
+    stdoutExcerpt: null,
+    stderrExcerpt: null,
+    errorCode: null,
+    externalRunId: null,
+    processPid: null,
+    processGroupId: null,
+    processStartedAt: null,
+    lastOutputAt: null,
+    lastOutputSeq: 0,
+    lastOutputStream: null,
+    lastOutputBytes: null,
+    retryOfRunId: null,
+    processLossRetryCount: 0,
+    livenessState: null,
+    livenessReason: null,
+    continuationAttempt: 0,
+    lastUsefulActionAt: null,
+    nextAction: null,
+    contextSnapshot: null,
+    startedAt: new Date("2026-03-11T00:00:00.000Z"),
+    finishedAt: new Date("2026-03-11T00:01:00.000Z"),
+    createdAt: new Date("2026-03-11T00:00:00.000Z"),
+    updatedAt: new Date("2026-03-11T00:01:00.000Z"),
+    ...overrides,
+  };
+}
+
+const SCAN_LABEL = {
+  id: "scan-label", companyId: "company-1", name: "automation:scan", color: "var(--muted)",
+  createdAt: new Date(), updatedAt: new Date(),
+};
+
+function BadgeProbe() {
+  const badge = useInboxBadge("company-1");
+  return <output data-testid="inbox-badge">{badge.inbox}</output>;
+}
+
+function saveInboxView(patch: Partial<typeof DEFAULT_INBOX_FILTER_PREFERENCES>) {
+  saveTaskCollectionPreferences(inboxCollectionPreferenceLocation("company-1"), {
+    viewState: { ...DEFAULT_INBOX_FILTER_PREFERENCES, ...patch },
+    columns: DEFAULT_INBOX_ISSUE_COLUMNS,
+  });
+}
+
+describe("Inbox badge matches the Mine list (PEN-644)", () => {
+  let container: HTMLDivElement;
+  let root: Root | null = null;
+  let client: QueryClient;
+
+  beforeEach(() => {
+    localStorage.clear();
+    for (const mock of Object.values(apiMocks)) mock.mockReset();
+    externalObjectMocks.summaries.clear();
+    routerMock.location.pathname = "/inbox/mine";
+    localStorage.setItem("paperclip:inbox:group-by", "none");
+    apiMocks.approvalsList.mockResolvedValue([]);
+    apiMocks.joinRequestsList.mockResolvedValue([]);
+    apiMocks.userDirectoryList.mockResolvedValue({ users: [] });
+    apiMocks.authSession.mockResolvedValue({ user: { id: "local-board" }, session: { userId: "local-board" } });
+    apiMocks.dashboardSummary.mockResolvedValue({ agents: { error: 0 }, costs: { monthBudgetCents: 0, monthUtilizationPercent: 0 } });
+    apiMocks.executionWorkspaceSummaries.mockResolvedValue([]);
+    apiMocks.issuesList.mockResolvedValue([]);
+    apiMocks.issuesCount.mockResolvedValue({ count: 0 });
+    apiMocks.issueLabels.mockResolvedValue([]);
+    apiMocks.agentsList.mockResolvedValue([]);
+    apiMocks.heartbeatRunsList.mockResolvedValue([]);
+    apiMocks.liveRunsForCompany.mockResolvedValue([]);
+    apiMocks.experimentalSettings.mockResolvedValue({ enableIsolatedWorkspaces: false, enableStreamlinedUi: true });
+    apiMocks.projectsList.mockResolvedValue([]);
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: 0 } } });
+  });
+
+  afterEach(() => {
+    if (root) act(() => root!.unmount());
+    root = null;
+    client.clear();
+    for (const issueId of getLocalInboxArchiveIssueIds("company-1")) clearLocalInboxArchive("company-1", issueId);
+    container.remove();
+  });
+
+  const badgeCount = () => Number(container.querySelector('[data-testid="inbox-badge"]')?.textContent ?? NaN);
+  const unreadRowCount = () =>
+    [...container.querySelectorAll("[data-inbox-item]")]
+      .filter((row) => row.querySelector('button[aria-label="Mark as read"]') !== null).length;
+
+  async function renderBoth(waitForText: string) {
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(<QueryClientProvider client={client}><BadgeProbe /><Inbox /></QueryClientProvider>);
+    });
+    await vi.waitFor(() => expect(container.textContent).toContain(waitForText));
+  }
+
+  async function expectParity(expected: number) {
+    await vi.waitFor(() => {
+      expect(unreadRowCount()).toBe(expected);
+      expect(badgeCount()).toBe(expected);
+    });
+  }
+
+  it("does not count a hidden scan task, and counts it once Show scan tasks is on", async () => {
+    // The reported case: a done, medium, unassigned scan with a new comment.
+    const scan = createIssue({
+      id: "scan", identifier: "PEN-547", title: "Slack 待办 2026-12-01", status: "done",
+      labels: [SCAN_LABEL], isUnreadForMe: true,
+    });
+    const read = createIssue({ id: "read", identifier: "PEN-2", title: "Already read task" });
+    apiMocks.issuesList.mockResolvedValue([scan, read]);
+
+    await renderBoth(read.title);
+    expect(container.textContent).not.toContain(scan.title);
+    await expectParity(0);
+
+    const toggle = [...container.querySelectorAll("button")].find((button) => button.textContent === "Show scan tasks");
+    expect(toggle).toBeDefined();
+    await act(async () => toggle!.click());
+    await vi.waitFor(() => expect(container.textContent).toContain(scan.title));
+    await expectParity(1);
+  });
+
+  it("keeps counting a scan that needs attention, because Mine still shows it", async () => {
+    const scan = createIssue({
+      id: "scan", identifier: "PEN-3", title: "Scan waiting for review", status: "in_review",
+      labels: [SCAN_LABEL], isUnreadForMe: true,
+    });
+    apiMocks.issuesList.mockResolvedValue([scan]);
+    await renderBoth(scan.title);
+    await expectParity(1);
+  });
+
+  it("applies the saved Mine filters to the badge", async () => {
+    saveInboxView({ issueFilters: { ...DEFAULT_INBOX_FILTER_PREFERENCES.issueFilters, statuses: ["todo"] } });
+    const todo = createIssue({ id: "todo", identifier: "PEN-4", title: "Unread todo", status: "todo", isUnreadForMe: true });
+    const review = createIssue({ id: "review", identifier: "PEN-5", title: "Unread review", status: "in_review", isUnreadForMe: true });
+    apiMocks.issuesList.mockResolvedValue([todo, review]);
+    await renderBoth(todo.title);
+    expect(container.textContent).not.toContain(review.title);
+    await expectParity(1);
+  });
+
+  it("drops a locally archived unread task from both", async () => {
+    const kept = createIssue({ id: "kept", identifier: "PEN-6", title: "Unread kept", isUnreadForMe: true });
+    const archived = createIssue({ id: "archived", identifier: "PEN-7", title: "Unread archived", isUnreadForMe: true });
+    apiMocks.issuesList.mockResolvedValue([kept, archived]);
+    beginLocalInboxArchive("company-1", archived.id);
+    await renderBoth(kept.title);
+    expect(container.textContent).not.toContain(archived.title);
+    await expectParity(1);
+  });
+
+  it("counts only failed runs and approvals that still show an unread dot", async () => {
+    const resolvedIssue = createIssue({
+      id: "resolved-issue", identifier: "PEN-8", title: "Interrupted then recovered",
+      interruption: { intentId: "i", responsibility: "system", state: "resolved", nextRetryAt: null,
+        canRetry: false, userAction: null, sourceRunIds: ["run-resolved"], observedRunId: "run-resolved" },
+    });
+    apiMocks.issuesList.mockResolvedValue([resolvedIssue]);
+    apiMocks.heartbeatRunsList.mockResolvedValue([
+      createFailedRun({ id: "run-open", agentId: "agent-1" }),
+      createFailedRun({ id: "run-resolved", agentId: "agent-2", issueId: resolvedIssue.id }),
+      createFailedRun({ id: "run-marked-read", agentId: "agent-3" }),
+    ]);
+    apiMocks.approvalsList.mockResolvedValue([
+      createApproval({ id: "approval-pending" }),
+      createApproval({ id: "approval-revision", status: "revision_requested", payload: { name: "Second teammate" } }),
+    ]);
+    localStorage.setItem(READ_ITEMS_KEY, JSON.stringify(["run:run-marked-read"]));
+    await renderBoth("Hire Agent: New teammate");
+    await expectParity(2); // run-open + approval-pending
+  });
+});

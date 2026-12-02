@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { accessApi } from "../api/access";
 import { ApiError } from "../api/client";
@@ -7,26 +7,31 @@ import { approvalsApi } from "../api/approvals";
 import { authApi } from "../api/auth";
 import { dashboardApi } from "../api/dashboard";
 import { heartbeatsApi } from "../api/heartbeats";
-import { issuesApi } from "../api/issues";
 import { queryKeys } from "../lib/queryKeys";
+import { useLocalInboxArchiveIssueIds } from "../lib/inboxArchiveCache";
 import {
-  filterLocalInboxArchivedIssues,
-  useLocalInboxArchiveIssueIds,
-} from "../lib/inboxArchiveCache";
+  fetchMineInboxIssues,
+  loadInboxCollectionPreferences,
+  mineInboxIssuesQueryKey,
+  selectRecentInboxIssues,
+  selectVisibleInboxIssues,
+  type StreamlinedInboxViewState,
+} from "../lib/inbox-mine-visibility";
+import { collectLiveIssueIds } from "../lib/liveIssueIds";
+import { TASK_COLLECTION_PREFERENCES_CHANGED } from "../lib/task-collection-preferences";
+import { useIssueExternalObjectSummaries } from "./useIssueExternalObjects";
 import { usePublishSharedQueryData, useSharedPollingQuery } from "./useSharedPolling";
 import {
   buildInboxDismissedAtByKey,
   computeInboxBadgeData,
-  getRecentTouchedIssues,
   loadDismissedInboxAlerts,
   saveDismissedInboxAlerts,
   loadReadInboxItems,
   saveReadInboxItems,
+  READ_ITEMS_CHANGED,
   READ_ITEMS_KEY,
 } from "../lib/inbox";
 
-const INBOX_ISSUE_STATUSES = "backlog,todo,in_progress,in_review,blocked,done";
-const INBOX_BADGE_ISSUE_LIMIT = 500;
 const INBOX_BADGE_HEARTBEAT_RUN_LIMIT = 200;
 const INBOX_BADGE_HOT_PATH_STALE_MS = 30_000;
 
@@ -152,8 +157,13 @@ export function useReadInboxItems() {
       if (event.key !== READ_ITEMS_KEY) return;
       setReadItems(loadReadInboxItems());
     };
+    const handleSameTabChange = () => setReadItems(loadReadInboxItems());
     window.addEventListener("storage", handleStorage);
-    return () => window.removeEventListener("storage", handleStorage);
+    window.addEventListener(READ_ITEMS_CHANGED, handleSameTabChange);
+    return () => {
+      window.removeEventListener("storage", handleStorage);
+      window.removeEventListener(READ_ITEMS_CHANGED, handleSameTabChange);
+    };
   }, []);
 
   const markRead = (id: string) => {
@@ -177,8 +187,30 @@ export function useReadInboxItems() {
   return { readItems, markRead, markUnread };
 }
 
+function subscribeInboxViewState(onChange: () => void) {
+  window.addEventListener(TASK_COLLECTION_PREFERENCES_CHANGED, onChange);
+  window.addEventListener("storage", onChange);
+  return () => {
+    window.removeEventListener(TASK_COLLECTION_PREFERENCES_CHANGED, onChange);
+    window.removeEventListener("storage", onChange);
+  };
+}
+
+/** The Inbox page's saved view state (filters, Show scan tasks), kept live for the badge. */
+export function useInboxViewState(companyId: string | null | undefined): StreamlinedInboxViewState {
+  // Snapshot as a string so useSyncExternalStore sees a stable value between changes.
+  const getSnapshot = useCallback(
+    () => JSON.stringify(loadInboxCollectionPreferences(companyId).viewState),
+    [companyId],
+  );
+  const serialized = useSyncExternalStore(subscribeInboxViewState, getSnapshot, getSnapshot);
+  return useMemo(() => JSON.parse(serialized) as StreamlinedInboxViewState, [serialized]);
+}
+
 export function useInboxBadge(companyId: string | null | undefined) {
   const locallyArchivedIssueIds = useLocalInboxArchiveIssueIds(companyId);
+  const { readItems } = useReadInboxItems();
+  const { issueFilters, showAutomationScans } = useInboxViewState(companyId);
   const { dismissed: dismissedAlerts } = useDismissedInboxAlerts();
   const { dismissedAtByKey } = useInboxDismissals(companyId);
   const { data: session } = useQuery({
@@ -222,22 +254,17 @@ export function useInboxBadge(companyId: string | null | undefined) {
   });
   usePublishSharedQueryData(sharedDashboard, dashboard, dashboardUpdatedAt);
 
-  const mineIssuesQueryKey = queryKeys.issues.listMineByMe(companyId!);
+  // Same cache entry as the Inbox page's Mine query, so both read identical rows.
+  const mineIssuesQueryKey = mineInboxIssuesQueryKey(companyId!);
   const sharedMineIssues = useSharedPollingQuery({
     companyId,
-    resourceKey: "inbox-badge:mine-issues",
+    resourceKey: "inbox:mine-issues",
     queryKey: mineIssuesQueryKey,
     enabled: !!companyId,
   });
   const { data: mineIssuesRaw = [], dataUpdatedAt: mineIssuesUpdatedAt } = useQuery({
     queryKey: mineIssuesQueryKey,
-    queryFn: () =>
-      issuesApi.list(companyId!, {
-        touchedByUserId: "me",
-        inboxArchivedByUserId: "me",
-        status: INBOX_ISSUE_STATUSES,
-        limit: INBOX_BADGE_ISSUE_LIMIT,
-      }),
+    queryFn: () => fetchMineInboxIssues(companyId!),
     enabled: !!companyId,
     refetchOnWindowFocus: false,
     staleTime: INBOX_BADGE_HOT_PATH_STALE_MS,
@@ -245,10 +272,49 @@ export function useInboxBadge(companyId: string | null | undefined) {
   usePublishSharedQueryData(sharedMineIssues, mineIssuesRaw, mineIssuesUpdatedAt);
 
   const mineIssues = useMemo(
-    () => getRecentTouchedIssues(filterLocalInboxArchivedIssues(companyId, mineIssuesRaw)),
-    [companyId, locallyArchivedIssueIds, mineIssuesRaw],
+    () => selectRecentInboxIssues(mineIssuesRaw, locallyArchivedIssueIds),
+    [locallyArchivedIssueIds, mineIssuesRaw],
   );
   const currentUserId = session?.user.id ?? session?.session.userId ?? null;
+
+  // Only the "Live only" and external-status filters need extra data; fetch it just then.
+  const { data: liveRuns } = useQuery({
+    queryKey: queryKeys.liveRuns(companyId!),
+    queryFn: () => heartbeatsApi.liveRunsForCompany(companyId!),
+    enabled: !!companyId && issueFilters.liveOnly,
+  });
+  const liveIssueIds = useMemo(
+    () => (issueFilters.liveOnly ? collectLiveIssueIds(liveRuns, mineIssuesRaw) : undefined),
+    [issueFilters.liveOnly, liveRuns, mineIssuesRaw],
+  );
+  const externalSummaryIssueIds = useMemo(
+    () => (issueFilters.externalObjectStatuses.length > 0 ? mineIssues.map((issue) => issue.id) : []),
+    [issueFilters.externalObjectStatuses.length, mineIssues],
+  );
+  const {
+    summaries: externalObjectSummaryByIssueId,
+    isLoading: externalObjectSummariesLoading,
+    isReady: externalObjectSummariesReady,
+  } = useIssueExternalObjectSummaries(companyId, externalSummaryIssueIds);
+  const issueFilterContext = useMemo(() => ({
+    externalObjectSummaryByIssueId,
+    externalObjectSummariesReady: externalObjectSummariesReady && !externalObjectSummariesLoading,
+  }), [externalObjectSummariesLoading, externalObjectSummariesReady, externalObjectSummaryByIssueId]);
+
+  const visibleMineIssues = useMemo(
+    () => selectVisibleInboxIssues(mineIssues, {
+      issueFilters,
+      showAutomationScans,
+      currentUserId,
+      liveIssueIds,
+      issueFilterContext,
+    }),
+    [mineIssues, issueFilters, showAutomationScans, currentUserId, liveIssueIds, issueFilterContext],
+  );
+  const issueById = useMemo(
+    () => new Map(mineIssuesRaw.map((issue) => [issue.id, issue] as const)),
+    [mineIssuesRaw],
+  );
 
   const { data: heartbeatRuns = [] } = useQuery({
     queryKey: [...queryKeys.heartbeats(companyId!), "limit", INBOX_BADGE_HEARTBEAT_RUN_LIMIT],
@@ -265,11 +331,13 @@ export function useInboxBadge(companyId: string | null | undefined) {
         joinRequests,
         dashboard,
         heartbeatRuns,
-        mineIssues,
+        mineIssues: visibleMineIssues,
         dismissedAlerts,
         dismissedAtByKey,
         currentUserId,
+        issueById,
+        readItems,
       }),
-    [approvals, joinRequests, dashboard, heartbeatRuns, mineIssues, dismissedAlerts, dismissedAtByKey, currentUserId],
+    [approvals, joinRequests, dashboard, heartbeatRuns, visibleMineIssues, dismissedAlerts, dismissedAtByKey, currentUserId, issueById, readItems],
   );
 }

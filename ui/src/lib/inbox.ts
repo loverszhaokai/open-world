@@ -363,9 +363,16 @@ export function loadReadInboxItems(): Set<string> {
   }
 }
 
+/** Same-tab signal: the `storage` event only reaches other tabs, but the sidebar badge shares this tab with the Inbox. */
+export const READ_ITEMS_CHANGED = "paperclip:inbox:read-items-changed";
+
 export function saveReadInboxItems(ids: Set<string>) {
   try {
     localStorage.setItem(READ_ITEMS_KEY, JSON.stringify([...ids]));
+    // Deferred: callers save from inside a state updater, where other components must not update.
+    if (typeof window !== "undefined") {
+      queueMicrotask(() => window.dispatchEvent(new Event(READ_ITEMS_CHANGED)));
+    }
   } catch {
     // Ignore localStorage failures.
   }
@@ -759,6 +766,32 @@ export function getLatestFailedRunsByAgent(runs: HeartbeatRun[]): HeartbeatRun[]
   return Array.from(latestByAgent.values()).filter((run) => FAILED_RUN_STATUSES.has(run.status));
 }
 
+export function readIssueIdFromRun(run: HeartbeatRun): string | null {
+  if (run.issueId) return run.issueId;
+  const context = run.contextSnapshot;
+  if (!context) return null;
+
+  const issueId = context["issueId"];
+  if (typeof issueId === "string" && issueId.length > 0) return issueId;
+
+  const taskId = context["taskId"];
+  if (typeof taskId === "string" && taskId.length > 0) return taskId;
+
+  return null;
+}
+
+/** Latest failed run per agent that the inbox still surfaces (not dismissed, interruption not resolved). */
+export function selectVisibleFailedRuns(
+  heartbeatRuns: HeartbeatRun[],
+  dismissedAtByKey: ReadonlyMap<string, number>,
+  issueById: ReadonlyMap<string, Pick<Issue, "interruption">>,
+): HeartbeatRun[] {
+  return getLatestFailedRunsByAgent(heartbeatRuns).filter(
+    (run) => !isInboxEntityDismissed(dismissedAtByKey, `run:${run.id}`, run.createdAt)
+      && issueById.get(readIssueIdFromRun(run) ?? "")?.interruption?.state !== "resolved",
+  );
+}
+
 export function normalizeTimestamp(value: string | Date | null | undefined): number {
   if (!value) return 0;
   const timestamp = new Date(value).getTime();
@@ -821,6 +854,11 @@ export function isApprovalVisibleInMine(
   if (ACTIONABLE_APPROVAL_STATUSES.has(approval.status)) return true;
   if (!currentUserId) return false;
   return approval.requestedByUserId === currentUserId || approval.decidedByUserId === currentUserId;
+}
+
+/** A decided approval is not news: the Inbox drops its unread dot, and the badge stops counting it. */
+export function isApprovalResolvedForInbox(approval: Pick<Approval, "status">): boolean {
+  return approval.status !== "pending";
 }
 
 export function approvalActivityTimestamp(approval: Approval): number {
@@ -1286,28 +1324,38 @@ export function computeInboxBadgeData({
   dismissedAlerts,
   dismissedAtByKey,
   currentUserId,
+  issueById = new Map(),
+  readItems = new Set(),
 }: {
   approvals: Approval[];
   joinRequests: JoinRequest[];
   dashboard: DashboardSummary | undefined;
   heartbeatRuns: HeartbeatRun[];
+  /** The Mine rows the user can see: pass them through selectVisibleInboxIssues first. */
   mineIssues: Issue[];
   dismissedAlerts: Set<string>;
   dismissedAtByKey: ReadonlyMap<string, number>;
   currentUserId?: string | null;
+  /** Lookup for the failed-run issue, so runs whose interruption is resolved are not counted. */
+  issueById?: ReadonlyMap<string, Pick<Issue, "interruption">>;
+  /** Non-task rows the user marked read in the Inbox; their unread dot is gone, so they are not counted. */
+  readItems?: ReadonlySet<string>;
 }): InboxBadgeData {
+  // Count exactly the Mine rows that show an unread dot (see Inbox nonIssueUnreadState).
   const actionableApprovals = approvals.filter(
     (approval) =>
       isApprovalVisibleInMine(approval, currentUserId) &&
-      ACTIONABLE_APPROVAL_STATUSES.has(approval.status) &&
+      !isApprovalResolvedForInbox(approval) &&
+      !readItems.has(`approval:${approval.id}`) &&
       !isInboxEntityDismissed(dismissedAtByKey, `approval:${approval.id}`, approval.updatedAt),
   ).length;
-  const visibleFailedRuns = getLatestFailedRunsByAgent(heartbeatRuns).filter(
-    (run) => !isInboxEntityDismissed(dismissedAtByKey, `run:${run.id}`, run.createdAt),
-  );
-  const failedRuns = visibleFailedRuns.filter((run) => isHeartbeatRunVisibleInMine(run, currentUserId)).length;
+  const visibleFailedRuns = selectVisibleFailedRuns(heartbeatRuns, dismissedAtByKey, issueById);
+  const failedRuns = visibleFailedRuns.filter(
+    (run) => isHeartbeatRunVisibleInMine(run, currentUserId) && !readItems.has(`run:${run.id}`),
+  ).length;
   const visibleJoinRequests = joinRequests.filter(
-    (jr) => !isInboxEntityDismissed(dismissedAtByKey, `join:${jr.id}`, jr.updatedAt ?? jr.createdAt),
+    (jr) => !readItems.has(`join:${jr.id}`)
+      && !isInboxEntityDismissed(dismissedAtByKey, `join:${jr.id}`, jr.updatedAt ?? jr.createdAt),
   ).length;
   const visibleMineIssues = mineIssues.filter((issue) => issue.isUnreadForMe).length;
   const agentErrorCount = dashboard?.agents.error ?? 0;
