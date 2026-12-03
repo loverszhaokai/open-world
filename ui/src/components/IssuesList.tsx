@@ -1,6 +1,6 @@
 import { useShowAgentCreatedTasks } from "../hooks/useShowAgentCreatedTasks";
-import { useIssueHierarchyContext } from "../hooks/useIssueHierarchyContext";
-import { includeIssueHierarchyContext } from "../lib/issue-hierarchy-context";
+import { ISSUE_HIERARCHY_SKELETON_MS, useDelayedFlag, useIssueHierarchyContext } from "../hooks/useIssueHierarchyContext";
+import { includeIssueHierarchyContext, withholdUnplacedSubtasks } from "../lib/issue-hierarchy-context";
 import { startTransition, useDeferredValue, useEffect, useMemo, useState, useCallback, useRef } from "react";
 import type { ReactNode } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -70,12 +70,13 @@ import { CollectionToolbar, type CollectionToolbarProps } from "./CollectionTool
 import { IssuesList as LegacyIssuesList } from "./LegacyIssuesList";
 import { useStreamlinedUiEnabled } from "../hooks/useStreamlinedUiEnabled";
 import { PageSkeleton } from "./PageSkeleton";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { CircleDot, Plus, ArrowUpDown, Layers, Check, ChevronRight, List, ListTree, Search, CircleSlash2, ChevronsDownUp, PanelTopClose, RotateCcw, ListCollapse,
-  SquareKanban,
+  SquareKanban, Loader2,
 } from "lucide-react";
 import {
   KanbanBoard,
@@ -98,6 +99,21 @@ import {
   type TaskCollectionPreferenceLocation,
 } from "../lib/task-collection-preferences";
 import { taskDateGroup, taskDateGroupSeparator, type TaskDateGroup } from "../lib/task-date-groups";
+import { useIssueAttentionLists, type IssueAttentionListScope } from "../hooks/useIssueAttentionLists";
+import {
+  foldClosedChildren,
+  formatAttentionCount,
+  hasOpenSubtasksUnderClosedRoot,
+  isClosedIssueStatus,
+  isIssueStalled,
+  isIssueUnclaimed,
+  issueAttentionProgress,
+  issueAttentionReasonSummary,
+  issueAttentionSegment,
+  orderAttentionTree,
+  ISSUE_ATTENTION_SEGMENT_LABELS,
+  type IssueAttentionSegment,
+} from "../lib/issue-attention";
 import { deriveOriginatingActor, ISSUE_STATUSES, type Issue, type IssueStatus, type Project } from "@paperclipai/shared";
 import { Badge } from "@/components/ui/badge";
 const ISSUE_SEARCH_DEBOUNCE_MS = 250;
@@ -112,6 +128,22 @@ function issuesListNavEntryKey(entry: IssuesListNavEntry): string {
 }
 
 // CSS.escape is missing in some non-browser environments (jsdom tests).
+const ISSUE_TREE_SKELETON_DEPTHS = [0, 1, 1, 0, 1, 2, 0, 0];
+
+/** Row placeholder shaped like a task tree, so the first real frame is not flatter than the skeleton. */
+function IssueTreeSkeleton() {
+  return (
+    <div data-testid="issue-tree-skeleton" aria-busy="true" aria-label="Loading tasks" className="space-y-1">
+      {ISSUE_TREE_SKELETON_DEPTHS.map((depth, index) => (
+        <div key={index} className="flex items-center gap-2" style={{ paddingLeft: depth * 20 }}>
+          <Skeleton className="h-4 w-4 shrink-0 rounded-full" />
+          <Skeleton className="h-9 flex-1 rounded-none" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function escapeAttrValue(value: string): string {
   return typeof CSS !== "undefined" && typeof CSS.escape === "function"
     ? CSS.escape(value)
@@ -156,7 +188,7 @@ const progressSegmentClasses: Record<IssueStatus, string> = {
 
 /* ── View state ── */
 
-export type IssueSortField = "status" | "priority" | "title" | "created" | "updated" | "workflow";
+export type IssueSortField = "attention" | "status" | "priority" | "title" | "created" | "updated" | "workflow";
 export type BoardCardDensity = "auto" | "compact" | "comfortable";
 export type BoardColdLaneMode = "auto" | "collapsed" | "expanded";
 export type BoardColumnPageSize = KanbanColumnPageSize;
@@ -173,6 +205,10 @@ export type IssueViewState = IssueFilterState & {
   boardCardDensity: BoardCardDensity;
   boardColdLaneMode: BoardColdLaneMode;
   boardColumnPageSize: BoardColumnPageSize;
+  /** Set once the attention sort has been made this list's default (PEN-708). */
+  attentionSortOffered: boolean;
+  /** The attention sort's "Done" segment is folded until opened. */
+  attentionDoneExpanded: boolean;
 };
 
 const defaultViewState: IssueViewState = {
@@ -188,7 +224,20 @@ const defaultViewState: IssueViewState = {
   boardCardDensity: "auto",
   boardColdLaneMode: "expanded",
   boardColumnPageSize: KANBAN_COLUMN_DEFAULT_PAGE_SIZE,
+  attentionSortOffered: false,
+  attentionDoneExpanded: false,
 };
+
+/**
+ * Surfaces that support the attention sort open on it once, even with a saved
+ * sort; after that the user's choice sticks. Others never land on it.
+ */
+function withAttentionSortDefault(state: IssueViewState, supported: boolean): IssueViewState {
+  if (!supported) {
+    return state.sortField === "attention" ? { ...state, sortField: "updated", sortDir: "desc" } : state;
+  }
+  return state.attentionSortOffered ? state : { ...state, sortField: "attention", sortDir: "desc", attentionSortOffered: true };
+}
 
 function normalizeBoardCardDensity(value: unknown): BoardCardDensity {
   return value === "compact" || value === "comfortable" || value === "auto" ? value : "auto";
@@ -213,7 +262,7 @@ function normalizeIssueViewState(value: unknown): IssueViewState {
     // A saved workspace selection has no filter control. Drop it on load.
     // `initialWorkspaces` from the page address is applied after this.
     workspaces: [],
-    sortField: ["status", "priority", "title", "created", "updated", "workflow"].includes(parsed.sortField ?? "")
+    sortField: ["attention", "status", "priority", "title", "created", "updated", "workflow"].includes(parsed.sortField ?? "")
       ? parsed.sortField as IssueSortField
       : defaultViewState.sortField,
     sortDir: parsed.sortDir === "asc" ? "asc" : "desc",
@@ -232,6 +281,8 @@ function normalizeIssueViewState(value: unknown): IssueViewState {
     boardCardDensity: normalizeBoardCardDensity(parsed.boardCardDensity),
     boardColdLaneMode: normalizeBoardColdLaneMode(parsed.boardColdLaneMode),
     boardColumnPageSize: normalizeBoardColumnPageSize(parsed.boardColumnPageSize),
+    attentionSortOffered: parsed.attentionSortOffered === true,
+    attentionDoneExpanded: parsed.attentionDoneExpanded === true,
   };
 }
 
@@ -286,6 +337,8 @@ function loadIssueCollectionPreferences(
 }
 
 function sortIssues(issues: Issue[], state: IssueViewState): Issue[] {
+  // The server already placed these (PEN-708); see orderAttentionTree for sub-tasks.
+  if (state.sortField === "attention") return issues;
   if (state.sortField === "workflow") {
     const ordered = workflowSort(issues);
     return state.sortDir === "desc" ? [...ordered].reverse() : ordered;
@@ -361,6 +414,55 @@ function IssueDateSeparator({ label }: { label: string }) {
       </span>
       <span className="h-px min-w-0 flex-1 bg-border/80" aria-hidden="true" data-date-group-rule="" />
     </div>
+  );
+}
+
+/**
+ * Attention-sort segment title (PEN-708): the date separator's look plus a
+ * count. Only "Done" folds; its whole row is the toggle and at least 44px tall.
+ */
+function AttentionSegmentHeader({
+  label,
+  count,
+  collapsed,
+  onToggle,
+}: {
+  label: string;
+  count: number | null;
+  collapsed?: boolean;
+  onToggle?: () => void;
+}) {
+  const text = count === null ? label : `${label} · ${formatAttentionCount(count)}`;
+  const content = (
+    <>
+      <span className="h-px min-w-0 flex-1 bg-border/80" aria-hidden="true" />
+      <span className="inline-flex shrink-0 items-center gap-1 text-(length:--text-nano) font-medium uppercase tracking-wider text-muted-foreground/70">
+        {onToggle ? (
+          <ChevronRight className={cn("h-3 w-3 transition-transform", !collapsed && "rotate-90")} aria-hidden="true" />
+        ) : null}
+        {text}
+      </span>
+      <span className="h-px min-w-0 flex-1 bg-border/80" aria-hidden="true" />
+    </>
+  );
+  if (!onToggle) {
+    return (
+      <div className="flex items-center gap-3 px-3 py-1.5 sm:pl-0 sm:pr-4" role="separator" aria-label={text} data-attention-segment-header="">
+        {content}
+      </div>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className="flex min-h-11 w-full items-center gap-3 px-3 sm:pl-0 sm:pr-4"
+      aria-expanded={!collapsed}
+      aria-label={text}
+      data-attention-segment-header=""
+      onClick={onToggle}
+    >
+      {content}
+    </button>
   );
 }
 
@@ -451,6 +553,46 @@ function shouldSuppressSinglePreviousSiblingBlockerChip(
   );
 }
 
+const attentionHintBadgeClass = "ml-1.5 px-1.5 text-(length:--text-nano)";
+
+/** Badges and the progress / reason tail on a root row under the attention sort. */
+function renderAttentionHints(issue: Issue, isLive: boolean): ReactNode {
+  const attention = issue.subtreeAttention;
+  const segment = issueAttentionSegment(issue);
+  const progress = issueAttentionProgress(attention);
+  const reason = attention && attention.descendantTotal > 0 ? issueAttentionReasonSummary(attention) : "";
+  const firstBlocker = issue.blockedBy?.[0];
+  return (
+    <>
+      {hasOpenSubtasksUnderClosedRoot(issue) ? (
+        <Badge variant="outline" className={cn(attentionHintBadgeClass, "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300")}>
+          子单进行中
+        </Badge>
+      ) : null}
+      {attention?.waitingOnOthers ? (
+        <Badge variant="outline" className={cn(attentionHintBadgeClass, "text-muted-foreground")}>
+          等 {firstBlocker?.identifier ?? "他人"}
+        </Badge>
+      ) : null}
+      {segment === "todo" && isIssueUnclaimed(issue) ? (
+        <Badge variant="outline" className={cn(attentionHintBadgeClass, "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300")}>
+          未分配
+        </Badge>
+      ) : null}
+      {isIssueStalled(issue, isLive) ? (
+        <Badge variant="outline" className={cn(attentionHintBadgeClass, "border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300")}>
+          停滞
+        </Badge>
+      ) : null}
+      {progress ? (
+        <span className="ml-1.5 text-xs tabular-nums text-muted-foreground" data-testid="issue-attention-progress">
+          {progress}{reason ? ` · ${reason}` : ""}
+        </span>
+      ) : null}
+    </>
+  );
+}
+
 /* ── Component ── */
 
 interface Agent {
@@ -515,6 +657,13 @@ interface IssuesListProps {
    * the merged Tasks surface uses to put its Views control there (PAP-670).
    */
   toolbarContext?: ReactNode;
+  /**
+   * Offer the "attention" sort (PEN-708) and make it the default. The list
+   * then loads its own rows for it; these are the page filters they share.
+   */
+  attentionSort?: IssueAttentionListScope;
+  /** Tells the page when the attention sort supplies the rows, so it can skip its own list. */
+  onAttentionSortActiveChange?: (active: boolean) => void;
   onUpdateIssue: (id: string, data: Record<string, unknown>) => void;
 }
 
@@ -715,7 +864,15 @@ const MOBILE_TREE_INDENT = ["", "pl-4 sm:pl-0", "pl-8 sm:pl-0", "pl-12 sm:pl-0",
 
 export function IssuesList(props: IssuesListProps) {
   const { enabled: streamlinedUiEnabled } = useStreamlinedUiEnabled();
-  return streamlinedUiEnabled ? <StreamlinedIssuesList {...props} /> : <LegacyIssuesList {...props} />;
+  if (streamlinedUiEnabled) return <StreamlinedIssuesList {...props} />;
+  // The legacy shell has no attention sort; it always lists the page's rows.
+  const {
+    attentionSort: _attentionSort,
+    onAttentionSortActiveChange: _onAttentionSortActiveChange,
+    defaultSortField,
+    ...legacyProps
+  } = props;
+  return <LegacyIssuesList {...legacyProps} defaultSortField={defaultSortField === "attention" ? undefined : defaultSortField} />;
 }
 
 function StreamlinedIssuesList({
@@ -749,6 +906,8 @@ function StreamlinedIssuesList({
   rowPresentation = "legacy",
   toolbarContext,
   toolbarPresentation = "legacy",
+  attentionSort,
+  onAttentionSortActiveChange,
   onUpdateIssue,
 }: IssuesListProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -817,14 +976,15 @@ function StreamlinedIssuesList({
   }
   const initialPreferences = initialPreferencesRef.current;
 
+  const attentionSortSupported = attentionSort !== undefined;
   const [viewState, setViewState] = useState<IssueViewState>(() =>
-    getInitialWorkspaceViewState(
+    withAttentionSortDefault(getInitialWorkspaceViewState(
       initialPreferences,
       initialAssignees,
       initialWorkspaces,
       defaultSortField,
       initialStatuses,
-    ),
+    ), attentionSortSupported),
   );
   const showAgentCreatedTasks = useShowAgentCreatedTasks(selectedCompanyId, viewStateKey);
   useEffect(() => {
@@ -834,7 +994,6 @@ function StreamlinedIssuesList({
   }, [enableAgentCreatedVisibilityFilter, showAgentCreatedTasks]);
   const [issueSearch, setIssueSearch] = useState(initialSearch ?? "");
   const [renderedIssueRowLimit, setRenderedIssueRowLimit] = useState(INITIAL_ISSUE_ROW_RENDER_LIMIT);
-  const [hierarchyRowBudget, setHierarchyRowBudget] = useState(INITIAL_ISSUE_ROW_RENDER_LIMIT);
   const [visibleIssueColumns, setVisibleIssueColumns] = useState<InboxIssueColumn[]>(initialPreferences.columns);
   const renderedIssueIdsRef = useRef("");
   const initialServerFillRequestedRef = useRef(false);
@@ -854,13 +1013,13 @@ function StreamlinedIssuesList({
     if (prevViewStateContextKey.current !== nextContextKey) {
       prevViewStateContextKey.current = nextContextKey;
       const preferences = loadIssueCollectionPreferences(preferenceLocation);
-      setViewState(getInitialWorkspaceViewState(
+      setViewState(withAttentionSortDefault(getInitialWorkspaceViewState(
         preferences,
         initialAssignees,
         initialWorkspaces,
         defaultSortField,
         initialStatuses,
-      ));
+      ), attentionSortSupported));
       setVisibleIssueColumns(preferences.columns);
     }
   }, [
@@ -899,6 +1058,26 @@ function StreamlinedIssuesList({
     if (!experimentalSettingsLoaded || externalObjectsEnabled || viewState.externalObjectStatuses.length === 0) return;
     updateView({ externalObjectStatuses: [] });
   }, [experimentalSettingsLoaded, externalObjectsEnabled, updateView, viewState.externalObjectStatuses.length]);
+
+  // Attention sort (PEN-708): list view without a search; the list loads its own rows.
+  const attentionActive = attentionSortSupported
+    && viewState.sortField === "attention"
+    && viewState.viewMode === "list"
+    && normalizedIssueSearch.length === 0;
+  useEffect(() => {
+    onAttentionSortActiveChange?.(attentionActive);
+  }, [attentionActive, onAttentionSortActiveChange]);
+  const attentionLists = useIssueAttentionLists(
+    selectedCompanyId,
+    attentionSort ?? { includeAgentCreatedTasks: true, hideSeen: false },
+    { enabled: attentionActive, doneExpanded: viewState.attentionDoneExpanded },
+  );
+  const listIsLoading = attentionActive ? attentionLists.isLoading : isLoading;
+  const listError = attentionActive ? attentionLists.error : error;
+  const listHasMoreIssues = attentionActive ? attentionLists.hasMoreOpen : hasMoreIssues;
+  const listIsLoadingMoreIssues = attentionActive ? attentionLists.isLoadingMoreOpen : isLoadingMoreIssues;
+  const listLoadMoreIssues = attentionActive ? attentionLists.loadMoreOpen : onLoadMoreIssues;
+  const [unfoldedClosedChildParents, setUnfoldedClosedChildParents] = useState<Set<string>>(() => new Set());
 
   // Prune stale IDs from collapsedParents whenever the issue list changes.
   // Deleted or reassigned issues leave orphan IDs in localStorage; this keeps
@@ -1178,9 +1357,10 @@ function StreamlinedIssuesList({
   );
 
   const sourceIssues = useMemo(() => {
+    if (attentionActive) return attentionLists.issues;
     const useRemoteSearch = normalizedIssueSearch.length > 0 && !searchWithinLoadedIssues;
     return boardIssues ?? (useRemoteSearch ? searchedIssues : issues);
-  }, [boardIssues, issues, normalizedIssueSearch, searchedIssues, searchWithinLoadedIssues]);
+  }, [attentionActive, attentionLists.issues, boardIssues, issues, normalizedIssueSearch, searchedIssues, searchWithinLoadedIssues]);
 
   const searchScopedIssues = useMemo(
     () => normalizedIssueSearch.length > 0 && searchWithinLoadedIssues
@@ -1303,17 +1483,53 @@ function StreamlinedIssuesList({
     || viewState.boardColumnPageSize !== KANBAN_COLUMN_DEFAULT_PAGE_SIZE;
 
   // Missing ancestors are always loaded so sub-tasks nest under their parent
-  // instead of flattening to the root level (PEN-626). Children only need a
-  // separate read while agent-created tasks are hidden from the main list.
+  // instead of flattening to the root level (PEN-626). Children only need to
+  // be added while agent-created tasks are hidden from the main list.
   const hierarchyEnabled = enableAgentCreatedVisibilityFilter && viewState.nestingEnabled && viewState.viewMode === "list";
-  const hierarchyChildrenEnabled = hierarchyEnabled && !viewState.showAgentCreatedTasks;
+  // The attention lists hold roots only, so sub-tasks always come from context.
+  const hierarchyChildrenEnabled = hierarchyEnabled && (!viewState.showAgentCreatedTasks || attentionActive);
+  // The view adopts the stored show/hide preference one render late; asking
+  // before then would fetch the other mode's context for a list about to change.
+  const hierarchyViewSynced = viewState.showAgentCreatedTasks === showAgentCreatedTasks;
   const hierarchy = useIssueHierarchyContext(
-    selectedCompanyId, filtered.slice(0, renderedIssueRowLimit), viewState.collapsedParents,
-    hierarchyEnabled,
-    hierarchyRowBudget,
-    { loadedIssues: issues, includeChildren: hierarchyChildrenEnabled },
+    selectedCompanyId, filtered, viewState.collapsedParents,
+    hierarchyEnabled && hierarchyViewSynced,
+    { includeDescendants: hierarchyChildrenEnabled },
   );
+  // A failed context read falls back to showing every row rather than hiding some.
+  const hierarchyGating = hierarchyEnabled && !hierarchy.error;
+  const hierarchyWaiting = hierarchyGating && (hierarchy.isWaiting || !hierarchyViewSynced);
+  const hierarchyUnsettled = hierarchyGating && (!hierarchy.isSettled || !hierarchyViewSynced);
+  const hierarchySlow = useDelayedFlag(
+    hierarchyWaiting || (hierarchyUnsettled && hierarchy.isFetching),
+    ISSUE_HIERARCHY_SKELETON_MS,
+  );
+  const showHierarchySkeleton = hierarchyWaiting && !hierarchySlow && !listIsLoading;
   const baseGroupedContent = useMemo(() => {
+    if (attentionActive) {
+      const visibleIds = new Set(filtered.map((issue) => issue.id));
+      const groups: Array<{ key: string; label: string | null; items: Issue[]; attentionSegment?: IssueAttentionSegment }> =
+        attentionLists.arrangement.segments
+          // Done roots come from their own paged list below.
+          .filter(({ segment }) => segment !== "done")
+          .map(({ segment, issues: rows }) => ({
+            key: `attention:${segment}`,
+            label: ISSUE_ATTENTION_SEGMENT_LABELS[segment],
+            items: rows.filter((issue) => visibleIds.has(issue.id)),
+            attentionSegment: segment,
+          }))
+          .filter((group) => group.items.length > 0);
+      const doneItems = attentionLists.done.issues.filter((issue) => visibleIds.has(issue.id));
+      if ((attentionLists.done.count ?? 0) > 0 || doneItems.length > 0) {
+        groups.push({
+          key: "attention:done",
+          label: ISSUE_ATTENTION_SEGMENT_LABELS.done,
+          items: viewState.attentionDoneExpanded ? doneItems : [],
+          attentionSegment: "done",
+        });
+      }
+      return groups;
+    }
     if (viewState.groupBy === "none") {
       return [{ key: "__all", label: null as string | null, items: filtered }];
     }
@@ -1394,6 +1610,11 @@ function StreamlinedIssuesList({
       items: groups[key]!,
     }));
   }, [
+    attentionActive,
+    attentionLists.arrangement,
+    attentionLists.done.count,
+    attentionLists.done.issues,
+    viewState.attentionDoneExpanded,
     filtered,
     issueFilterWorkspaceContext,
     viewState.groupBy,
@@ -1410,12 +1631,29 @@ function StreamlinedIssuesList({
     // Re-sort so contextual ancestors take their own place among the roots
     // rather than trailing the group.
     items: hierarchyEnabled
-      ? sortIssues(
-        includeIssueHierarchyContext(group.items, [...issues, ...hierarchy.issues], { descendants: hierarchyChildrenEnabled }),
-        viewState,
+      ? (attentionActive ? orderAttentionTree : (rows: Issue[]) => sortIssues(rows, viewState))(
+        hierarchyUnsettled
+          ? withholdUnplacedSubtasks(
+            includeIssueHierarchyContext(group.items, [...issues, ...(attentionActive ? attentionLists.issues : []), ...hierarchy.issues], { descendants: hierarchyChildrenEnabled }),
+            hierarchy.coveredRootIds,
+          )
+          : includeIssueHierarchyContext(group.items, [...issues, ...(attentionActive ? attentionLists.issues : []), ...hierarchy.issues], { descendants: hierarchyChildrenEnabled }),
       )
       : group.items,
-  })), [baseGroupedContent, hierarchy.issues, issues, hierarchyEnabled, hierarchyChildrenEnabled, viewState]);
+  })), [
+    attentionActive, baseGroupedContent, hierarchy.issues, hierarchyUnsettled, hierarchy.coveredRootIds,
+    issues, attentionLists.issues, hierarchyEnabled, hierarchyChildrenEnabled, viewState,
+  ]);
+  const isGroupCollapsed = useCallback(
+    (key: string) => (attentionActive
+      ? key === "attention:done" && !viewState.attentionDoneExpanded
+      : viewState.collapsedGroups.includes(key)),
+    [attentionActive, viewState.attentionDoneExpanded, viewState.collapsedGroups],
+  );
+  const hierarchyChildCount = useCallback(
+    (issueId: string) => (hierarchyChildrenEnabled ? hierarchy.childCountByParentId[issueId] ?? 0 : 0),
+    [hierarchy.childCountByParentId, hierarchyChildrenEnabled],
+  );
   const visibleListRowCount = groupedContent.reduce((total, group) => total + group.items.length, 0);
 
 
@@ -1429,7 +1667,7 @@ function StreamlinedIssuesList({
     const out: IssuesListNavEntry[] = [];
     let budgetCount = 0;
     for (const group of groupedContent) {
-      const collapsed = Boolean(group.label) && viewState.collapsedGroups.includes(group.key);
+      const collapsed = Boolean(group.label) && isGroupCollapsed(group.key);
       if (group.label) out.push({ type: "group", key: group.key, collapsed });
       const { roots, childMap } = viewState.nestingEnabled
         ? buildIssueTree(group.items)
@@ -1442,7 +1680,7 @@ function StreamlinedIssuesList({
           out.push({
             type: "issue",
             issue,
-            hasChildren: children.length > 0,
+            hasChildren: children.length > 0 || hierarchyChildCount(issue.id) > 0,
             expanded,
             budgetOrdinal: budgetCount,
           });
@@ -1454,10 +1692,12 @@ function StreamlinedIssuesList({
     return out;
   }, [
     groupedContent,
+    isGroupCollapsed,
     viewState.viewMode,
     viewState.collapsedGroups,
     viewState.collapsedParents,
     viewState.nestingEnabled,
+    hierarchyChildCount,
   ]);
 
   const listNavStateRef = useRef({
@@ -1467,6 +1707,7 @@ function StreamlinedIssuesList({
     issueLinkState,
     collapsedGroups: viewState.collapsedGroups,
     collapsedParents: viewState.collapsedParents,
+    attentionActive,
     updateView,
   });
   listNavStateRef.current = {
@@ -1476,6 +1717,7 @@ function StreamlinedIssuesList({
     issueLinkState,
     collapsedGroups: viewState.collapsedGroups,
     collapsedParents: viewState.collapsedParents,
+    attentionActive,
     updateView,
   };
 
@@ -1549,6 +1791,11 @@ function StreamlinedIssuesList({
             e.preventDefault();
             pointerMovedSinceKeyNavRef.current = false;
             setSelectedNavKey(issuesListNavEntryKey(entry));
+            if (st.attentionActive) {
+              // Only the attention sort's Done segment folds.
+              if (entry.key === "attention:done") st.updateView({ attentionDoneExpanded: !collapse });
+              break;
+            }
             st.updateView({
               collapsedGroups: collapse
                 ? (st.collapsedGroups.includes(entry.key) ? st.collapsedGroups : [...st.collapsedGroups, entry.key])
@@ -1608,7 +1855,6 @@ function StreamlinedIssuesList({
     renderedIssueIdsRef.current = nextIssueIds;
 
     const sameResultsOrAppend = previousIssueIds.length > 0 && nextIssueIds.startsWith(previousIssueIds);
-    if (!sameResultsOrAppend) setHierarchyRowBudget(INITIAL_ISSUE_ROW_RENDER_LIMIT);
     setRenderedIssueRowLimit((current) => {
       const nextInitialLimit = Math.min(visibleListRowCount, INITIAL_ISSUE_ROW_RENDER_LIMIT);
       // Context arrives asynchronously and must not undo a reveal request.
@@ -1619,37 +1865,29 @@ function StreamlinedIssuesList({
     });
   }, [filtered, visibleListRowCount, viewState.viewMode, hierarchyEnabled]);
 
-  const hasMoreHierarchyRows = hierarchyEnabled && hierarchy.hasMore;
   const hasMoreRenderedRows = viewState.viewMode === "list" && renderedIssueRowLimit < visibleListRowCount;
   const remainingIssueRowCount = Math.max(visibleListRowCount - renderedIssueRowLimit, 0);
   const loadMoreIssueRows = useCallback(() => {
     if (viewState.viewMode !== "list") return;
-    if (hasMoreHierarchyRows && !hierarchy.isFetching) {
-      setHierarchyRowBudget((current) => current + ISSUE_ROW_RENDER_BATCH_SIZE);
-      setRenderedIssueRowLimit((current) => current + ISSUE_ROW_RENDER_BATCH_SIZE);
-      return;
-    }
     if (hasMoreRenderedRows) {
       setRenderedIssueRowLimit((current) => Math.min(visibleListRowCount, current + ISSUE_ROW_RENDER_BATCH_SIZE));
       return;
     }
-    if (hasMoreIssues && !isLoadingMoreIssues) {
-      onLoadMoreIssues?.();
+    if (listHasMoreIssues && !listIsLoadingMoreIssues) {
+      listLoadMoreIssues?.();
     }
   }, [
     visibleListRowCount,
-    hasMoreIssues,
+    listHasMoreIssues,
     hasMoreRenderedRows,
-    hasMoreHierarchyRows,
-    hierarchy.isFetching,
-    isLoadingMoreIssues,
-    onLoadMoreIssues,
+    listIsLoadingMoreIssues,
+    listLoadMoreIssues,
     viewState.viewMode,
   ]);
 
   const canLoadMoreIssues = viewState.viewMode === "list"
-    && !isLoading
-    && (hasMoreRenderedRows || (hasMoreHierarchyRows && !hierarchy.isFetching) || (hasMoreIssues && !isLoadingMoreIssues));
+    && !listIsLoading
+    && (hasMoreRenderedRows || (listHasMoreIssues && !listIsLoadingMoreIssues));
 
   useEffect(() => {
     if (!canLoadMoreIssues) return;
@@ -1670,7 +1908,7 @@ function StreamlinedIssuesList({
         const hasScrollableOverflow = scrollHeight > viewportHeight + 1;
         const threshold = scrollHeight - ISSUE_SCROLL_LOAD_THRESHOLD_PX;
         if (scrollBottom >= threshold) {
-          if (trigger === "initial" && !hasMoreRenderedRows && hasMoreIssues && !hasScrollableOverflow) {
+          if (trigger === "initial" && !hasMoreRenderedRows && listHasMoreIssues && !hasScrollableOverflow) {
             if (initialServerFillRequestedRef.current) return;
             initialServerFillRequestedRef.current = true;
           }
@@ -1690,7 +1928,7 @@ function StreamlinedIssuesList({
       window.removeEventListener("resize", handleResize);
       if (animationFrameId !== null) window.cancelAnimationFrame(animationFrameId);
     };
-  }, [canLoadMoreIssues, hasMoreIssues, hasMoreRenderedRows, loadMoreIssueRows]);
+  }, [canLoadMoreIssues, listHasMoreIssues, hasMoreRenderedRows, loadMoreIssueRows]);
 
   const newIssueDefaults = useCallback((group?: { key: string; items: Issue[] }) => {
     const groupKey = group?.key;
@@ -1971,6 +2209,7 @@ function StreamlinedIssuesList({
                 <div className="p-2 space-y-0.5">
                   {/* PAP-411: "priority" sort option hidden behind SHOW_TASK_PRIORITY_UI (comparator stays dormant). */}
                   {([
+                    ["attention", "关注度"],
                     ["workflow", "Workflow"],
                     ["status", "Status"],
                     ["priority", "Priority"],
@@ -1979,6 +2218,7 @@ function StreamlinedIssuesList({
                     ["updated", "Updated"],
                   ] as const)
                     .filter(([field]) => SHOW_TASK_PRIORITY_UI || field !== "priority")
+                    .filter(([field]) => attentionSortSupported || field !== "attention")
                     .map(([field, label]) => (
                     <button
                       key={field}
@@ -1986,7 +2226,12 @@ function StreamlinedIssuesList({
                         viewState.sortField === field ? "bg-accent/50 text-foreground" : "hover:bg-accent/50 text-muted-foreground"
                       }`}
                       onClick={() => {
-                        if (viewState.sortField === field) {
+                        if (field === "attention") {
+                          updateView({ sortField: field, sortDir: "desc" });
+                        } else if (field === "updated" && viewState.sortField === "attention") {
+                          // Coming back from attention keeps the date separators (newest first).
+                          updateView({ sortField: field, sortDir: "desc" });
+                        } else if (viewState.sortField === field) {
                           updateView({ sortDir: viewState.sortDir === "asc" ? "desc" : "asc" });
                         } else {
                           updateView({ sortField: field, sortDir: "asc" });
@@ -1994,7 +2239,7 @@ function StreamlinedIssuesList({
                       }}
                     >
                       <span>{label}</span>
-                      {viewState.sortField === field && (
+                      {viewState.sortField === field && field !== "attention" && (
                         <span className="text-xs text-muted-foreground">
                           {viewState.sortDir === "asc" ? "\u2191" : "\u2193"}
                         </span>
@@ -2047,8 +2292,26 @@ function StreamlinedIssuesList({
         )}
       />
 
-      {(isLoading || externalObjectFilterLoading) && <PageSkeleton variant="issues-list" />}
-      {error && <p className="text-sm text-destructive">{error.message}</p>}
+      {hierarchySlow ? (
+        <p role="status" data-testid="issue-hierarchy-loading" className="-mt-3 text-xs text-muted-foreground">
+          Loading task hierarchy…
+        </p>
+      ) : null}
+      {attentionActive && attentionLists.arrangement.pendingIds.length > 0 ? (
+        <div className="-mt-2 flex justify-center">
+          <button
+            type="button"
+            data-testid="issue-attention-updates-pill"
+            className="rounded-full border border-border bg-background px-3 py-1 text-xs text-muted-foreground shadow-sm hover:bg-accent/50 hover:text-foreground"
+            onClick={attentionLists.applyPendingUpdates}
+          >
+            {attentionLists.arrangement.pendingIds.length} 条有更新 · 点此刷新
+          </button>
+        </div>
+      ) : null}
+      {(listIsLoading || externalObjectFilterLoading) && (hierarchyEnabled ? <IssueTreeSkeleton /> : <PageSkeleton variant="issues-list" />)}
+      {showHierarchySkeleton && !externalObjectFilterLoading ? <IssueTreeSkeleton /> : null}
+      {listError && <p className="text-sm text-destructive">{listError.message}</p>}
       {!searchWithinLoadedIssues && normalizedIssueSearch.length > 0 && searchedIssues.length === ISSUE_SEARCH_RESULT_LIMIT && (
         <p className="text-xs text-muted-foreground">
           Showing up to {ISSUE_SEARCH_RESULT_LIMIT} matches. Refine the search to narrow further.
@@ -2060,7 +2323,8 @@ function StreamlinedIssuesList({
         </p>
       )}
       {hierarchy.error ? <p className="text-sm text-destructive">Failed to load task hierarchy: {hierarchy.error.message}</p> : null}
-      {!isLoading && !externalObjectFilterLoading && visibleListRowCount === 0 && viewState.viewMode === "list" && (
+      {!listIsLoading && !externalObjectFilterLoading && visibleListRowCount === 0 && viewState.viewMode === "list"
+        && !hierarchyUnsettled && !(attentionActive && groupedContent.length > 0) && (
         <EmptyState
           icon={CircleDot}
           message="No tasks match the current filters or search."
@@ -2080,15 +2344,20 @@ function StreamlinedIssuesList({
           revealIncrement={viewState.boardColumnPageSize}
           onUpdateIssue={onUpdateIssue}
         />
-      ) : (
+      ) : showHierarchySkeleton ? null : (
         <div className="-mx-2 sm:mx-0">
           {groupedContent.map((group) => {
-          if (remainingRowsToRender <= 0) return null;
+          // The Done header is the only way to reach the folded segment, so it always renders.
+          if (remainingRowsToRender <= 0 && group.key !== "attention:done") return null;
           return (
           <Collapsible
             key={group.key}
-            open={!viewState.collapsedGroups.includes(group.key)}
+            open={!isGroupCollapsed(group.key)}
             onOpenChange={(open) => {
+              if (attentionActive) {
+                if (group.key === "attention:done") updateView({ attentionDoneExpanded: open });
+                return;
+              }
               updateView({
                 collapsedGroups: open
                   ? viewState.collapsedGroups.filter((k) => k !== group.key)
@@ -2096,7 +2365,28 @@ function StreamlinedIssuesList({
               });
             }}
           >
-            {group.label && (
+            {group.label && attentionActive ? (
+              <div
+                data-issues-group-key={group.key}
+                className={cn(selectedNavKey === `group:${group.key}` && "bg-accent/50")}
+                onMouseEnter={() => setNavSelectionFromPointer(`group:${group.key}`)}
+              >
+                {group.key === "attention:done" ? (
+                  <AttentionSegmentHeader
+                    label={group.label}
+                    // The server count cannot see filters applied here in the browser; drop N rather than mislead.
+                    count={countActiveIssueFilters(viewState, false) > 0 ? null : attentionLists.done.count}
+                    collapsed={!viewState.attentionDoneExpanded}
+                    onToggle={() => updateView({ attentionDoneExpanded: !viewState.attentionDoneExpanded })}
+                  />
+                ) : (
+                  <AttentionSegmentHeader
+                    label={group.label}
+                    count={buildIssueTree(group.items).roots.length}
+                  />
+                )}
+              </div>
+            ) : group.label && (
               // Left inset aligns the header chevron with the nested task
               // chevrons: tasks-list rows sit at pl-1 before their chevron
               // (no unread column), so the band adds no extra left inset.
@@ -2143,8 +2433,17 @@ function StreamlinedIssuesList({
                   remainingRowsToRender -= 1;
 
                   const children = childMap.get(issue.id) ?? [];
-                  const hasChildren = children.length > 0;
-                  const totalDescendants = hasChildren ? countDescendants(issue.id, childMap) : 0;
+                  const childCount = hierarchyChildCount(issue.id);
+                  const hasChildren = children.length > 0 || childCount > 0;
+                  const totalDescendants = hasChildren ? Math.max(countDescendants(issue.id, childMap), childCount) : 0;
+                  // Roots keep their place; only the chevron says their sub-tasks are on the way.
+                  const childrenPending = depth === 0 && !hasChildren && hierarchyChildrenEnabled && hierarchySlow
+                    && !hierarchy.coveredRootIds.has(issue.id);
+                  const childrenPendingIndicator = (
+                    <span data-testid="issue-children-loading" className="inline-flex h-4 w-4 shrink-0 items-center justify-center" aria-label="Loading sub-tasks">
+                      <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />
+                    </span>
+                  );
                   const isExpanded = !viewState.collapsedParents.includes(issue.id);
                   const useDeferredRowRendering = !(hasChildren && isExpanded);
                   const issueProject = issue.projectId ? projectById.get(issue.projectId) ?? null : null;
@@ -2176,9 +2475,14 @@ function StreamlinedIssuesList({
                   const checklistStepNumber = checklistMeta?.stepNumberByIssueId.get(issue.id) ?? null;
                   const unresolvedVisibleBlockers = checklistMeta?.unresolvedVisibleBlockersByIssueId.get(issue.id) ?? [];
                   const checklistRowId = checklistMeta ? `issue-workflow-row-${issue.id}` : undefined;
-                  const doneRowTitleClass = checklistMeta && issue.status === "done"
+                  // Attention sort: closed sub-tasks sink muted, never struck through.
+                  const doneRowTitleClass = (checklistMeta && issue.status === "done")
+                    || (attentionActive && depth > 0 && isClosedIssueStatus(issue.status))
                     ? "text-muted-foreground"
                     : undefined;
+                  const attentionHints = attentionActive && depth === 0
+                    ? renderAttentionHints(issue, liveIssueIds?.has(issue.id) === true)
+                    : null;
                   const visibleBlockerChips = unresolvedVisibleBlockers
                     .map((blockerId) => {
                       const blockerIssue = issueById.get(blockerId);
@@ -2275,6 +2579,7 @@ function StreamlinedIssuesList({
                                 </Badge>
                               )
                             ) : null}
+                            {attentionHints}
                             {isSuccessfulRunHandoffRequired(issue) ? (
                               <Badge variant="outline"
                                 className="ml-1.5 border-amber-400/45 bg-amber-50/60 px-1.5 text-(length:--text-nano) text-amber-700 dark:border-amber-300/35 dark:bg-amber-400/10 dark:text-amber-300"
@@ -2299,7 +2604,7 @@ function StreamlinedIssuesList({
                             >
                               <ChevronRight className={cn("h-3.5 w-3.5 transition-transform", isExpanded && "rotate-90")} />
                             </button>
-                          ) : (
+                          ) : childrenPending ? childrenPendingIndicator : (
                             <span data-slot="task-row-disclosure-spacer" className="h-4 w-4 shrink-0" aria-hidden="true" />
                           )
                         ) : undefined}
@@ -2344,6 +2649,8 @@ function StreamlinedIssuesList({
                               >
                                 <ChevronRight className={cn("h-3.5 w-3.5 transition-transform", isExpanded && "rotate-90")} />
                               </button>
+                            ) : childrenPending ? (
+                              <span className="hidden sm:inline-flex">{childrenPendingIndicator}</span>
                             ) : (
                               <span className="hidden w-4 shrink-0 sm:block" />
                             )}
@@ -2414,9 +2721,12 @@ function StreamlinedIssuesList({
                   );
                 };
 
-                const separatorField = viewState.showDateGroupSeparators
-                  ? issueDateSeparatorField(viewState)
-                  : null;
+                // Attention segments keep date separators only inside Done (PEN-708).
+                const separatorField = !viewState.showDateGroupSeparators
+                  ? null
+                  : attentionActive
+                    ? (group.key === "attention:done" ? "updatedAt" : null)
+                    : issueDateSeparatorField(viewState);
                 const separatorNow = new Date();
                 const nodes: ReactNode[] = [];
                 let previousDateGroup: TaskDateGroup | null = null;
@@ -2457,13 +2767,51 @@ function StreamlinedIssuesList({
                   }
                   nodes.push(node);
                   if (!viewState.collapsedParents.includes(issue.id)) {
-                    for (const child of childMap.get(issue.id) ?? []) {
+                    const children = childMap.get(issue.id) ?? [];
+                    const { shown, foldedCount } = attentionActive
+                      ? foldClosedChildren(children, unfoldedClosedChildParents.has(issue.id))
+                      : { shown: children, foldedCount: 0 };
+                    for (const child of shown) {
                       appendIssueRow(child, depth + 1);
+                    }
+                    if (foldedCount > 0 && remainingRowsToRender > 0) {
+                      nodes.push(
+                        <button
+                          key={`closed-children-${issue.id}`}
+                          type="button"
+                          data-testid="issue-attention-closed-children"
+                          className="flex min-h-9 w-full items-center text-left text-xs text-muted-foreground hover:text-foreground"
+                          style={{ paddingLeft: (depth + 1) * 20 + 28 }}
+                          onClick={() => setUnfoldedClosedChildParents((current) => new Set(current).add(issue.id))}
+                        >
+                          + {foldedCount} 个已完成子单
+                        </button>,
+                      );
                     }
                   }
                 };
                 for (const issue of roots) {
                   appendIssueRow(issue, 0);
+                }
+                if (attentionActive && group.key === "attention:done") {
+                  const done = attentionLists.done;
+                  if (done.isLoading) {
+                    nodes.push(
+                      <p key="attention-done-loading" className="px-3 py-2 text-xs text-muted-foreground sm:pl-0">Loading…</p>,
+                    );
+                  } else if (done.hasMore) {
+                    nodes.push(
+                      <button
+                        key="attention-done-more"
+                        type="button"
+                        data-testid="issue-attention-done-more"
+                        className="min-h-11 w-full px-3 text-left text-xs text-muted-foreground hover:text-foreground sm:pl-0"
+                        onClick={done.loadMore}
+                      >
+                        加载更多已完成
+                      </button>,
+                    );
+                  }
                 }
                 return nodes;
               })()}
@@ -2471,10 +2819,10 @@ function StreamlinedIssuesList({
           </Collapsible>
           );
           })}
-          {(remainingIssueRowCount > 0 || hasMoreHierarchyRows || hasMoreIssues || isLoadingMoreIssues) && (
+          {(remainingIssueRowCount > 0 || listHasMoreIssues || listIsLoadingMoreIssues) && (
             <div className="py-2" data-testid="issues-load-more-sentinel">
               <p className="text-xs text-muted-foreground">
-                {isLoadingMoreIssues || (hierarchyEnabled && hierarchy.isFetching)
+                {listIsLoadingMoreIssues
                   ? "Loading more tasks..."
                   : remainingIssueRowCount > 0
                     ? `Rendering ${Math.min(renderedIssueRowLimit, visibleListRowCount)} of ${visibleListRowCount} tasks`

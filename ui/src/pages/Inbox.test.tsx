@@ -34,6 +34,7 @@ const apiMocks = vi.hoisted(() => ({
   dashboardSummary: vi.fn(),
   executionWorkspaceSummaries: vi.fn(),
   issuesList: vi.fn(),
+  needsMeList: vi.fn(),
   issuesCount: vi.fn(),
   issueLabels: vi.fn(),
   retryTask: vi.fn(),
@@ -77,7 +78,9 @@ vi.mock("../api/execution-workspaces", () => ({
 vi.mock("../api/issues", () => ({
   issuesApi: {
     list: apiMocks.issuesList,
-    listCompact: apiMocks.issuesList,
+    // "Needs me" (PEN-698) is its own query; it has dedicated tests below.
+    listCompact: (companyId: string, filters?: { needsUserId?: string }) =>
+      filters?.needsUserId ? apiMocks.needsMeList(companyId, filters) : apiMocks.issuesList(companyId, filters),
     count: apiMocks.issuesCount,
     listLabels: apiMocks.issueLabels,
     retryTask: apiMocks.retryTask,
@@ -365,6 +368,7 @@ function resetInboxApiMocks() {
   });
   apiMocks.executionWorkspaceSummaries.mockResolvedValue([]);
   apiMocks.issuesList.mockResolvedValue([]);
+  apiMocks.needsMeList.mockResolvedValue([]);
   apiMocks.issuesCount.mockResolvedValue({ count: 0 });
   apiMocks.issueLabels.mockResolvedValue([]);
   apiMocks.retryTask.mockReset().mockResolvedValue({ accepted: true, requestId: "retry-intent", presentation: null });
@@ -479,6 +483,32 @@ describe("Inbox toolbar", () => {
     expect(issueLink?.parentElement?.textContent).toContain("PAP-1904");
 
     act(() => root.unmount());
+  });
+
+  it("shows Needs me above Mine without repeating its rows (PEN-698)", async () => {
+    routerMock.location.pathname = "/inbox/mine";
+    const waiting = createIssue({ id: "waiting-row", identifier: "PAP-698", title: "Card waits on me", status: "in_review" });
+    const other = createIssue({ id: "other-row", identifier: "PAP-699", title: "Ordinary mine row" });
+    apiMocks.issuesList.mockResolvedValue([waiting, other]);
+    apiMocks.needsMeList.mockResolvedValue([waiting]);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: 0 } } });
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<QueryClientProvider client={client}><Inbox /></QueryClientProvider>));
+      await vi.waitFor(() => expect(container.textContent).toContain("Needs me · 1"));
+      expect(apiMocks.needsMeList).toHaveBeenCalledWith("company-1", expect.objectContaining({ needsUserId: "me" }));
+      const text = container.textContent ?? "";
+      // Each row renders its title the same number of times; a repeat in Mine would double it.
+      expect(text.split(waiting.title).length).toBe(text.split(other.title).length);
+      expect(text.indexOf("Needs me · 1")).toBeLessThan(text.indexOf(waiting.title));
+      expect(text.indexOf(waiting.title)).toBeLessThan(text.indexOf(other.title));
+      const header = Array.from(container.querySelectorAll("button[aria-expanded]"))
+        .find((button) => button.textContent?.includes("Needs me"));
+      expect(header?.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      act(() => root.unmount());
+      client.clear();
+    }
   });
 
   it("collapses labeled scans and restores them with the persisted scan toggle", async () => {

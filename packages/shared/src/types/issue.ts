@@ -581,6 +581,24 @@ export interface IssueBlockedInboxAction {
   detail: string | null;
 }
 
+/**
+ * Tasks "attention" sort (PEN-699 §2): what a root task's readable subtree,
+ * itself included, holds for the viewing user. `segment` is the most urgent
+ * of needs_me > unread > active > todo > done.
+ */
+export interface IssueSubtreeAttention {
+  segment: "needs_me" | "unread" | "active" | "todo" | "done";
+  /** In `active` only because something is blocked on someone else: sorts last there. */
+  waitingOnOthers: boolean;
+  needsMe: number;
+  unread: number;
+  active: number;
+  blocked: number;
+  todo: number;
+  descendantTotal: number;
+  descendantClosed: number;
+}
+
 export interface IssueBlockedInboxAttention {
   kind: IssueInboxAttentionKind;
   state: IssueBlockedInboxState;
@@ -965,6 +983,8 @@ export interface Issue {
   isUnreadForMe?: boolean;
   /** A pending card on this task is addressed to the Mine user. */
   hasPendingRequestForMe?: boolean;
+  /** Tasks attention sort: present when the list asked for it (PEN-708). */
+  subtreeAttention?: IssueSubtreeAttention;
   archivedAt?: Date | null;
   archivedByActorType?: "user" | "agent" | null;
   archivedByAgentId?: string | null;
@@ -1027,6 +1047,8 @@ export type CompactIssue = Pick<
   isUnreadForMe?: boolean;
   /** A pending card on this task is addressed to the Mine user. */
   hasPendingRequestForMe?: boolean;
+  /** Tasks attention sort: present when the list asked for it (PEN-708). */
+  subtreeAttention?: IssueSubtreeAttention;
   archivedAt?: Date | null;
   archivedByActorType?: "user" | "agent" | null;
   archivedByAgentId?: string | null;

@@ -5,7 +5,7 @@ import { readNativeMonitorSource } from "./native-runtime/native-monitor-deliver
 import { readNativeContinuationSource } from "./native-runtime/native-continuation-delivery.js";
 import { assertNoCaseHandoffMutation, cancelCaseHandoffsForIssue, completeTerminalCaseHandoffsForIssue } from "./heartbeat/case-handoff-lifecycle.js";
 import { measureRunPhase } from "./execution-preparation-timing.js";
-import { automaticReadRecoveryCleanupCondition, directHumanCommentCondition, humanCreatedIssueCondition, pendingUserRequestCondition, touchedByUserCondition } from "./issue-participation.js";
+import { automaticReadRecoveryCleanupCondition, awaitingUserReviewCondition, directHumanCommentCondition, humanCreatedIssueCondition, needsUserCondition, pendingUserRequestCondition, touchedByUserCondition } from "./issue-participation.js";
 import { resolveProjectDefaultWorkspaceId } from "./project-default-workspace.js";
 import { type AuthorizationActor, executionWorkspaceReadSqlCondition, projectReadSqlCondition } from "./authorization.js";
 import { assertExecutionWorkspaceRecordAccess, assertTaskWorkspaceSourceProjectAccess } from "./task-workspace-access.js";
@@ -25,7 +25,7 @@ import { documentService } from "./documents.js";
 import { parseTaskSearch, taskSearchCtes, taskSearchScore } from "./task-search.js";
 import { createdFromIssueCondition } from "./issue-creation-origin.js";
 import { executionProjectionsForRuns } from "./execution-projection.js";
-import type { ExecutionProjection } from "@paperclipai/shared";
+import type { ExecutionProjection, IssueSubtreeAttention } from "@paperclipai/shared";
 import { Buffer } from "node:buffer";
 import { isDeepStrictEqual } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
@@ -212,6 +212,7 @@ import {
   type IssueLivenessFinding,
 } from "./recovery/issue-graph-liveness.js";
 import { visibleIssueCondition } from "./issue-visibility.js";
+import { ISSUE_HIERARCHY_CONTEXT_MAX_ROWS } from "./issue-hierarchy-context-limits.js";
 import { finalizeStatusCardsForStalledGeneration } from "./status-card-finalization.js";
 import { finalizeSummarySlotsForTerminalIssue } from "./summary-slot-finalization.js";
 import {
@@ -1852,12 +1853,31 @@ export interface IssueFilters {
   touchedByUserId?: string;
   inboxArchivedByUserId?: string;
   unreadForUserId?: string;
+  /** Inbox "Needs me": answerable cards and reviews waiting on this user. */
+  needsUserId?: string;
   /** Hide issues this user marked as seen (已看完) with no newer activity. */
   hideSeenForUserId?: string;
+  /**
+   * Tasks "attention" sort (PEN-708): fill the unread / needs-me fields for
+   * this user without filtering by them, and without lifting any list filter.
+   */
+  statsUserId?: string;
+  /**
+   * Keep rows whose readable subtree (the row and its sub-tasks) still has an
+   * open task, or with `statsUserId` an unread / needs-me one (`true`), or has
+   * none of those (`false`).
+   */
+  subtreeOpen?: boolean;
+  /** Only tasks shown as tree roots: no parent, or a parent the list would not show. */
+  rootsOnly?: boolean;
+  /** Attach `subtreeAttention` per row (needs `statsUserId`). */
+  includeSubtreeAttention?: boolean;
   projectId?: string;
   workspaceId?: string;
   executionWorkspaceId?: string;
   parentId?: string;
+  /** Restrict to these ids; an empty array matches nothing. */
+  ids?: string[];
   descendantOf?: string;
   createdFromIssueId?: string;
   labelId?: string;
@@ -1879,8 +1899,11 @@ export interface IssueFilters {
   q?: string;
   limit?: number;
   offset?: number;
-  sortField?: "updated" | "id";
+  /** `updatedAt` orders by (updatedAt, id) only, so it can page by keyset. */
+  sortField?: "updated" | "updatedAt" | "id";
   afterId?: string;
+  /** With `sortField: "updatedAt"` descending: the (updatedAt, afterId) cursor. */
+  afterUpdatedAt?: string;
   sortDir?: "asc" | "desc";
   /** ISO 8601 timestamp — only return issues with updatedAt strictly after this value. */
   updatedSince?: string;
@@ -2996,21 +3019,6 @@ function otherHumanCommentCondition(userId: string) {
   )`;
 }
 
-// The review stage currently waits on this user (an execution-policy reviewer
-// or approver), or the task sits in review assigned to them.
-function awaitingUserReviewCondition(userId: string) {
-  return sql<boolean>`(
-    ${issues.status} = 'in_review'
-    AND (
-      ${issues.assigneeUserId} = ${userId}
-      OR (
-        ${issues.executionState}->'currentParticipant'->>'type' = 'user'
-        AND ${issues.executionState}->'currentParticipant'->>'userId' = ${userId}
-      )
-    )
-  )`;
-}
-
 /**
  * Mine participation: the shared touch rules plus the two routes the inbox
  * needs on top of them — being the reviewer the task waits on, and being
@@ -3400,6 +3408,12 @@ function baseIssueListOrderBy(
   },
 ): SQL[] {
   if (sortField === "id") return [sortDir === "desc" ? desc(issues.id) : asc(issues.id)];
+  if (sortField === "updatedAt") {
+    // Millisecond precision matches the cursor a client can send back.
+    return sortDir === "asc"
+      ? [asc(issueUpdatedAtMillisExpr()), asc(issues.id)]
+      : [desc(issueUpdatedAtMillisExpr()), desc(issues.id)];
+  }
   const canonicalLastActivityAt = issueCanonicalLastActivityAtExpr(companyId);
   if (sortField === "updated") {
     const activityOrder =
@@ -6506,6 +6520,307 @@ function creationVisibilityCondition(companyId: string, filters?: IssueFilters) 
     : humanCreatedIssueCondition();
 }
 
+const ISSUE_HIERARCHY_CONTEXT_MAX_DEPTH = 32;
+
+function issueUpdatedAtMillisExpr() {
+  return sql`date_trunc('milliseconds', ${issues.updatedAt})`;
+}
+
+/**
+ * A node the task tree may show: the sub-task list's own filters plus the
+ * reader's access. Hierarchy context, subtree conditions and subtree attention
+ * all walk through this one gate, so an unreadable node ends every walk.
+ */
+function issueTreeNodeCondition(companyId: string, readCondition?: SQL<boolean>) {
+  return and(
+    eq(issues.companyId, companyId),
+    visibleIssueCondition(),
+    isNull(issues.conversationAgentId),
+    nonIdleSlackIssueCondition(),
+    nonPluginOperationIssueCondition(),
+    ...(readCondition ? [readCondition] : []),
+  )!;
+}
+
+/** Wants attention by itself: not closed, or unread / waiting on the user. */
+function issueAttentionSeedCondition(companyId: string, userId?: string) {
+  const open = sql<boolean>`${issues.status} NOT IN ('done', 'cancelled')`;
+  if (!userId) return open;
+  return sql<boolean>`(
+    ${open}
+    OR ${unreadForUserCondition(companyId, userId)}
+    OR ${needsUserCondition(companyId, userId)}
+  )`;
+}
+
+/**
+ * Rows whose readable subtree holds a node that wants attention. Walks up from
+ * every such node through readable parents only, so an unreadable sub-task
+ * never lifts the task above it.
+ */
+function subtreeOpenCondition(
+  companyId: string,
+  open: boolean,
+  readCondition: SQL<boolean> | undefined,
+  userId?: string,
+) {
+  const nodeCondition = issueTreeNodeCondition(companyId, readCondition);
+  const openIds = sql`(
+    WITH RECURSIVE open_up(id, parent_id, depth) AS (
+      SELECT ${issues.id}, ${issues.parentId}, 0
+      FROM ${issues}
+      WHERE ${nodeCondition} AND ${issueAttentionSeedCondition(companyId, userId)}
+      UNION
+      SELECT ${issues.id}, ${issues.parentId}, open_up.depth + 1
+      FROM ${issues}
+      JOIN open_up ON ${issues.id} = open_up.parent_id
+      WHERE ${nodeCondition} AND open_up.depth < ${ISSUE_HIERARCHY_CONTEXT_MAX_DEPTH}
+    )
+    SELECT id FROM open_up
+  )`;
+  return open
+    ? sql<boolean>`${issues.id} IN ${openIds}`
+    : sql<boolean>`${issues.id} NOT IN ${openIds}`;
+}
+
+/**
+ * Whether a row could appear in this list at all, judged on the list's own
+ * membership filters (tree gate, creation visibility, participant, workspace,
+ * project, assignee). Status, cursor and 已看完 are left out on purpose: a
+ * parent hidden as seen still takes its sub-tasks with it.
+ */
+function listMembershipCondition(companyId: string, filters: IssueFilters): SQL {
+  const conditions: SQL[] = [issueTreeNodeCondition(companyId, filters.readCondition)];
+  const creationCondition = creationVisibilityCondition(companyId, filters);
+  if (creationCondition) conditions.push(creationCondition);
+  if (filters.participantAgentId) {
+    conditions.push(participatedByAgentCondition(companyId, filters.participantAgentId));
+  }
+  if (filters.workspaceId) {
+    conditions.push(or(
+      eq(issues.executionWorkspaceId, filters.workspaceId),
+      eq(issues.projectWorkspaceId, filters.workspaceId),
+    )!);
+  }
+  if (filters.projectId) conditions.push(eq(issues.projectId, filters.projectId));
+  if (filters.assigneeUserId) conditions.push(eq(issues.assigneeUserId, filters.assigneeUserId));
+  const assigneeAgentFilter = parseIssueAssigneeAgentFilter(filters.assigneeAgentId);
+  if (assigneeAgentFilter === null) conditions.push(isNull(issues.assigneeAgentId));
+  else if (assigneeAgentFilter) conditions.push(eq(issues.assigneeAgentId, assigneeAgentFilter));
+  return and(...conditions)!;
+}
+
+/**
+ * Drawn as a root: no parent, or a parent this same list would not show.
+ * Otherwise a sub-task under a filtered-out parent (e.g. an agent-created one
+ * while those are hidden) would be neither a root nor under one, and vanish.
+ */
+function treeRootCondition(companyId: string, filters: IssueFilters) {
+  return sql<boolean>`(
+    ${issues.parentId} IS NULL
+    OR ${issues.parentId} NOT IN (SELECT ${issues.id} FROM ${issues} WHERE ${listMembershipCondition(companyId, filters)})
+  )`;
+}
+
+/** `subtreeOpen` / `rootsOnly` list conditions, shared by list and count. */
+function attentionTreeConditions(companyId: string, filters?: IssueFilters): SQL<boolean>[] {
+  const conditions: SQL<boolean>[] = [];
+  if (filters?.rootsOnly) conditions.push(treeRootCondition(companyId, filters));
+  if (filters?.subtreeOpen !== undefined) {
+    conditions.push(subtreeOpenCondition(
+      companyId,
+      filters.subtreeOpen,
+      filters.readCondition,
+      filters.statsUserId?.trim() || undefined,
+    ));
+  }
+  return conditions;
+}
+
+export type IssueAttentionSegment = IssueSubtreeAttention["segment"];
+
+/** The Tasks attention segment for a subtree's counts (PEN-699 §2). */
+export function issueAttentionSegment(
+  counts: Pick<IssueSubtreeAttention, "needsMe" | "unread" | "active" | "blocked" | "todo">,
+): Pick<IssueSubtreeAttention, "segment" | "waitingOnOthers"> {
+  if (counts.needsMe > 0) return { segment: "needs_me", waitingOnOthers: false };
+  if (counts.unread > 0) return { segment: "unread", waitingOnOthers: false };
+  if (counts.active > 0) return { segment: "active", waitingOnOthers: false };
+  // Blocked on someone else still counts as in flight, at the end of that segment.
+  if (counts.blocked > 0) return { segment: "active", waitingOnOthers: true };
+  if (counts.todo > 0) return { segment: "todo", waitingOnOthers: false };
+  return { segment: "done", waitingOnOthers: false };
+}
+
+/**
+ * Per root: what its readable subtree (root included) holds, for the Tasks
+ * attention segments and the parent row's progress and reason summary.
+ */
+async function subtreeAttentionForRoots(
+  dbOrTx: any,
+  companyId: string,
+  rootIds: string[],
+  userId: string,
+  readCondition: SQL<boolean> | undefined,
+): Promise<Map<string, IssueSubtreeAttention>> {
+  const result = new Map<string, IssueSubtreeAttention>();
+  if (rootIds.length === 0) return result;
+  const nodeCondition = issueTreeNodeCondition(companyId, readCondition);
+  const rootList = sql.join(rootIds.map((id) => sql`${id}::uuid`), sql`, `);
+  const raw = await dbOrTx.execute(sql`
+    WITH RECURSIVE subtree(root_id, id, depth) AS (
+      SELECT ${issues.id}, ${issues.id}, 0
+      FROM ${issues}
+      WHERE ${issues.id} IN (${rootList})
+      UNION
+      SELECT subtree.root_id, ${issues.id}, subtree.depth + 1
+      FROM ${issues}
+      JOIN subtree ON ${issues.parentId} = subtree.id
+      WHERE ${nodeCondition} AND subtree.depth < ${ISSUE_HIERARCHY_CONTEXT_MAX_DEPTH}
+    ),
+    nodes AS (
+      SELECT DISTINCT ON (root_id, id) root_id, id, depth FROM subtree ORDER BY root_id, id, depth
+    )
+    SELECT
+      nodes.root_id::text AS "rootId",
+      count(*) FILTER (WHERE nodes.depth > 0)::int AS "descendantTotal",
+      count(*) FILTER (WHERE nodes.depth > 0 AND ${issues.status} IN ('done', 'cancelled'))::int AS "descendantClosed",
+      count(*) FILTER (WHERE ${needsUserCondition(companyId, userId)})::int AS "needsMe",
+      count(*) FILTER (WHERE ${unreadForUserCondition(companyId, userId)})::int AS "unread",
+      count(*) FILTER (WHERE ${issues.status} IN ('in_progress', 'in_review'))::int AS "active",
+      count(*) FILTER (WHERE ${issues.status} = 'blocked')::int AS "blocked",
+      count(*) FILTER (WHERE ${issues.status} IN ('todo', 'backlog'))::int AS "todo"
+    FROM nodes
+    JOIN ${issues} ON ${issues.id} = nodes.id
+    GROUP BY nodes.root_id
+  `);
+  for (const row of (raw.rows ?? raw) as Array<Record<string, unknown>>) {
+    const counts = {
+      descendantTotal: Number(row.descendantTotal ?? 0),
+      descendantClosed: Number(row.descendantClosed ?? 0),
+      needsMe: Number(row.needsMe ?? 0),
+      unread: Number(row.unread ?? 0),
+      active: Number(row.active ?? 0),
+      blocked: Number(row.blocked ?? 0),
+      todo: Number(row.todo ?? 0),
+    };
+    result.set(String(row.rootId), { ...counts, ...issueAttentionSegment(counts) });
+  }
+  return result;
+}
+
+export type IssueHierarchyContextIds = {
+  ancestorIds: string[];
+  descendantIds: string[];
+  childCountByParentId: Record<string, number>;
+  truncated: boolean;
+};
+
+/**
+ * Ancestors and descendants of `rootIds` that the sub-task list would show.
+ * Every node, anchors included, must pass the same visibility and read
+ * filters; an unreadable node ends the walk in both directions so nothing
+ * beneath it can surface detached from its parent.
+ */
+async function issueHierarchyContextIds(
+  dbOrTx: any,
+  companyId: string,
+  input: {
+    rootIds: string[];
+    collapsedParentIds: string[];
+    includeDescendants: boolean;
+    readCondition?: SQL<boolean>;
+  },
+): Promise<IssueHierarchyContextIds> {
+  const empty = { ancestorIds: [], descendantIds: [], childCountByParentId: {}, truncated: false };
+  const rootIds = [...new Set(input.rootIds.filter(isUuidLike))];
+  if (rootIds.length === 0) return empty;
+  const nodeCondition = issueTreeNodeCondition(companyId, input.readCondition);
+  const anchorRows: Array<{ id: string }> = await dbOrTx
+    .select({ id: issues.id })
+    .from(issues)
+    .where(and(inArray(issues.id, rootIds), nodeCondition));
+  const anchorIds = anchorRows.map((row) => row.id);
+  if (anchorIds.length === 0) return empty;
+  const anchorList = sql.join(anchorIds.map((id) => sql`${id}::uuid`), sql`, `);
+  const maxDepth = ISSUE_HIERARCHY_CONTEXT_MAX_DEPTH;
+
+  const ancestorResult = await dbOrTx.execute(sql`
+    WITH RECURSIVE ancestors(id, parent_id, depth) AS (
+      SELECT ${issues.id}, ${issues.parentId}, 0
+      FROM ${issues}
+      WHERE ${issues.id} IN (${anchorList})
+      UNION
+      SELECT ${issues.id}, ${issues.parentId}, ancestors.depth + 1
+      FROM ${issues}
+      JOIN ancestors ON ${issues.id} = ancestors.parent_id
+      WHERE ${nodeCondition} AND ancestors.depth < ${maxDepth}
+    )
+    SELECT id::text AS id, MIN(depth) AS depth FROM ancestors
+    WHERE id NOT IN (${anchorList})
+    GROUP BY id
+    ORDER BY MIN(depth), id
+    LIMIT ${ISSUE_HIERARCHY_CONTEXT_MAX_ROWS + 1}
+  `);
+  const ancestorIds = (ancestorResult.rows ?? ancestorResult).map((row: { id: string }) => row.id) as string[];
+  let truncated = ancestorIds.length > ISSUE_HIERARCHY_CONTEXT_MAX_ROWS;
+  ancestorIds.splice(ISSUE_HIERARCHY_CONTEXT_MAX_ROWS);
+
+  const collapsed = new Set(input.collapsedParentIds.filter(isUuidLike));
+  const descendantIds: string[] = [];
+  const remaining = ISSUE_HIERARCHY_CONTEXT_MAX_ROWS - ancestorIds.length;
+  if (input.includeDescendants && remaining > 0) {
+    const expandedAnchors = anchorIds.filter((id) => !collapsed.has(id));
+    if (expandedAnchors.length > 0) {
+      const expandedList = sql.join(expandedAnchors.map((id) => sql`${id}::uuid`), sql`, `);
+      // Collapsed parents stay in the result but are not walked into.
+      const notCollapsed = collapsed.size > 0
+        ? sql`descendants.id NOT IN (${sql.join([...collapsed].map((id) => sql`${id}::uuid`), sql`, `)})`
+        : sql`true`;
+      const descendantResult = await dbOrTx.execute(sql`
+        WITH RECURSIVE descendants(id, depth) AS (
+          SELECT ${issues.id}, 1
+          FROM ${issues}
+          WHERE ${issues.parentId} IN (${expandedList}) AND ${nodeCondition}
+          UNION
+          SELECT ${issues.id}, descendants.depth + 1
+          FROM ${issues}
+          JOIN descendants ON ${issues.parentId} = descendants.id
+          WHERE ${nodeCondition} AND ${notCollapsed} AND descendants.depth < ${maxDepth}
+        )
+        SELECT id::text AS id, MIN(depth) AS depth FROM descendants
+        WHERE id NOT IN (${anchorList})
+        GROUP BY id
+        ORDER BY MIN(depth), id
+        LIMIT ${remaining + 1}
+      `);
+      // Breadth-first order keeps every kept row's parent inside the cut.
+      for (const row of (descendantResult.rows ?? descendantResult) as Array<{ id: string }>) descendantIds.push(row.id);
+      if (descendantIds.length > remaining) {
+        truncated = true;
+        descendantIds.splice(remaining);
+      }
+    }
+  } else if (input.includeDescendants) {
+    truncated = true;
+  }
+
+  const childCountByParentId: Record<string, number> = {};
+  if (input.includeDescendants) {
+    const inTree = new Set([...anchorIds, ...descendantIds]);
+    const countedParents = [...collapsed].filter((id) => inTree.has(id));
+    if (countedParents.length > 0) {
+      const countRows: Array<{ parentId: string | null; count: number }> = await dbOrTx
+        .select({ parentId: issues.parentId, count: sql<number>`count(*)::int` })
+        .from(issues)
+        .where(and(inArray(issues.parentId, countedParents), nodeCondition))
+        .groupBy(issues.parentId);
+      for (const row of countRows) if (row.parentId) childCountByParentId[row.parentId] = Number(row.count);
+    }
+  }
+  return { ancestorIds, descendantIds, childCountByParentId, truncated };
+}
+
 async function blockedInboxIssueConditions(
   dbOrTx: any,
   companyId: string,
@@ -8252,15 +8567,30 @@ export function issueService(db: Db) {
     clearCheckoutRunIfTerminal,
     addStopRelayCommentIfNeeded,
 
+    hierarchyContextIds: (
+      companyId: string,
+      input: Parameters<typeof issueHierarchyContextIds>[2],
+    ) => issueHierarchyContextIds(db, companyId, input),
+
     list: async (companyId: string, filters?: IssueFilters) => {
       if (filters?.sortField === "id" && filters.attention) {
         throw unprocessable("ID ordering is not supported for blocked attention lists");
       }
-      if (filters?.afterId !== undefined && (
-        !isUuidLike(filters.afterId) || filters.sortField !== "id" ||
-        filters.sortDir !== "asc" || (filters.offset ?? 0) !== 0
+      const updatedAtKeyset = filters?.sortField === "updatedAt";
+      if (filters?.afterUpdatedAt !== undefined && (
+        !updatedAtKeyset || filters.sortDir !== "desc" || filters.afterId === undefined ||
+        !Number.isFinite(new Date(filters.afterUpdatedAt).getTime())
       )) {
-        throw unprocessable("afterId requires a UUID, ascending ID order and no offset");
+        throw unprocessable("afterUpdatedAt requires a timestamp, afterId and descending updatedAt order");
+      }
+      if (filters?.afterId !== undefined && (
+        !isUuidLike(filters.afterId) ||
+        (updatedAtKeyset
+          ? filters.sortDir !== "desc" || filters.afterUpdatedAt === undefined
+          : filters.sortField !== "id" || filters.sortDir !== "asc") ||
+        (filters.offset ?? 0) !== 0
+      )) {
+        throw unprocessable("afterId requires a UUID, ascending ID order (or an updatedAt cursor) and no offset");
       }
       if (filters?.attention === "blocked") {
         return listBlockedInboxIssues(db, companyId, {
@@ -8276,14 +8606,20 @@ export function issueService(db: Db) {
       ];
       if (!filters?.q?.trim()) {
         conditions.push(isNull(issues.conversationAgentId));
-        if (!filters?.touchedByUserId && !filters?.unreadForUserId && !filters?.inboxArchivedByUserId) {
+        if (!filters?.touchedByUserId && !filters?.unreadForUserId && !filters?.inboxArchivedByUserId && !filters?.needsUserId) {
           conditions.push(nonIdleSlackIssueCondition());
         }
       }
-      if (filters?.afterId) conditions.push(gt(issues.id, filters.afterId));
+      if (filters?.afterId && updatedAtKeyset) {
+        const cursorAt = new Date(filters.afterUpdatedAt!).toISOString();
+        conditions.push(sql<boolean>`(${issueUpdatedAtMillisExpr()}, ${issues.id}) < (${cursorAt}::timestamptz, ${filters.afterId}::uuid)`);
+      } else if (filters?.afterId) {
+        conditions.push(gt(issues.id, filters.afterId));
+      }
       if (filters?.readCondition) conditions.push(filters.readCondition);
       const creationCondition = creationVisibilityCondition(companyId, filters);
       if (creationCondition) conditions.push(creationCondition);
+      conditions.push(...attentionTreeConditions(companyId, filters));
       const assigneeAgentFilter = parseIssueAssigneeAgentFilter(
         filters?.assigneeAgentId,
       );
@@ -8300,8 +8636,10 @@ export function issueService(db: Db) {
       const inboxArchivedByUserId =
         filters?.inboxArchivedByUserId?.trim() || undefined;
       const unreadForUserId = filters?.unreadForUserId?.trim() || undefined;
+      const needsUserId = filters?.needsUserId?.trim() || undefined;
+      const statsUserId = filters?.statsUserId?.trim() || undefined;
       const contextUserId =
-        unreadForUserId ?? touchedByUserId ?? inboxArchivedByUserId;
+        unreadForUserId ?? touchedByUserId ?? inboxArchivedByUserId ?? needsUserId ?? statsUserId;
       const includeBlockedBy = filters?.includeBlockedBy === true;
       const includeBlockedInboxAttention =
         filters?.includeBlockedInboxAttention === true;
@@ -8366,6 +8704,9 @@ export function issueService(db: Db) {
       if (unreadForUserId) {
         conditions.push(unreadForUserCondition(companyId, unreadForUserId));
       }
+      if (needsUserId) {
+        conditions.push(needsUserCondition(companyId, needsUserId));
+      }
       if (filters?.hideSeenForUserId) {
         conditions.push(
           notSeenByUserCondition(companyId, filters.hideSeenForUserId),
@@ -8388,6 +8729,10 @@ export function issueService(db: Db) {
       }
       if (filters?.parentId)
         conditions.push(eq(issues.parentId, filters.parentId));
+      if (filters?.ids) {
+        if (filters.ids.length === 0) return [];
+        conditions.push(inArray(issues.id, filters.ids));
+      }
       if (filters?.originKind)
         conditions.push(eq(issues.originKind, filters.originKind));
       if (filters?.originKindPrefix)
@@ -8567,6 +8912,9 @@ export function issueService(db: Db) {
       const readByIssueId = new Map(
         readRows.map((row) => [row.issueId, row.myLastReadAt]),
       );
+      const subtreeAttentionByIssueId = filters?.includeSubtreeAttention
+        ? await subtreeAttentionForRoots(db, companyId, issueIds, contextUserId, filters.readCondition)
+        : null;
 
       return withRuns.map((row) => {
         const activity = lastActivityByIssueId.get(row.id);
@@ -8605,6 +8953,9 @@ export function issueService(db: Db) {
             : {}),
           hasPendingRequestForMe:
             statsByIssueId.get(row.id)?.hasPendingRequestForMe ?? false,
+          ...(subtreeAttentionByIssueId?.has(row.id)
+            ? { subtreeAttention: subtreeAttentionByIssueId.get(row.id) }
+            : {}),
           ...deriveIssueUserContext(row, contextUserId, {
             isUnreadForMe: statsByIssueId.get(row.id)?.isUnreadForMe ?? false,
             myLastCommentAt:
@@ -8679,6 +9030,13 @@ export function issueService(db: Db) {
       }
       if (!shouldIncludePluginOperationIssues(filters))
         conditions.push(nonPluginOperationIssueCondition());
+      if (filters?.participantAgentId) {
+        conditions.push(participatedByAgentCondition(companyId, filters.participantAgentId));
+      }
+      if (filters?.hideSeenForUserId) {
+        conditions.push(notSeenByUserCondition(companyId, filters.hideSeenForUserId));
+      }
+      conditions.push(...attentionTreeConditions(companyId, filters));
       const [row] = await db
         .select({ count: sql<number>`count(*)` })
         .from(issues)

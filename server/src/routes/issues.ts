@@ -302,6 +302,10 @@ import { decisionTrainingService } from "../services/decision-training.js";
 import { feedbackService } from "../services/feedback.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
 import {
+  ISSUE_HIERARCHY_CONTEXT_MAX_ROOTS,
+  ISSUE_HIERARCHY_CONTEXT_MAX_ROWS,
+} from "../services/issue-hierarchy-context-limits.js";
+import {
   ISSUE_BLOCKER_DIAGNOSTICS_MAX_BLOCKERS,
   ISSUE_WAKE_DIAGNOSTICS_LOOKBACK_DAYS,
   ISSUE_WAKE_DIAGNOSTICS_MAX_ACTIVITY_RECORDS,
@@ -429,6 +433,11 @@ const inboxArchiveBodySchema = z
 }).strict().default({});
 const externalObjectSummariesSchema = z.object({
   issueIds: z.array(z.string().uuid()).max(1000),
+}).strict();
+const issueHierarchyContextSchema = z.object({
+  rootIds: z.array(z.string()).max(ISSUE_HIERARCHY_CONTEXT_MAX_ROOTS),
+  collapsedParentIds: z.array(z.string()).max(ISSUE_HIERARCHY_CONTEXT_MAX_ROWS).default([]),
+  includeDescendants: z.boolean().default(true),
 }).strict();
 const revokeIssueAccessGrantSchema = z.object({}).strict().default({});
 const createIssueAccessGrantSchema = z.object({
@@ -2963,6 +2972,7 @@ function toCompactIssue(issue: any): CompactIssue {
     ...(issue.hasPendingRequestForMe !== undefined
       ? { hasPendingRequestForMe: issue.hasPendingRequestForMe }
       : {}),
+    ...(issue.subtreeAttention ? { subtreeAttention: issue.subtreeAttention } : {}),
     activeRecoveryAction: issue.activeRecoveryAction ?? null,
     interruption: issue.interruption ?? null,
     successfulRunHandoff: issue.successfulRunHandoff ?? null,
@@ -4468,6 +4478,102 @@ export function issueRoutes(
     return null;
   }
 
+  /**
+   * Tasks attention sort params (PEN-708), shared by list and count.
+   * `contextUserId` accepts only `me` from a signed-in board user. It fills
+   * unread / needs-me fields and never filters, so it is kept apart from the
+   * touched / unread / archived user filters that lift the idle-Slack filter.
+   */
+  function parseIssueAttentionTreeQuery(req: Request):
+    | { filters: Pick<IssueFilters, "statsUserId" | "subtreeOpen" | "rootsOnly" | "includeSubtreeAttention"> }
+    | { status: number; error: string } {
+    const rawContextUserId = req.query.contextUserId;
+    let statsUserId: string | undefined;
+    if (rawContextUserId !== undefined) {
+      if (rawContextUserId !== "me") {
+        return { status: 400, error: "contextUserId only accepts 'me'" };
+      }
+      if (req.actor.type !== "board" || !req.actor.userId) {
+        return { status: 403, error: "contextUserId=me requires board authentication" };
+      }
+      statsUserId = req.actor.userId;
+    }
+    const subtreeOpen = parseOptionalBooleanQuery(req.query.subtreeOpen);
+    if (subtreeOpen === null) {
+      return { status: 400, error: "subtreeOpen must be true or false when provided" };
+    }
+    const rootsOnly = parseOptionalBooleanQuery(req.query.rootsOnly);
+    if (rootsOnly === null) {
+      return { status: 400, error: "rootsOnly must be true or false when provided" };
+    }
+    const includeSubtreeAttention = parseOptionalBooleanQuery(req.query.includeSubtreeAttention);
+    if (includeSubtreeAttention === null) {
+      return { status: 400, error: "includeSubtreeAttention must be true or false when provided" };
+    }
+    if (includeSubtreeAttention && !statsUserId) {
+      return { status: 400, error: "includeSubtreeAttention requires contextUserId=me" };
+    }
+    return {
+      filters: {
+        ...(statsUserId ? { statsUserId } : {}),
+        ...(subtreeOpen !== undefined ? { subtreeOpen } : {}),
+        ...(rootsOnly ? { rootsOnly } : {}),
+        ...(includeSubtreeAttention ? { includeSubtreeAttention } : {}),
+      },
+    };
+  }
+
+  /** `issues/count?subtreeOpen=…`: the Tasks "Done (N)" header count. */
+  async function countSubtreeIssues(req: Request, res: Response, companyId: string) {
+    const attentionTree = parseIssueAttentionTreeQuery(req);
+    if ("error" in attentionTree) {
+      res.status(attentionTree.status).json({ error: attentionTree.error });
+      return;
+    }
+    if (req.query.limit !== undefined || req.query.offset !== undefined) {
+      res.status(400).json({ error: "issues/count does not accept limit or offset" });
+      return;
+    }
+    const includeAgentCreatedTasks = parseOptionalBooleanQuery(req.query.includeAgentCreatedTasks);
+    if (includeAgentCreatedTasks === null) {
+      res.status(400).json({ error: "includeAgentCreatedTasks must be true or false when provided" });
+      return;
+    }
+    const hideSeen = req.query.hideSeen === "1" || req.query.hideSeen === "true";
+    if (hideSeen && (req.actor.type !== "board" || !req.actor.userId)) {
+      res.status(403).json({ error: "hideSeen requires board authentication" });
+      return;
+    }
+    const filters: IssueFilters = {
+      readCondition: await issueReadSqlCondition(db, req.actor),
+      participantAgentId: req.query.participantAgentId as string | undefined,
+      workspaceId: req.query.workspaceId as string | undefined,
+      includeAgentCreatedTasks,
+      hideSeenForUserId: hideSeen && req.actor.type === "board" ? req.actor.userId ?? undefined : undefined,
+      ...attentionTree.filters,
+    };
+    if (await actorCanReadCompanyScope(req, companyId)) {
+      res.json({ count: await svc.count(companyId, filters) });
+      return;
+    }
+    let afterId: string | undefined;
+    let visibleCount = 0;
+    while (true) {
+      const rows = await svc.list(companyId, {
+        ...filters,
+        includeSubtreeAttention: false,
+        sortField: "id",
+        sortDir: "asc",
+        afterId,
+        limit: ISSUE_LIST_MAX_LIMIT,
+      });
+      visibleCount += (await filterIssuesForActor(req, rows)).length;
+      if (rows.length < ISSUE_LIST_MAX_LIMIT) break;
+      afterId = rows[rows.length - 1]!.id;
+    }
+    res.json({ count: visibleCount });
+  }
+
   function shouldIncludeDocumentAnnotations(req: Request) {
     if (
       req.query.includeAnnotations === "false" ||
@@ -5573,6 +5679,43 @@ export function issueRoutes(
       rows.map((issue) => decideIssueAccess(req, issue, "issue:read")),
     );
     return rows.filter((_, index) => decisions[index]?.allowed);
+  }
+
+  async function compactIssueRowsForRead(
+    req: Request,
+    companyId: string,
+    result: any[],
+    interruptions: Awaited<ReturnType<typeof taskInterruptionPresentations>>,
+  ): Promise<CompactIssue[]> {
+    const issueIds = result.map((issue) => issue.id);
+    const [handoffStates, recoveryActionByIssue] = await Promise.all([
+      listSuccessfulRunHandoffStates(db, companyId, issueIds),
+      recoveryActionsSvc.listActiveForIssues(companyId, issueIds),
+    ]);
+    const actor = getActorInfo(req);
+    await Promise.all(
+      result.map(async (issue) => {
+        const activeRecoveryAction =
+          recoveryActionByIssue.get(issue.id) ?? null;
+        if (!activeRecoveryAction) return;
+        const revalidated = await revalidateActiveSourceRecoveryForRead({
+          issue,
+          trigger: "read_projection",
+          actor,
+          activeRecoveryAction,
+        });
+        if (revalidated) recoveryActionByIssue.set(issue.id, revalidated);
+        else recoveryActionByIssue.delete(issue.id);
+      }),
+    );
+    return result.map((issue) =>
+      toCompactIssue({
+        ...issue,
+        activeRecoveryAction: recoveryActionByIssue.get(issue.id) ?? null,
+        interruption: interruptions.get(issue.id) ?? null,
+        successfulRunHandoff: handoffStates.get(issue.id) ?? null,
+      }),
+    );
   }
 
   async function actorCanReadCompanyScope(req: Request, companyId: string) {
@@ -8296,6 +8439,8 @@ export function issueRoutes(
       string | undefined;
     const unreadForUserFilterRaw = req.query.unreadForUserId as
       string | undefined;
+    const needsUserFilterRaw = req.query.needsUserId as
+      string | undefined;
     const assigneeUserId =
       assigneeUserFilterRaw === "me" && req.actor.type === "board"
         ? req.actor.userId
@@ -8312,12 +8457,21 @@ export function issueRoutes(
       unreadForUserFilterRaw === "me" && req.actor.type === "board"
         ? req.actor.userId
         : unreadForUserFilterRaw;
+    const needsUserId =
+      needsUserFilterRaw === "me" && req.actor.type === "board"
+        ? req.actor.userId
+        : needsUserFilterRaw;
     const hideSeen =
       req.query.hideSeen === "1" || req.query.hideSeen === "true";
     if (hideSeen && (req.actor.type !== "board" || !req.actor.userId)) {
       res
         .status(403)
         .json({ error: "hideSeen requires board authentication" });
+      return;
+    }
+    const attentionTree = parseIssueAttentionTreeQuery(req);
+    if ("error" in attentionTree) {
+      res.status(attentionTree.status).json({ error: attentionTree.error });
       return;
     }
     const rawLimit = req.query.limit as string | undefined;
@@ -8399,6 +8553,15 @@ export function issueRoutes(
         .json({ error: "unreadForUserId=me requires board authentication" });
       return;
     }
+    if (
+      needsUserFilterRaw === "me" &&
+      (!needsUserId || req.actor.type !== "board")
+    ) {
+      res
+        .status(403)
+        .json({ error: "needsUserId=me requires board authentication" });
+      return;
+    }
     if (attention !== undefined && attention !== "blocked") {
       res
         .status(400)
@@ -8429,10 +8592,10 @@ export function issueRoutes(
       res.status(400).json({ error: "offset must be a non-negative integer" });
       return;
     }
-    if (sortField !== undefined && sortField !== "updated" && sortField !== "id") {
+    if (sortField !== undefined && sortField !== "updated" && sortField !== "updatedAt" && sortField !== "id") {
       res
         .status(400)
-        .json({ error: "sortField must be 'updated' or 'id' when provided" });
+        .json({ error: "sortField must be 'updated', 'updatedAt' or 'id' when provided" });
       return;
     }
     if (sortDir !== undefined && sortDir !== "asc" && sortDir !== "desc") {
@@ -8496,6 +8659,7 @@ export function issueRoutes(
       touchedByUserId,
       inboxArchivedByUserId,
       unreadForUserId,
+      needsUserId,
       hideSeenForUserId:
         hideSeen && req.actor.type === "board"
           ? req.actor.userId ?? undefined
@@ -8534,8 +8698,10 @@ export function issueRoutes(
       q: req.query.q as string | undefined,
       limit,
       offset,
-      sortField: sortField === "updated" || sortField === "id" ? sortField : undefined,
+      sortField: sortField === "updated" || sortField === "updatedAt" || sortField === "id" ? sortField : undefined,
       afterId: req.query.afterId as string | undefined,
+      afterUpdatedAt: req.query.afterUpdatedAt as string | undefined,
+      ...attentionTree.filters,
       sortDir: sortDir === "asc" || sortDir === "desc" ? sortDir : undefined,
       updatedSince: rawUpdatedSince,
     };
@@ -8566,34 +8732,7 @@ export function issueRoutes(
         const issueIds = result.map((issue) => issue.id);
         const interruptions = await taskInterruptionPresentations(db, companyId, result);
         if (compactView) {
-          const [handoffStates, recoveryActionByIssue] = await Promise.all([
-            listSuccessfulRunHandoffStates(db, companyId, issueIds),
-            recoveryActionsSvc.listActiveForIssues(companyId, issueIds),
-          ]);
-          const actor = getActorInfo(req);
-          await Promise.all(
-            result.map(async (issue) => {
-              const activeRecoveryAction =
-                recoveryActionByIssue.get(issue.id) ?? null;
-              if (!activeRecoveryAction) return;
-              const revalidated = await revalidateActiveSourceRecoveryForRead({
-                issue,
-                trigger: "read_projection",
-                actor,
-                activeRecoveryAction,
-              });
-              if (revalidated) recoveryActionByIssue.set(issue.id, revalidated);
-              else recoveryActionByIssue.delete(issue.id);
-            }),
-          );
-          const compactResult = result.map((issue) =>
-            toCompactIssue({
-              ...issue,
-              activeRecoveryAction: recoveryActionByIssue.get(issue.id) ?? null,
-              interruption: interruptions.get(issue.id) ?? null,
-              successfulRunHandoff: handoffStates.get(issue.id) ?? null,
-            }),
-          );
+          const compactResult = await compactIssueRowsForRead(req, companyId, result, interruptions);
           return {
             kind: "compact",
             body: compactResult,
@@ -8710,10 +8849,14 @@ export function issueRoutes(
     const hasPlanDocument = parseOptionalBooleanQuery(
       req.query.hasPlanDocument,
     );
+    if (attention === undefined && req.query.subtreeOpen !== undefined) {
+      await countSubtreeIssues(req, res, companyId);
+      return;
+    }
     if (attention !== "blocked") {
       res
         .status(400)
-        .json({ error: "issues/count currently requires attention=blocked" });
+        .json({ error: "issues/count currently requires attention=blocked or subtreeOpen" });
       return;
     }
     if (req.query.limit !== undefined || req.query.offset !== undefined) {
@@ -10352,6 +10495,48 @@ export function issueRoutes(
     const summary = await externalObjectsSvc.getIssueSummary(issue.id);
     res.json(summary);
   });
+
+  // Read-only: POST only because 1000 root ids do not fit a query string.
+  router.post(
+    "/companies/:companyId/issues/hierarchy-context",
+    validate(issueHierarchyContextSchema),
+    async (req, res) => {
+      const companyId = req.params.companyId as string;
+      assertCompanyAccess(req, companyId);
+      if (isTaskBridgeKeyActor(req)) {
+        res.status(403).json({ error: "Task bridge keys cannot use company-wide issue list APIs" });
+        return;
+      }
+      const body = req.body as z.infer<typeof issueHierarchyContextSchema>;
+      const readCondition = await issueReadSqlCondition(db, req.actor);
+      const context = await svc.hierarchyContextIds(companyId, {
+        rootIds: body.rootIds,
+        collapsedParentIds: body.collapsedParentIds,
+        includeDescendants: body.includeDescendants,
+        readCondition,
+      });
+      const roleById = new Map<string, "ancestor" | "descendant">([
+        ...context.ancestorIds.map((id) => [id, "ancestor"] as const),
+        ...context.descendantIds.map((id) => [id, "descendant"] as const),
+      ]);
+      const rawRows = await svc.list(companyId, {
+        readCondition,
+        ids: [...roleById.keys()],
+        includeRoutineExecutions: true,
+      });
+      const visibleRows = await actorCanReadCompanyScope(req, companyId)
+        ? rawRows
+        : await filterIssuesForActor(req, rawRows);
+      const rows = await redactIssueRelationEdgesOnRows(req, companyId, visibleRows);
+      const interruptions = await taskInterruptionPresentations(db, companyId, rows);
+      const compactRows = await compactIssueRowsForRead(req, companyId, rows, interruptions);
+      res.json({
+        issues: compactRows.map((issue) => ({ ...issue, role: roleById.get(issue.id)! })),
+        childCountByParentId: context.childCountByParentId,
+        truncated: context.truncated,
+      });
+    },
+  );
 
   router.post(
     "/companies/:companyId/issues/external-object-summaries",

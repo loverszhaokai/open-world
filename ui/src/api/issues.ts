@@ -46,6 +46,12 @@ import type {
 import { api, ApiError, detachInflightGet, type RequestOptions } from "./client";
 import { CommentSubmissionUnknownError } from "../lib/comment-submit-result";
 
+export type IssueHierarchyContextResponse = {
+  issues: Array<CompactIssue & { role: "ancestor" | "descendant" }>;
+  childCountByParentId: Record<string, number>;
+  truncated: boolean;
+};
+
 function hasCommentReceipt(value: unknown): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const row = value as Record<string, unknown>;
@@ -97,6 +103,7 @@ export type IssueListFilters = {
   touchedByUserId?: string;
   inboxArchivedByUserId?: string;
   unreadForUserId?: string;
+  needsUserId?: string;
   /** Hide issues the current board user marked as seen (已看完). */
   hideSeen?: boolean;
   labelId?: string;
@@ -117,10 +124,26 @@ export type IssueListFilters = {
   q?: string;
   limit?: number;
   offset?: number;
-  sortField?: "updated" | "id";
+  sortField?: "updated" | "updatedAt" | "id";
   afterId?: string;
+  /** With `sortField: "updatedAt"` descending: the (updatedAt, afterId) cursor. */
+  afterUpdatedAt?: string;
   sortDir?: "asc" | "desc";
+  /** Tasks attention sort (PEN-708): fill my unread / needs-me fields without filtering. */
+  contextUserId?: "me";
+  /** Roots whose readable subtree still wants attention (`true`) or is all settled (`false`). */
+  subtreeOpen?: boolean;
+  /** Only tasks drawn as tree roots. */
+  rootsOnly?: boolean;
+  /** Attach `subtreeAttention` per row; needs `contextUserId`. */
+  includeSubtreeAttention?: boolean;
 };
+
+/** Filters the Tasks "Done (N)" header count accepts. */
+export type IssueSubtreeCountFilters = Pick<
+  IssueListFilters,
+  "subtreeOpen" | "rootsOnly" | "contextUserId" | "hideSeen" | "participantAgentId" | "workspaceId" | "includeAgentCreatedTasks"
+> & { subtreeOpen: boolean };
 
 function issueListSearchParams(filters?: IssueListFilters) {
   const params = new URLSearchParams();
@@ -140,6 +163,8 @@ function issueListSearchParams(filters?: IssueListFilters) {
     params.set("inboxArchivedByUserId", filters.inboxArchivedByUserId);
   if (filters?.unreadForUserId)
     params.set("unreadForUserId", filters.unreadForUserId);
+  if (filters?.needsUserId)
+    params.set("needsUserId", filters.needsUserId);
   if (filters?.hideSeen) params.set("hideSeen", "1");
   if (filters?.labelId) params.set("labelId", filters.labelId);
   if (filters?.workspaceId) params.set("workspaceId", filters.workspaceId);
@@ -171,6 +196,11 @@ function issueListSearchParams(filters?: IssueListFilters) {
   if (filters?.sortField) params.set("sortField", filters.sortField);
   if (filters?.sortDir) params.set("sortDir", filters.sortDir);
   if (filters?.afterId) params.set("afterId", filters.afterId);
+  if (filters?.afterUpdatedAt) params.set("afterUpdatedAt", filters.afterUpdatedAt);
+  if (filters?.contextUserId) params.set("contextUserId", filters.contextUserId);
+  if (filters?.subtreeOpen !== undefined) params.set("subtreeOpen", String(filters.subtreeOpen));
+  if (filters?.rootsOnly) params.set("rootsOnly", "true");
+  if (filters?.includeSubtreeAttention) params.set("includeSubtreeAttention", "true");
   return params;
 }
 
@@ -220,6 +250,16 @@ export const issuesApi = {
       ? api.get<CompactIssue[]>(path, options)
       : api.get<CompactIssue[]>(path);
   },
+  hierarchyContext: (
+    companyId: string,
+    body: { rootIds: string[]; collapsedParentIds: string[]; includeDescendants: boolean },
+    options?: RequestOptions,
+  ) =>
+    api.post<IssueHierarchyContextResponse>(
+      `/companies/${companyId}/issues/hierarchy-context`,
+      body,
+      options,
+    ),
   count: (
     companyId: string,
     filters: {
@@ -246,6 +286,11 @@ export const issuesApi = {
       `/companies/${companyId}/issues/count?${params.toString()}`,
     );
   },
+  countSubtree: (companyId: string, filters: IssueSubtreeCountFilters, options?: RequestOptions) =>
+    api.get<{ count: number }>(
+      `/companies/${companyId}/issues/count?${issueListSearchParams(filters).toString()}`,
+      options,
+    ),
   listLabels: (companyId: string) =>
     api.get<IssueLabel[]>(`/companies/${companyId}/labels`),
   createLabel: (companyId: string, data: { name: string; color: string }) =>

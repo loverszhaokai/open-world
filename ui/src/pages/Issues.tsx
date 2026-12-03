@@ -252,6 +252,16 @@ function OrganizationIssues({
   }, [setBreadcrumbs]);
 
   const issuePageSize = workspaceIdFilter ? WORKSPACE_FILTER_ISSUE_LIMIT : ISSUES_PAGE_SIZE;
+  // The attention sort (PEN-708) loads its own rows. Until the list says which
+  // sort it opened on, hold the plain list back so it is not fetched for nothing.
+  const [attentionSortActive, setAttentionSortActive] = useState<boolean | null>(null);
+  const plainListEnabled = !streamlinedUiEnabled || attentionSortActive === false;
+  const attentionSort = useMemo(() => ({
+    participantAgentId,
+    workspaceId: workspaceIdFilter,
+    includeAgentCreatedTasks: showAgentCreatedTasks,
+    hideSeen,
+  }), [hideSeen, participantAgentId, showAgentCreatedTasks, workspaceIdFilter]);
 
   const {
     data: issuePages,
@@ -289,7 +299,7 @@ function OrganizationIssues({
     initialPageParam: 0,
     getNextPageParam: (lastPage, _allPages, lastPageParam) =>
       getNextIssuesPageOffset(lastPage.length, lastPageParam, issuePageSize),
-    enabled: !!selectedCompanyId,
+    enabled: !!selectedCompanyId && plainListEnabled,
     placeholderData: (previousData) => previousData,
   });
 
@@ -327,7 +337,7 @@ function OrganizationIssues({
   return (
     <IssuesList
       issues={issues ?? []}
-      isLoading={isLoading}
+      isLoading={isLoading || (streamlinedUiEnabled && attentionSortActive === null)}
       isLoadingMoreIssues={isFetchingNextPage}
       error={error as Error | null}
       agents={agents}
@@ -348,7 +358,9 @@ function OrganizationIssues({
             variant={hideSeen ? "secondary" : "ghost"}
             aria-pressed={hideSeen}
             onClick={toggleHideSeen}
-            title="隐藏我标记「已看完」且之后没有新评论的单"
+            title={"隐藏我标记「已看完」且之后没有新评论的单。\n"
+              + "按关注度排序时只作用于「已完成」段，父单被隐藏时子单一起隐藏。\n"
+              + "「已完成」是整棵子树都关了且没有未读；「已看完」是你自己标的。"}
           >
             {hideSeen ? "显示已看完" : "隐藏已看完"}
           </Button>
@@ -357,6 +369,8 @@ function OrganizationIssues({
       initialSearch={syncedSearch}
       onSearchChange={handleSearchChange}
       enableAgentCreatedVisibilityFilter
+      attentionSort={attentionSort}
+      onAttentionSortActiveChange={setAttentionSortActive}
       hasMoreIssues={hasMoreServerIssues}
       onLoadMoreIssues={loadMoreServerIssues}
       onUpdateIssue={(id, data) => updateIssue.mutate({ id, data })}

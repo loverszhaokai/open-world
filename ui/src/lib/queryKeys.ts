@@ -327,6 +327,8 @@ export const queryKeys = {
       ["issues", companyId, "touched-by-me"] as const,
     listUnreadTouchedByMe: (companyId: string) =>
       ["issues", companyId, "unread-touched-by-me"] as const,
+    listNeedsMe: (companyId: string) =>
+      ["issues", companyId, "needs-me"] as const,
     listBlockedAttention: (companyId: string) =>
       ["issues", companyId, "blocked-attention"] as const,
     countBlockedAttention: (companyId: string) =>

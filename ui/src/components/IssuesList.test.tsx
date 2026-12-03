@@ -29,6 +29,8 @@ const mockIssuesApi = vi.hoisted(() => ({
   listAll: vi.fn(),
   list: vi.fn(),
   listLabels: vi.fn(),
+  hierarchyContext: vi.fn(),
+  countSubtree: vi.fn(),
 }));
 
 const mockKanbanBoard = vi.hoisted(() => vi.fn());
@@ -89,6 +91,11 @@ vi.mock("../api/issues", () => ({
   },
 }));
 
+vi.mock("../hooks/useIssueHierarchyContext", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../hooks/useIssueHierarchyContext")>()),
+  ISSUE_HIERARCHY_SKELETON_MS: 30,
+}));
+
 vi.mock("../api/auth", () => ({
   authApi: mockAuthApi,
 }));
@@ -140,6 +147,7 @@ vi.mock("./IssueRow", () => ({
     treeGuides,
     showIdentifier,
     trailingMeta,
+    titleSuffix,
   }: {
     issue: Issue;
     desktopMetaLeading?: ReactNode;
@@ -155,6 +163,7 @@ vi.mock("./IssueRow", () => ({
     treeGuides?: number;
     showIdentifier?: boolean;
     trailingMeta?: ReactNode;
+    titleSuffix?: ReactNode;
   }) => (
     <div
       data-testid="issue-row"
@@ -177,6 +186,7 @@ vi.mock("./IssueRow", () => ({
       {desktopTrailing}
       {trailingMeta}
       {checklistDependencyChips}
+      {titleSuffix}
     </div>
   ),
 }));
@@ -357,6 +367,8 @@ describe("IssuesList", () => {
     mockInstanceSettingsApi.getExperimental.mockReset();
     mockExternalObjectsApi.getIssueSummaries.mockReset();
     mockIssuesApi.list.mockResolvedValue([]);
+    mockIssuesApi.hierarchyContext.mockReset();
+    mockIssuesApi.hierarchyContext.mockResolvedValue({ issues: [], childCountByParentId: {}, truncated: false });
     mockIssuesApi.listAll.mockResolvedValue([]);
     mockIssuesApi.listLabels.mockResolvedValue([]);
     mockAuthApi.getSession.mockResolvedValue({ user: null, session: null });
@@ -1575,34 +1587,29 @@ describe("IssuesList", () => {
       id: `automated-child-${index}`, title: `Automated child ${index}`,
       parentId: parent.id, createdByUserId: null, createdByAgentId: "agent", originKind: "manual",
     }));
-    let holdNextRead = false;
-    let releaseRead: (() => void) | undefined;
-    mockIssuesApi.list.mockImplementation(async (_companyId, filters) => {
-      if (filters.parentId !== parent.id) return [];
-      const rows = children.slice(filters.offset ?? 0, (filters.offset ?? 0) + filters.limit);
-      if (holdNextRead) {
-        holdNextRead = false;
-        return new Promise<Issue[]>((resolve) => { releaseRead = () => resolve(rows); });
-      }
-      return rows;
-    });
+    mockIssuesApi.hierarchyContext.mockImplementation(async (_companyId, body) => ({
+      issues: body.rootIds.includes(parent.id) ? children.map((child) => ({ ...child, role: "descendant" })) : [],
+      childCountByParentId: {},
+      truncated: false,
+    }));
     const { root } = renderWithQueryClient(
       <IssuesList issues={[parent]} agents={[]} projects={[]} viewStateKey="paperclip:test-tree"
         enableAgentCreatedVisibilityFilter onUpdateIssue={() => undefined} />,
       container,
     );
     await waitForAssertion(() => expect(container.querySelectorAll("[data-testid='issue-row']")).toHaveLength(100));
-    holdNextRead = true;
-    act(() => {
-      setDocumentScrollMetrics({ innerHeight: 600, scrollY: 1500, scrollHeight: 2000 });
-      window.dispatchEvent(new Event("scroll"));
+    // The whole subtree arrives in one request; scrolling only reveals rendered rows.
+    expect(mockIssuesApi.hierarchyContext).toHaveBeenCalledTimes(1);
+    expect(mockIssuesApi.hierarchyContext.mock.calls[0]![1]).toEqual({
+      rootIds: [parent.id], collapsedParentIds: [], includeDescendants: true,
     });
-    await flushAnimationFrame();
-    await waitForAssertion(() => {
-      expect(releaseRead).toBeDefined();
-      expect(container.querySelectorAll("[data-testid='issue-row']").length).toBeGreaterThanOrEqual(100);
-    });
-    await act(async () => releaseRead!());
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      act(() => {
+        setDocumentScrollMetrics({ innerHeight: 600, scrollY: 1500, scrollHeight: 2000 });
+        window.dispatchEvent(new Event("scroll"));
+      });
+      await flushAnimationFrame();
+    }
     await waitForAssertion(() => {
       expect(container.querySelectorAll("[data-testid='issue-row']")).toHaveLength(251);
       expect(container.textContent).toContain("Automated child 249");
@@ -2487,10 +2494,8 @@ describe("IssuesList", () => {
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);
     const threeDaysAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 3, 12);
     const parent = createIssue({ id: "issue-parent", identifier: "PAP-1", title: "Unloaded parent", updatedAt: threeDaysAgo });
-    mockIssuesApi.get.mockReset();
-    mockIssuesApi.get.mockImplementation(async (id: string) => {
-      if (id === "issue-parent") return parent;
-      throw new Error(`unexpected get ${id}`);
+    mockIssuesApi.hierarchyContext.mockResolvedValue({
+      issues: [{ ...parent, role: "ancestor" }], childCountByParentId: {}, truncated: false,
     });
 
     const { root } = renderWithQueryClient(
@@ -2520,7 +2525,10 @@ describe("IssuesList", () => {
         ["Loaded child", "1"],
       ]);
     });
-    expect(mockIssuesApi.get).toHaveBeenCalledTimes(1);
+    expect(mockIssuesApi.hierarchyContext).toHaveBeenCalledTimes(1);
+    expect(mockIssuesApi.hierarchyContext.mock.calls[0]![1]).toEqual({
+      rootIds: ["issue-child", "issue-other"], collapsedParentIds: [], includeDescendants: false,
+    });
 
     act(() => {
       root.unmount();
@@ -2557,6 +2565,331 @@ describe("IssuesList", () => {
       root.unmount();
     });
   });
+
+  describe("attention sort (PEN-708)", () => {
+    const collectionKey = "paperclip:test-issues";
+    const scope = { includeAgentCreatedTasks: true, hideSeen: false };
+    const now = new Date();
+    const at = (daysAgo: number, hour = 12) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo, hour);
+    const attention = (segment: NonNullable<Issue["subtreeAttention"]>["segment"], extra: Partial<NonNullable<Issue["subtreeAttention"]>> = {}) => ({
+      segment, waitingOnOthers: false, needsMe: 0, unread: 0, active: 0, blocked: 0, todo: 0,
+      descendantTotal: 0, descendantClosed: 0, ...extra,
+    });
+    const needsMe = createIssue({
+      id: "needs", identifier: "PAP-1", title: "Waiting on me", status: "in_review", updatedAt: at(0),
+      subtreeAttention: attention("needs_me", { needsMe: 1 }),
+    });
+    const closedRoot = createIssue({
+      id: "closed-root", identifier: "PAP-2", title: "Shipped parent", status: "done", updatedAt: at(1),
+      subtreeAttention: attention("active", { active: 1, descendantTotal: 2, descendantClosed: 1 }),
+    });
+    const openChild = createIssue({ id: "open-child", identifier: "PAP-3", title: "Still going", parentId: "closed-root", status: "in_progress" });
+    const doneChild = createIssue({ id: "done-child", identifier: "PAP-4", title: "Finished child", parentId: "closed-root", status: "done" });
+    const doneRoot = createIssue({
+      id: "done-root", identifier: "PAP-5", title: "All wrapped up", status: "done", updatedAt: at(4),
+      subtreeAttention: attention("done"),
+    });
+    const headers = (container: HTMLDivElement) => Array.from(container.querySelectorAll("[data-attention-segment-header]"))
+      .map((header) => header.getAttribute("aria-label"));
+    const rowTitles = (container: HTMLDivElement) => Array.from(container.querySelectorAll("[data-testid='issue-row']"))
+      .map((row) => row.firstElementChild?.textContent);
+
+    let openRows: Issue[];
+    beforeEach(() => {
+      openRows = [needsMe, closedRoot];
+      mockIssuesApi.list.mockImplementation(async (_companyId: string, filters: { subtreeOpen?: boolean }) => {
+        if (filters.subtreeOpen === true) return openRows;
+        if (filters.subtreeOpen === false) return [doneRoot];
+        return [];
+      });
+      mockIssuesApi.countSubtree.mockResolvedValue({ count: 120 });
+      mockIssuesApi.hierarchyContext.mockImplementation(async (_companyId: string, body: { rootIds: string[] }) => ({
+        issues: body.rootIds.includes("closed-root")
+          ? [{ ...openChild, role: "descendant" }, { ...doneChild, role: "descendant" }]
+          : [],
+        childCountByParentId: {},
+        truncated: false,
+      }));
+    });
+
+    const renderList = (onActive = vi.fn()) => (
+      <IssuesList issues={[]} agents={[]} projects={[]} viewStateKey={collectionKey}
+        rowPresentation="task" enableAgentCreatedVisibilityFilter attentionSort={scope}
+        onAttentionSortActiveChange={onActive} onUpdateIssue={() => undefined} />
+    );
+
+    it("opens on attention with segments, a folded Done count and the closed-parent hint", async () => {
+      const onActive = vi.fn();
+      const { root } = renderWithQueryClient(renderList(onActive), container);
+
+      await waitForAssertion(() => {
+        expect(headers(container)).toEqual(["需要我 · 1", "进行中 · 1", "已完成 · 99+"]);
+        // Open sub-tasks first, the closed one sinks; the folded Done segment shows no rows.
+        expect(rowTitles(container)).toEqual(["Waiting on me", "Shipped parent", "Still going", "Finished child"]);
+      }, 40);
+      expect(onActive).toHaveBeenLastCalledWith(true);
+      expect(container.textContent).toContain("子单进行中");
+      expect(container.querySelector("[data-testid='issue-attention-progress']")?.textContent).toBe("1/2 · 1 进行中");
+      const openCall = mockIssuesApi.list.mock.calls.find(([, filters]) => filters.subtreeOpen === true)![1];
+      expect(openCall).toMatchObject({ rootsOnly: true, contextUserId: "me", includeSubtreeAttention: true, limit: 1000 });
+      expect(mockIssuesApi.list.mock.calls.some(([, filters]) => filters.subtreeOpen === false)).toBe(false);
+      act(() => root.unmount());
+    });
+
+    it("drops the Done count while browser-side filters are on", async () => {
+      localStorage.setItem(
+        taskCollectionPreferencesStorageKey({ companyId: "company-1", collectionKey }),
+        JSON.stringify({
+          version: 1, companyId: "company-1", collectionKey,
+          viewState: { sortField: "attention", attentionSortOffered: true, statuses: ["done", "in_progress", "in_review"] },
+          columns: [],
+        }),
+      );
+      const { root } = renderWithQueryClient(renderList(), container);
+      await waitForAssertion(() => expect(headers(container)).toContain("已完成"), 40);
+      expect(headers(container).some((label) => label?.includes("99+"))).toBe(false);
+      act(() => root.unmount());
+    });
+
+    it("unfolds Done on demand, pages it by cursor and remembers it", async () => {
+      const { root } = renderWithQueryClient(renderList(), container);
+      await waitForAssertion(() => expect(headers(container)).toContain("已完成 · 99+"), 40);
+
+      const doneHeader = container.querySelector<HTMLButtonElement>("button[data-attention-segment-header]")!;
+      expect(doneHeader.getAttribute("aria-expanded")).toBe("false");
+      act(() => { doneHeader.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+
+      await waitForAssertion(() => expect(rowTitles(container)).toContain("All wrapped up"), 40);
+      const doneCall = mockIssuesApi.list.mock.calls.find(([, filters]) => filters.subtreeOpen === false)![1];
+      expect(doneCall).toMatchObject({ rootsOnly: true, sortField: "updatedAt", sortDir: "desc", limit: 20 });
+      const stored = JSON.parse(localStorage.getItem(taskCollectionPreferencesStorageKey({ companyId: "company-1", collectionKey }))!);
+      expect(stored.viewState).toMatchObject({ sortField: "attention", attentionDoneExpanded: true });
+      act(() => root.unmount());
+    });
+
+    it("keeps rows in place on a live update and offers a refresh pill (③)", async () => {
+      const { root, queryClient } = renderWithQueryClient(renderList(), container);
+      await waitForAssertion(() => expect(headers(container)).toEqual(["需要我 · 1", "进行中 · 1", "已完成 · 99+"]), 40);
+
+      // The review was answered: the task now belongs in progress.
+      openRows = [{ ...needsMe, title: "Answered", subtreeAttention: attention("active", { active: 1 }) }, closedRoot];
+      await act(async () => {
+        await queryClient.invalidateQueries({ queryKey: ["issues", "company-1"] });
+      });
+      await waitForAssertion(() => {
+        expect(rowTitles(container)[0]).toBe("Answered");
+        expect(headers(container)).toEqual(["需要我 · 1", "进行中 · 1", "已完成 · 99+"]);
+        expect(container.querySelector("[data-testid='issue-attention-updates-pill']")?.textContent).toBe("1 条有更新 · 点此刷新");
+      }, 40);
+
+      act(() => { container.querySelector<HTMLButtonElement>("[data-testid='issue-attention-updates-pill']")!
+        .dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+      await waitForAssertion(() => {
+        expect(headers(container)).toEqual(["进行中 · 2", "已完成 · 99+"]);
+        expect(container.querySelector("[data-testid='issue-attention-updates-pill']")).toBeNull();
+      });
+      act(() => root.unmount());
+    });
+
+    it("switches back to Updated with date separators", async () => {
+      const onActive = vi.fn();
+      const { root } = renderWithQueryClient(
+        <IssuesList issues={[createIssue({ id: "plain", title: "Plain row", updatedAt: at(0) })]} agents={[]} projects={[]}
+          viewStateKey={collectionKey} rowPresentation="task" enableAgentCreatedVisibilityFilter attentionSort={scope}
+          onAttentionSortActiveChange={onActive} onUpdateIssue={() => undefined} />,
+        container,
+      );
+      await waitForAssertion(() => expect(headers(container).length).toBeGreaterThan(0), 40);
+
+      const sortButton = Array.from(container.querySelectorAll("button")).find((button) => button.getAttribute("title") === "Sort");
+      act(() => { sortButton?.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+      const updatedOption = await (async () => {
+        let option: HTMLButtonElement | undefined;
+        await waitForAssertion(() => {
+          option = Array.from(document.body.querySelectorAll("button")).find((button) => button.textContent === "Updated");
+          expect(option).toBeTruthy();
+        });
+        return option!;
+      })();
+      act(() => { updatedOption.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+
+      await waitForAssertion(() => {
+        expect(onActive).toHaveBeenLastCalledWith(false);
+        expect(headers(container)).toEqual([]);
+        expect(rowTitles(container)).toEqual(["Plain row"]);
+        expect(Array.from(container.querySelectorAll("[data-issues-date-separator]")).map((el) => el.getAttribute("aria-label")))
+          .toEqual(["Today"]);
+      }, 40);
+      act(() => root.unmount());
+    });
+
+    it("is not offered where the page does not opt in", async () => {
+      const { root } = renderWithQueryClient(
+        <IssuesList issues={[createIssue({ title: "Plain row" })]} agents={[]} projects={[]} viewStateKey={collectionKey}
+          rowPresentation="task" onUpdateIssue={() => undefined} />,
+        container,
+      );
+      await waitForAssertion(() => expect(rowTitles(container)).toEqual(["Plain row"]));
+      expect(headers(container)).toEqual([]);
+      expect(mockIssuesApi.countSubtree).not.toHaveBeenCalled();
+      act(() => root.unmount());
+    });
+  });
+
+  describe("first screen hierarchy (PEN-705)", () => {
+    const collectionKey = "paperclip:test-issues";
+    const rowsOf = (container: HTMLDivElement) => Array.from(container.querySelectorAll("[data-testid='issue-row']"))
+      .map((row) => [row.firstElementChild?.textContent, row.getAttribute("data-tree-guides")]);
+    function deferredContext() {
+      let resolve!: (value: unknown) => void;
+      const promise = new Promise((done) => { resolve = done; });
+      return { promise, resolve };
+    }
+    function showAgentCreatedTasks() {
+      localStorage.setItem(
+        taskCollectionPreferencesStorageKey({ companyId: "company-1", collectionKey }),
+        JSON.stringify({ version: 1, companyId: "company-1", collectionKey, viewState: { showAgentCreatedTasks: true } }),
+      );
+    }
+    const now = new Date();
+    const at = (daysAgo: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo, 12);
+    const parent = createIssue({ id: "issue-parent", identifier: "PAP-1", title: "Unloaded parent", updatedAt: at(3) });
+    const child = createIssue({ id: "issue-child", identifier: "PAP-2", parentId: "issue-parent", title: "Loaded child", updatedAt: at(0) });
+    const other = createIssue({ id: "issue-other", identifier: "PAP-3", title: "Other root", updatedAt: at(1) });
+    const renderList = (issues: Issue[]) => (
+      <IssuesList issues={issues} agents={[]} projects={[]} viewStateKey={collectionKey}
+        rowPresentation="task" enableAgentCreatedVisibilityFilter onUpdateIssue={() => undefined} />
+    );
+
+    it("shows a tree skeleton, then roots only, and never a flat sub-task before the hierarchy arrives", async () => {
+      showAgentCreatedTasks();
+      const pending = deferredContext();
+      mockIssuesApi.hierarchyContext.mockReturnValue(pending.promise);
+      const { root } = renderWithQueryClient(renderList([child, other]), container);
+
+      await waitForAssertion(() => expect(container.querySelector("[data-testid='issue-tree-skeleton']")).not.toBeNull());
+      expect(rowsOf(container)).toEqual([]);
+
+      // Past the skeleton budget only placed rows render; the orphan stays hidden.
+      await waitForAssertion(() => {
+        expect(container.querySelector("[data-testid='issue-tree-skeleton']")).toBeNull();
+        expect(container.querySelector("[data-testid='issue-hierarchy-loading']")).not.toBeNull();
+        expect(rowsOf(container)).toEqual([["Other root", "0"]]);
+      }, 40);
+
+      await act(async () => pending.resolve({ issues: [{ ...parent, role: "ancestor" }], childCountByParentId: {}, truncated: false }));
+      await waitForAssertion(() => {
+        expect(rowsOf(container)).toEqual([["Other root", "0"], ["Unloaded parent", "0"], ["Loaded child", "1"]]);
+        expect(container.querySelector("[data-testid='issue-hierarchy-loading']")).toBeNull();
+      });
+      act(() => root.unmount());
+    });
+
+    it("shows a spinner at the chevron of roots whose sub-tasks are still loading", async () => {
+      const pending = deferredContext();
+      mockIssuesApi.hierarchyContext.mockReturnValue(pending.promise);
+      const humanRoot = createIssue({ id: "human-root", title: "Human root", createdByUserId: "person", originKind: "manual" });
+      const { root } = renderWithQueryClient(renderList([humanRoot]), container);
+
+      await waitForAssertion(() => {
+        expect(rowsOf(container)).toEqual([["Human root", "0"]]);
+        expect(container.querySelector("[data-testid='issue-children-loading']")).not.toBeNull();
+      }, 40);
+      await act(async () => pending.resolve({
+        issues: [{ ...createIssue({ id: "agent-child", title: "Agent child", parentId: "human-root", createdByAgentId: "agent" }), role: "descendant" }],
+        childCountByParentId: {}, truncated: false,
+      }));
+      await waitForAssertion(() => {
+        expect(rowsOf(container)).toEqual([["Human root", "0"], ["Agent child", "1"]]);
+        expect(container.querySelector("[data-testid='issue-children-loading']")).toBeNull();
+      });
+      act(() => root.unmount());
+    });
+
+    it("keeps the tree through reorders, live refetches and newly loaded rows", async () => {
+      showAgentCreatedTasks();
+      mockIssuesApi.hierarchyContext.mockResolvedValue({
+        issues: [{ ...parent, role: "ancestor" }], childCountByParentId: {}, truncated: false,
+      });
+      const { root, queryClient } = renderWithQueryClient(renderList([child, other]), container);
+      const nested = [["Other root", "0"], ["Unloaded parent", "0"], ["Loaded child", "1"]];
+      await waitForAssertion(() => expect(rowsOf(container)).toEqual(nested));
+      const rerender = (issues: Issue[]) => act(() => {
+        root.render(
+          <QueryClientProvider client={queryClient}><TooltipProvider>{renderList(issues)}</TooltipProvider></QueryClientProvider>,
+        );
+      });
+
+      // Same rows in another order: same key, no request, no flattening.
+      rerender([other, child]);
+      await flush();
+      expect(rowsOf(container)).toEqual(nested);
+      expect(mockIssuesApi.hierarchyContext).toHaveBeenCalledTimes(1);
+
+      // A live event refetches; the tree stays while the request is in flight.
+      const live = deferredContext();
+      mockIssuesApi.hierarchyContext.mockReturnValueOnce(live.promise);
+      await act(async () => { void queryClient.invalidateQueries({ queryKey: ["issues", "company-1"] }); });
+      await flush();
+      expect(mockIssuesApi.hierarchyContext).toHaveBeenCalledTimes(2);
+      expect(rowsOf(container)).toEqual(nested);
+      await act(async () => live.resolve({ issues: [{ ...parent, role: "ancestor" }], childCountByParentId: {}, truncated: false }));
+      await flush();
+      expect(rowsOf(container)).toEqual(nested);
+
+      // A newly loaded page brings another orphan: the old tree stays and the
+      // orphan waits for its own context instead of showing up as a root.
+      const lateParent = createIssue({ id: "late-parent", title: "Late parent", updatedAt: at(5) });
+      const lateChild = createIssue({ id: "late-child", title: "Late child", parentId: "late-parent", updatedAt: at(6) });
+      const page = deferredContext();
+      mockIssuesApi.hierarchyContext.mockReturnValueOnce(page.promise);
+      rerender([child, other, lateChild]);
+      await flush();
+      expect(rowsOf(container)).toEqual(nested);
+      await act(async () => page.resolve({
+        issues: [{ ...parent, role: "ancestor" }, { ...lateParent, role: "ancestor" }], childCountByParentId: {}, truncated: false,
+      }));
+      await waitForAssertion(() => expect(rowsOf(container)).toEqual([
+        ...nested, ["Late parent", "0"], ["Late child", "1"],
+      ]));
+      act(() => root.unmount());
+    });
+
+    it("falls back to every row when the hierarchy request fails", async () => {
+      showAgentCreatedTasks();
+      mockIssuesApi.hierarchyContext.mockRejectedValue(new Error("boom"));
+      const { root } = renderWithQueryClient(renderList([child, other]), container);
+      await waitForAssertion(() => {
+        expect(container.textContent).toContain("Failed to load task hierarchy: boom");
+        expect(rowsOf(container).map(([title]) => title).sort()).toEqual(["Loaded child", "Other root"]);
+      });
+      act(() => root.unmount());
+    });
+
+    it("keeps a chevron on a collapsed parent from the server child count", async () => {
+      const humanRoot = createIssue({ id: "human-root", title: "Human root", createdByUserId: "person", originKind: "manual" });
+      const agentChild = createIssue({ id: "agent-child", title: "Agent child", parentId: "human-root", createdByAgentId: "agent" });
+      mockIssuesApi.hierarchyContext.mockImplementation(async (_companyId, body) => (
+        body.collapsedParentIds.includes("human-root")
+          ? { issues: [], childCountByParentId: { "human-root": 3 }, truncated: false }
+          : { issues: [{ ...agentChild, role: "descendant" }], childCountByParentId: {}, truncated: false }
+      ));
+      const { root } = renderWithQueryClient(renderList([humanRoot]), container);
+      await waitForAssertion(() => expect(rowsOf(container)).toEqual([["Human root", "0"], ["Agent child", "1"]]));
+      await act(async () => {
+        container.querySelector("[aria-label='Collapse sub-tasks']")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      await waitForAssertion(() => {
+        expect(mockIssuesApi.hierarchyContext.mock.calls.at(-1)![1]).toEqual({
+          rootIds: ["human-root"], collapsedParentIds: ["human-root"], includeDescendants: true,
+        });
+        expect(rowsOf(container)).toEqual([["Human root", "0"]]);
+        expect(container.querySelector("[aria-label='Expand sub-tasks']")).not.toBeNull();
+      });
+      act(() => root.unmount());
+    });
+  });
+
 });
 
 describe("legacy issue age separators", () => {
@@ -2570,4 +2903,5 @@ describe("legacy issue age separators", () => {
     expect(issueAgeSeparatorLabel(2)).toBe("Older than a week");
     expect(issueAgeBucketsCrossed(0, 2)).toEqual([1, 2]);
   });
+
 });

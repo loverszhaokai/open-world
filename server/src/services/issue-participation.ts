@@ -122,6 +122,62 @@ export function pendingUserRequestCondition(companyId: string, userId: string, a
   )`;
 }
 
+// The review stage currently waits on this user (an execution-policy reviewer
+// or approver), or the task sits in review assigned to them.
+export function awaitingUserReviewCondition(userId: string) {
+  return sql<boolean>`(
+    ${issues.status} = 'in_review'
+    AND (
+      ${issues.assigneeUserId} = ${userId}
+      OR (
+        ${issues.executionState}->'currentParticipant'->>'type' = 'user'
+        AND ${issues.executionState}->'currentParticipant'->>'userId' = ${userId}
+      )
+    )
+  )`;
+}
+
+/**
+ * A pending card this user can answer: addressed to them, or addressed to
+ * nobody with a resolver policy that admits humans. Wider than
+ * pendingUserRequestCondition (which drives unread) on purpose — "anyone"
+ * cards from agents never name a user.
+ */
+export function answerableUserRequestCondition(companyId: string, userId: string) {
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM ${issueThreadInteractions}
+    WHERE ${issueThreadInteractions.companyId} = ${companyId}
+      AND ${issueThreadInteractions.issueId} = ${issues.id}
+      AND ${issueThreadInteractions.status} = 'pending'
+      AND ${issues.status} NOT IN ('done', 'cancelled')
+      AND ${activeIssueInteractionCondition()}
+      AND ${issueThreadInteractions.addresseeAgentId} IS NULL
+      AND (
+        ${issueThreadInteractions.addresseeUserId} = ${userId}
+        OR (
+          NULLIF(TRIM(${issueThreadInteractions.addresseeUserId}), '') IS NULL
+          AND ${issueThreadInteractions.effectiveResolverPolicy} IN ('anyone', 'human_only', 'not_creator')
+        )
+      )
+      AND (
+        ${issueThreadInteractions.effectiveResolverPolicy} <> 'not_creator'
+        OR ${issueThreadInteractions.createdByUserId} IS DISTINCT FROM ${userId}
+      )
+  )`;
+}
+
+/**
+ * Inbox "Needs me": work waiting on this user right now. State only — reading
+ * the task never removes it; answering the card or leaving in_review does.
+ * Pending approvals join this group on the client.
+ */
+export function needsUserCondition(companyId: string, userId: string) {
+  return sql<boolean>`(
+    ${answerableUserRequestCondition(companyId, userId)}
+    OR ${awaitingUserReviewCondition(userId)}
+  )`;
+}
+
 export function touchedByUserCondition(companyId: string, userId: string) {
   return sql<boolean>`
     (
