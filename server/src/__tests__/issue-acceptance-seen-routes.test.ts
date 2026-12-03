@@ -1,15 +1,18 @@
 import { randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   activityLog,
+  agentRuntimeState,
   agentWakeupRequests,
   agents,
   authUsers,
   companies,
   companyMemberships,
+  companySkills,
+  costEvents,
   createDb,
   heartbeatRunEvents,
   heartbeatRuns,
@@ -22,6 +25,8 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { drainHeartbeatRunsToQuiescence } from "./helpers/drain-heartbeat-runs.js";
+import { heartbeatService } from "../services/heartbeat.js";
 
 vi.hoisted(() => {
   process.env.PAPERCLIP_HOME = "/tmp/paperclip-test-home";
@@ -33,6 +38,29 @@ vi.hoisted(() => {
 vi.mock("../services/issue-assignment-wakeup.js", () => ({
   queueIssueAssignmentWakeup: vi.fn(),
 }));
+
+// A board comment that reopens a done issue wakes the assignee fire-and-forget,
+// and the wake dispatches a heartbeat run. Stub the adapter so that run finishes
+// at once instead of starting a real agent session, and the afterEach drain
+// reaches quiescence quickly (PEN-717).
+vi.mock("../adapters/index.ts", async () => {
+  const actual = await vi.importActual<typeof import("../adapters/index.ts")>("../adapters/index.ts");
+  return {
+    ...actual,
+    getServerAdapter: vi.fn(() => ({
+      supportsLocalAgentJwt: false,
+      execute: vi.fn(async () => ({
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        errorMessage: null,
+        summary: "Acceptance route test run.",
+        provider: "test",
+        model: "test-model",
+      })),
+    })),
+  };
+});
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -63,17 +91,41 @@ describeEmbeddedPostgres("issue acceptance and seen routes (PEN-247)", { timeout
     db = createDb(tempDb.connectionString);
   }, 20_000);
 
+  // Runs inserted by seed() stand in for the agent's current run. Nothing executes
+  // them, so they stay "running" until afterEach settles them.
+  const seededRunIds: string[] = [];
+
   afterEach(async () => {
+    // Wait for the background runs the reopen wake dispatched before deleting
+    // rows. Otherwise a queued run is claimed mid-teardown, cancels itself with
+    // issue_not_found, and writes a heartbeat_run_events row after the events
+    // delete, so the heartbeat_runs delete fails on the FK (PEN-717). Settle the
+    // seeded runs first so the drain only waits on the runs the routes started.
+    // A seeded run that was still "running" held the agent's slot, so the wake
+    // may have left its run queued; settling it in the DB skips finalize, so
+    // start the queue explicitly before draining.
+    if (seededRunIds.length > 0) {
+      await db
+        .update(heartbeatRuns)
+        .set({ status: "succeeded", finishedAt: new Date() })
+        .where(inArray(heartbeatRuns.id, seededRunIds.splice(0)));
+    }
+    const heartbeat = heartbeatService(db);
+    await heartbeat.resumeQueuedRuns();
+    await drainHeartbeatRunsToQuiescence(db, heartbeat);
     await db.delete(issueComments);
     await db.delete(issueUserStates);
     await db.delete(activityLog);
     await db.delete(issues);
     await db.delete(heartbeatRunEvents);
+    await db.delete(costEvents);
     await db.delete(heartbeatRuns);
     await db.delete(agentWakeupRequests);
+    await db.delete(agentRuntimeState);
     await db.delete(principalPermissionGrants);
     await db.delete(companyMemberships);
     await db.delete(agents);
+    await db.delete(companySkills);
     await db.delete(companies);
     await db.delete(authUsers);
   });
@@ -129,6 +181,7 @@ describeEmbeddedPostgres("issue acceptance and seen routes (PEN-247)", { timeout
       responsibleUserId: userId,
       contextSnapshot: { issueId },
     });
+    seededRunIds.push(runId);
     await db.insert(issues).values({
       id: issueId,
       companyId,
