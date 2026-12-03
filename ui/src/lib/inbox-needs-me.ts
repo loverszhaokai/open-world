@@ -38,6 +38,18 @@ export function buildNeedsMeInboxSection(
   };
 }
 
+/**
+ * PEN-776: folding "Needs me" hides the rows already seen, never the unread
+ * ones — a collapsed section still lists its unread rows under the header.
+ */
+export function needsMeUnreadRowsWhenCollapsed(
+  section: InboxGroupedSection | null,
+  isUnread: (item: InboxWorkItem) => boolean,
+): InboxWorkItem[] {
+  if (!section || section.key !== INBOX_NEEDS_ME_SECTION_KEY) return [];
+  return section.displayItems.filter(isUnread);
+}
+
 /** Rows already shown in "Needs me" are not repeated in Mine below it. */
 export function withoutNeedsMeItems(
   items: InboxWorkItem[],

@@ -94,7 +94,12 @@ import { IssueAssigneeInlinePicker } from "../components/IssueAssigneeInlinePick
 import { cn, projectUrl } from "../lib/utils";
 import { StatusBadge } from "../components/StatusBadge";
 import { approvalLabel, defaultTypeIcon, typeIcon } from "../components/ApprovalPayload";
-import { buildNeedsMeInboxSection, INBOX_NEEDS_ME_SECTION_KEY, withoutNeedsMeItems } from "../lib/inbox-needs-me";
+import {
+  buildNeedsMeInboxSection,
+  INBOX_NEEDS_ME_SECTION_KEY,
+  needsMeUnreadRowsWhenCollapsed,
+  withoutNeedsMeItems,
+} from "../lib/inbox-needs-me";
 import { timeAgo } from "../lib/timeAgo";
 import { Button } from "@/components/ui/button";
 import {
@@ -1632,9 +1637,23 @@ function StreamlinedInbox({
   }, [selectedCompanyId]);
 
   // Build flat navigation list from visible rows so keyboard traversal respects collapsed groups.
+  // A collapsed "Needs me" keeps listing its unread rows (PEN-776).
+  const rowsShownWhenCollapsed = useMemo(() => {
+    const rows = new Map<string, InboxWorkItem[]>();
+    if (!collapsedGroupKeys.has(INBOX_NEEDS_ME_SECTION_KEY)) return rows;
+    const section = groupedSections.find((group) => group.key === INBOX_NEEDS_ME_SECTION_KEY) ?? null;
+    const unread = needsMeUnreadRowsWhenCollapsed(section, (item) => {
+      if (item.kind === "issue") return item.issue.isUnreadForMe === true;
+      if (!canArchiveFromTab) return false;
+      if (item.kind === "approval" && isApprovalResolvedForInbox(item.approval)) return false;
+      return !readItems.has(getInboxWorkItemKey(item));
+    });
+    if (unread.length > 0) rows.set(INBOX_NEEDS_ME_SECTION_KEY, unread);
+    return rows;
+  }, [canArchiveFromTab, collapsedGroupKeys, groupedSections, readItems]);
   const flatNavItems = useMemo((): NavEntry[] => {
-    return buildInboxKeyboardNavEntries(groupedSections, collapsedGroupKeys, collapsedInboxParents);
-  }, [collapsedGroupKeys, collapsedInboxParents, groupedSections]);
+    return buildInboxKeyboardNavEntries(groupedSections, collapsedGroupKeys, collapsedInboxParents, rowsShownWhenCollapsed);
+  }, [collapsedGroupKeys, collapsedInboxParents, groupedSections, rowsShownWhenCollapsed]);
   // Read the current nav list from event handlers without recreating them (and
   // without capturing a stale array), so hover can resolve the row's key.
   const flatNavItemsRef = useRef(flatNavItems);
@@ -3092,7 +3111,9 @@ function StreamlinedInbox({
                             their chevron — same as the tasks list. */}
                         <div className={cn("rounded-lg px-3 sm:pl-0 sm:pr-4", isGroupSelected ? "bg-accent/50" : "hover:bg-accent/50")}>
                         <IssueGroupHeader
-                          label={group.label}
+                          label={isGroupCollapsed && rowsShownWhenCollapsed.has(group.key)
+                            ? `${group.label} · ${rowsShownWhenCollapsed.get(group.key)!.length} unread`
+                            : group.label}
                           collapsible
                           collapsed={isGroupCollapsed}
                           onToggle={() => toggleGroupCollapse(group.key)}
@@ -3116,10 +3137,12 @@ function StreamlinedInbox({
                       </div>,
                     );
                   }
-                  if (isGroupCollapsed) return elements;
+                  const visibleItems = isGroupCollapsed
+                    ? rowsShownWhenCollapsed.get(group.key) ?? []
+                    : group.displayItems;
 
-                  for (let index = 0; index < group.displayItems.length; index += 1) {
-                    const item = group.displayItems[index]!;
+                  for (let index = 0; index < visibleItems.length; index += 1) {
+                    const item = visibleItems[index]!;
                     const navIdx = topFlatIndex.get(`${group.key}:${getInboxWorkItemKey(item)}`) ?? 0;
                     const wrapItem = (key: string, isSelected: boolean, child: ReactNode) => (
                       <div
@@ -3293,7 +3316,7 @@ function StreamlinedInbox({
                     const issue = item.issue;
                     const childIssues = group.childrenByIssueId.get(issue.id) ?? [];
                     const hasChildren = childIssues.length > 0;
-                    const isExpanded = hasChildren && !collapsedInboxParents.has(issue.id);
+                    const isExpanded = hasChildren && !isGroupCollapsed && !collapsedInboxParents.has(issue.id);
                     const canArchiveIssue = canArchiveFromTab && group.searchSection === "none";
                     const renderChildIssueRows = (
                       children: Issue[],
