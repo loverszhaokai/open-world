@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Issue } from "@paperclipai/shared";
-import { includeIssueHierarchyContext, withholdUnplacedSubtasks } from "./issue-hierarchy-context";
+import { includeIssueHierarchyContext, planIssueHierarchyChunks, withholdUnplacedSubtasks } from "./issue-hierarchy-context";
 
 const task = (id: string, parentId: string | null = null) => ({ id, parentId, companyId: "company" } as Issue);
 
@@ -35,5 +35,29 @@ describe("withholding unplaced sub-tasks", () => {
   });
   it("terminates on a parent cycle among loaded rows", () => {
     expect(ids(withholdUnplacedSubtasks([task("a", "b"), task("b", "a")], new Set()))).toEqual(["a", "b"]);
+  });
+});
+
+describe("planIssueHierarchyChunks", () => {
+  const present = (...ids: string[]) => new Set(ids);
+
+  it("asks only about the window, then only about roots the window newly reaches", () => {
+    const all = present("a", "b", "c", "d", "e");
+    const first = planIssueHierarchyChunks([], ["b", "a"], all, 1000);
+    expect(first).toEqual([["a", "b"]]);
+    expect(planIssueHierarchyChunks(first, ["b", "a"], all, 1000)).toBe(first);
+    expect(planIssueHierarchyChunks(first, ["a", "b", "c", "d"], all, 1000)).toEqual([["a", "b"], ["c", "d"]]);
+  });
+
+  it("covers rows past the first 1000 once the window reaches them", () => {
+    const ids = Array.from({ length: 1201 }, (_, index) => `r${String(index).padStart(4, "0")}`);
+    const chunks = planIssueHierarchyChunks([], ids, new Set(ids), 1000);
+    expect(chunks.map((chunk) => chunk.length)).toEqual([1000, 201]);
+    expect(chunks.flat()).toContain("r1200");
+  });
+
+  it("drops chunks whose roots all left the list and keeps partly present ones", () => {
+    const chunks = [["a", "b"], ["c"], ["d"]];
+    expect(planIssueHierarchyChunks(chunks, ["a"], present("a", "d"), 1000)).toEqual([["a", "b"], ["d"]]);
   });
 });

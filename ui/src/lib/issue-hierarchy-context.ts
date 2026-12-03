@@ -65,3 +65,27 @@ export function withholdUnplacedSubtasks(items: Issue[], coveredRootIds: Readonl
   };
   return items.filter((issue) => !isWithheld(issue));
 }
+
+/**
+ * Root ids to ask hierarchy context about, as stable chunks. Chunks are only
+ * appended (with the window roots no chunk holds yet, at most `maxPerChunk`
+ * each) or dropped once none of their roots is in the list any more, so a
+ * growing window fetches only its new roots. Returns `chunks` itself when
+ * nothing changes.
+ */
+export function planIssueHierarchyChunks(
+  chunks: string[][],
+  windowIds: string[],
+  presentIds: ReadonlySet<string>,
+  maxPerChunk: number,
+): string[][] {
+  const kept = chunks.filter((chunk) => chunk.some((id) => presentIds.has(id)));
+  const known = new Set(kept.flat());
+  const missing = [...new Set(windowIds)].filter((id) => !known.has(id));
+  if (missing.length === 0 && kept.length === chunks.length) return chunks;
+  const added: string[][] = [];
+  for (let start = 0; start < missing.length; start += maxPerChunk) {
+    added.push(missing.slice(start, start + maxPerChunk).sort());
+  }
+  return [...kept, ...added];
+}

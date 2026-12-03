@@ -6817,6 +6817,26 @@ async function issueHierarchyContextIds(
         .groupBy(issues.parentId);
       for (const row of countRows) if (row.parentId) childCountByParentId[row.parentId] = Number(row.count);
     }
+    // A cut can leave an expanded node with sub-tasks that were not returned;
+    // count those parents too so the list can show they have more.
+    if (truncated) {
+      const inTreeIds = [...inTree];
+      const cutParents = inTreeIds.filter((id) => !collapsed.has(id));
+      if (cutParents.length > 0) {
+        const cutRows: Array<{ parentId: string | null; count: number; hidden: number }> = await dbOrTx
+          .select({
+            parentId: issues.parentId,
+            count: sql<number>`count(*)::int`,
+            hidden: sql<number>`(count(*) filter (where ${notInArray(issues.id, inTreeIds)}))::int`,
+          })
+          .from(issues)
+          .where(and(inArray(issues.parentId, cutParents), nodeCondition))
+          .groupBy(issues.parentId);
+        for (const row of cutRows) {
+          if (row.parentId && Number(row.hidden) > 0) childCountByParentId[row.parentId] = Number(row.count);
+        }
+      }
+    }
   }
   return { ancestorIds, descendantIds, childCountByParentId, truncated };
 }

@@ -2888,6 +2888,51 @@ describe("IssuesList", () => {
       });
       act(() => root.unmount());
     });
+
+    it("asks about the rendered window and, on scroll, only about the roots it newly reaches", async () => {
+      const roots = Array.from({ length: 300 }, (_, index) => createIssue({
+        id: `human-${String(index).padStart(3, "0")}`, title: `Human ${index}`,
+        createdByUserId: "person", originKind: "manual", updatedAt: at(0),
+      }));
+      const { root } = renderWithQueryClient(renderList(roots), container);
+      // First paint renders 100 rows; context covers them plus one batch ahead.
+      await waitForAssertion(() => expect(container.querySelectorAll("[data-testid='issue-row']")).toHaveLength(100));
+      expect(mockIssuesApi.hierarchyContext).toHaveBeenCalledTimes(1);
+      const firstIds = mockIssuesApi.hierarchyContext.mock.calls[0]![1].rootIds as string[];
+      expect(firstIds).toHaveLength(250);
+
+      act(() => {
+        setDocumentScrollMetrics({ innerHeight: 600, scrollY: 1500, scrollHeight: 2000 });
+        window.dispatchEvent(new Event("scroll"));
+      });
+      await flushAnimationFrame();
+      await waitForAssertion(() => expect(mockIssuesApi.hierarchyContext).toHaveBeenCalledTimes(2));
+      const nextIds = mockIssuesApi.hierarchyContext.mock.calls[1]![1].rootIds as string[];
+      expect(nextIds).toHaveLength(50);
+      expect(nextIds.filter((id) => firstIds.includes(id))).toEqual([]);
+      act(() => root.unmount());
+    });
+
+    it("says when the hierarchy was cut and shows a cut parent still has sub-tasks", async () => {
+      const humanRoot = createIssue({ id: "human-root", title: "Human root", createdByUserId: "person", originKind: "manual" });
+      const cutRoot = createIssue({ id: "cut-root", title: "Cut root", createdByUserId: "person", originKind: "manual" });
+      const agentChild = createIssue({ id: "agent-child", title: "Agent child", parentId: "human-root", createdByAgentId: "agent" });
+      mockIssuesApi.hierarchyContext.mockResolvedValue({
+        issues: [{ ...agentChild, role: "descendant" }],
+        childCountByParentId: { "human-root": 3, "cut-root": 2 },
+        truncated: true,
+      });
+      const { root } = renderWithQueryClient(renderList([humanRoot, cutRoot]), container);
+      await waitForAssertion(() => {
+        expect(container.querySelector("[data-testid='issue-hierarchy-truncated']")).not.toBeNull();
+        const notLoaded = Array.from(container.querySelectorAll("[data-testid='issue-unloaded-sub-tasks']"))
+          .map((node) => node.textContent);
+        expect(notLoaded.sort()).toEqual(["(+2 sub-tasks not loaded)", "(+2 sub-tasks not loaded)"]);
+        // The root whose sub-tasks were all cut still gets a chevron.
+        expect(container.querySelectorAll("[aria-label='Collapse sub-tasks']")).toHaveLength(2);
+      });
+      act(() => root.unmount());
+    });
   });
 
 });

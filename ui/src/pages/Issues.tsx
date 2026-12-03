@@ -177,13 +177,17 @@ function OrganizationIssues({
   // PEN-247: hide issues the board user explicitly marked 已看完.
   const hideSeen = searchParams.get("hideSeen") === "1";
   const toggleHideSeen = useCallback(() => {
+    if (selectedCompanyId) {
+      // Usage only; a failed count must not get in the way of the toggle.
+      void issuesApi.recordHideSeenToggle(selectedCompanyId, !hideSeen).catch(() => undefined);
+    }
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev);
       if (next.get("hideSeen") === "1") next.delete("hideSeen");
       else next.set("hideSeen", "1");
       return next;
     }, { replace: true });
-  }, [setSearchParams]);
+  }, [hideSeen, selectedCompanyId, setSearchParams]);
 
   const urlSearch = searchParams.get("q") ?? "";
   const [searchOverride, setSearchOverride] = useState<{ search: string; locationSearch: string } | null>(null);

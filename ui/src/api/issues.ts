@@ -260,6 +260,9 @@ export const issuesApi = {
       body,
       options,
     ),
+  /** Usage count for the list's 「隐藏已看完」toggle (PEN-713). */
+  recordHideSeenToggle: (companyId: string, enabled: boolean) =>
+    api.post<void>(`/companies/${companyId}/issues/hide-seen-toggles`, { enabled }),
   count: (
     companyId: string,
     filters: {

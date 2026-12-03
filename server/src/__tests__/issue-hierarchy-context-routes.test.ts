@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { companies, companyMemberships, createDb, issues, principalPermissionGrants } from "@paperclipai/db";
+import { eq } from "drizzle-orm";
+import { activityLog, companies, companyMemberships, createDb, issues, principalPermissionGrants } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -24,6 +25,7 @@ describeEmbeddedPostgres("POST /companies/:companyId/issues/hierarchy-context", 
   }, 20_000);
 
   afterEach(async () => {
+    await db.delete(activityLog);
     await db.delete(issues);
     await db.delete(principalPermissionGrants);
     await db.delete(companyMemberships);
@@ -34,11 +36,16 @@ describeEmbeddedPostgres("POST /companies/:companyId/issues/hierarchy-context", 
     await tempDb?.cleanup();
   });
 
-  function createApp(companyId: string) {
+  function createApp(companyId: string, actorType: "board" | "agent" = "board") {
     const app = express();
     app.use(express.json());
     app.use((req, _res, next) => {
-      (req as any).actor = {
+      (req as any).actor = actorType === "agent" ? {
+        type: "agent",
+        agentId: randomUUID(),
+        companyId,
+        source: "agent_key",
+      } : {
         type: "board",
         userId: "board-user",
         companyIds: [companyId],
@@ -116,5 +123,28 @@ describeEmbeddedPostgres("POST /companies/:companyId/issues/hierarchy-context", 
       .post(`/api/companies/${companyId}/issues/hierarchy-context`)
       .send({ rootIds: Array.from({ length: 1001 }, () => randomUUID()), collapsedParentIds: [], includeDescendants: true });
     expect(res.status).toBe(400);
+  });
+
+  it("records each hide-seen toggle by a board user for usage counts", async () => {
+    const companyId = await seedCompany();
+    const app = createApp(companyId);
+    expect((await request(app).post(`/api/companies/${companyId}/issues/hide-seen-toggles`).send({ enabled: true })).status).toBe(204);
+    expect((await request(app).post(`/api/companies/${companyId}/issues/hide-seen-toggles`).send({ enabled: false })).status).toBe(204);
+    expect((await request(app).post(`/api/companies/${companyId}/issues/hide-seen-toggles`).send({ enabled: "yes" })).status).toBe(400);
+
+    const rows = await db.select().from(activityLog).where(eq(activityLog.action, "issues.hide_seen_toggled"));
+    expect(rows.map((row) => [row.actorId, row.entityId, (row.details as { enabled: boolean }).enabled])).toEqual(
+      expect.arrayContaining([["board-user", companyId, true], ["board-user", companyId, false]]),
+    );
+    expect(rows).toHaveLength(2);
+  });
+
+  it("does not let an agent record a hide-seen toggle", async () => {
+    const companyId = await seedCompany();
+    const res = await request(createApp(companyId, "agent"))
+      .post(`/api/companies/${companyId}/issues/hide-seen-toggles`)
+      .send({ enabled: true });
+    expect(res.status).toBe(403);
+    expect(await db.select().from(activityLog)).toEqual([]);
   });
 });

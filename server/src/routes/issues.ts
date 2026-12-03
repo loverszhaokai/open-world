@@ -439,6 +439,7 @@ const issueHierarchyContextSchema = z.object({
   collapsedParentIds: z.array(z.string()).max(ISSUE_HIERARCHY_CONTEXT_MAX_ROWS).default([]),
   includeDescendants: z.boolean().default(true),
 }).strict();
+const issueHideSeenToggleSchema = z.object({ enabled: z.boolean() }).strict();
 const revokeIssueAccessGrantSchema = z.object({}).strict().default({});
 const createIssueAccessGrantSchema = z.object({
   subjectType: z.enum(["user", "agent"]),
@@ -12338,6 +12339,32 @@ export function issueRoutes(
     });
     res.json({ issueId: issue.id, seenAt: null });
   });
+
+  // Usage of the list's 「隐藏已看完」toggle (PEN-713), kept to decide whether it stays.
+  router.post(
+    "/companies/:companyId/issues/hide-seen-toggles",
+    validate(issueHideSeenToggleSchema),
+    async (req, res) => {
+      const companyId = req.params.companyId as string;
+      assertCompanyAccess(req, companyId);
+      const userId = requireBoardUserId(req, res, "record a list toggle");
+      if (!userId) return;
+      const actor = getActorInfo(req);
+      await logActivity(db, {
+        companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        agentId: actor.agentId,
+        runId: actor.runId,
+        agentApiKeyId: actor.agentApiKeyId,
+        action: "issues.hide_seen_toggled",
+        entityType: "company",
+        entityId: companyId,
+        details: { userId, enabled: (req.body as z.infer<typeof issueHideSeenToggleSchema>).enabled },
+      });
+      res.status(204).end();
+    },
+  );
 
   // 「已接受」is an explicit board-user signal (PEN-247). Agents get 403 so an
   // agent can never self-certify that the human accepted its work.

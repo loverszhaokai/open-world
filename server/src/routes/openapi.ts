@@ -9760,6 +9760,46 @@ registry.registerPath({
 
 registry.registerPath({
   method: "post",
+  path: "/api/companies/{companyId}/issues/hierarchy-context",
+  tags: ["issues"],
+  summary: "Get the ancestors and sub-tasks of listed issues",
+  request: {
+    params: z.object({ companyId: z.string() }),
+    body: jsonBody(
+      z.object({
+        rootIds: z.array(z.string()).max(1000),
+        collapsedParentIds: z.array(z.string()).max(2000).optional(),
+        includeDescendants: z.boolean().optional(),
+      }).strict(),
+    ),
+  },
+  responses: {
+    200: r.ok(),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+  },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/companies/{companyId}/issues/hide-seen-toggles",
+  tags: ["issues"],
+  summary: "Record a board user switching the task list's hide-seen filter",
+  request: {
+    params: z.object({ companyId: z.string() }),
+    body: jsonBody(z.object({ enabled: z.boolean() }).strict()),
+  },
+  responses: {
+    204: r.noContent,
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+  },
+});
+
+registry.registerPath({
+  method: "post",
   path: "/api/issues/{id}/external-objects/refresh",
   tags: ["issues"],
   summary: "Refresh external objects mentioned by an issue",
