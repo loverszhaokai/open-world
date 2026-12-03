@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { Approval, Issue } from "@paperclipai/shared";
-import { getInboxWorkItemKey, getInboxWorkItems } from "./inbox";
-import { buildNeedsMeInboxSection, INBOX_NEEDS_ME_SECTION_KEY, withoutNeedsMeItems } from "./inbox-needs-me";
+import { buildInboxKeyboardNavEntries, getInboxWorkItemKey, getInboxWorkItems } from "./inbox";
+import {
+  buildNeedsMeInboxSection,
+  INBOX_NEEDS_ME_SECTION_KEY,
+  needsMeUnreadRowsWhenCollapsed,
+  withoutNeedsMeItems,
+} from "./inbox-needs-me";
 
 const me = "user-me";
 
@@ -61,5 +66,22 @@ describe("inbox Needs me section", () => {
       ["approval:a2", "issue:i3"],
     );
     expect(withoutNeedsMeItems(mine, null)).toBe(mine);
+  });
+
+  it("keeps unread rows listed when the section is collapsed (PEN-776)", () => {
+    const unreadIssue = { ...issue("i1"), isUnreadForMe: true } as Issue;
+    const section = buildNeedsMeInboxSection([unreadIssue, issue("i2")], [approval("a1", "pending")], me);
+    const isUnread = (item: Parameters<typeof getInboxWorkItemKey>[0]) =>
+      item.kind === "issue" ? item.issue.isUnreadForMe === true : getInboxWorkItemKey(item) === "approval:a1";
+
+    const rows = needsMeUnreadRowsWhenCollapsed(section, isUnread);
+    expect(rows.map(getInboxWorkItemKey).sort()).toEqual(["approval:a1", "issue:i1"]);
+    expect(needsMeUnreadRowsWhenCollapsed(null, isUnread)).toEqual([]);
+
+    const collapsed = new Set([INBOX_NEEDS_ME_SECTION_KEY]);
+    const nav = buildInboxKeyboardNavEntries([section!], collapsed, new Set(), new Map([[INBOX_NEEDS_ME_SECTION_KEY, rows]]));
+    expect(nav.map((entry) => entry.type)).toEqual(["group", "top", "top"]);
+    expect(nav[0]).toMatchObject({ type: "group", collapsed: true });
+    expect(buildInboxKeyboardNavEntries([section!], collapsed, new Set())).toHaveLength(1);
   });
 });

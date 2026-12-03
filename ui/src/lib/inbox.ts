@@ -1252,6 +1252,7 @@ export function buildInboxKeyboardNavEntries(
   groupedSections: ReadonlyArray<InboxKeyboardGroupSection>,
   collapsedGroupKeys: ReadonlySet<string>,
   collapsedInboxParents: ReadonlySet<string>,
+  rowsShownWhenCollapsed: ReadonlyMap<string, readonly InboxWorkItem[]> = new Map(),
 ): InboxKeyboardNavEntry[] {
   const entries: InboxKeyboardNavEntry[] = [];
 
@@ -1265,7 +1266,18 @@ export function buildInboxKeyboardNavEntries(
         collapsed: isCollapsed,
       });
     }
-    if (isCollapsed) continue;
+    if (isCollapsed) {
+      // A collapsed group may still show some rows (unread "Needs me", PEN-776);
+      // they are flat — their children stay folded with the group.
+      for (const item of rowsShownWhenCollapsed.get(group.key) ?? []) {
+        entries.push({
+          type: "top",
+          itemKey: `${group.key}:${getInboxWorkItemKey(item)}`,
+          item,
+        });
+      }
+      continue;
+    }
 
     const addIssueChildren = (issueId: string, seen: ReadonlySet<string>) => {
       const children = group.childrenByIssueId.get(issueId);
