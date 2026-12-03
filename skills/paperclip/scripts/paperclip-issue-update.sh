@@ -13,9 +13,12 @@ newlines when building the JSON payload for PATCH /api/issues/{issueId}.
 
 --comment-only posts the comment with POST /api/issues/{issueId}/comments and
 changes nothing else. It checks that the stored body matches the text sent.
+Use it for one-line comments too. Do not write a separate python3 -c / node -e /
+curl -d command for a short comment.
 
 Always quote the heredoc delimiter (<<'MD'). An unquoted <<MD, or body text in
-"--comment \"...\"", lets bash run `backticks` and $(...) inside the text.
+any double-quoted argument ("--comment \"...\"", python3 -c "...", node -e "...",
+curl -d "..."), lets bash run `backticks` and $(...) inside the text.
 
 Examples:
   scripts/paperclip-issue-update.sh --issue-id "$PAPERCLIP_TASK_ID" --status in_progress <<'MD'

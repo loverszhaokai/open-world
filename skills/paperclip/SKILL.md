@@ -256,7 +256,15 @@ Done
 MD
 ```
 
-**Shell-safe bodies (required).** Comment and description text often contains backticks (`` `PEN-123` ``, `` `git diff` ``) and `$`. Bash runs those as command substitution unless the text is quoted, so a careless send can post a mangled comment or even run the command. Always quote the heredoc delimiter (`<<'MD'`, never `<<MD` or `<<EOF`). Never put body text inside a double-quoted shell string such as `curl -d "…"`, `--comment "…"` or `jq --arg body "…"`. For a comment without a status change, use `--comment-only`. For other fields, write the text to a file with a quoted heredoc, then build the JSON with `jq -n --rawfile body file.md '{description: $body}'`. If a comment already went out wrong, delete it (`DELETE /api/issues/{issueId}/comments/{commentId}`) and repost it; do not leave the broken one with a correction under it.
+**Shell-safe bodies (required).** Comment and description text often contains backticks (`` `PEN-123` ``, `` `git diff` ``) and `$`. Bash runs those as command substitution unless the text is quoted, so a careless send can post a mangled comment or even run the command.
+
+The rule is a principle, not a list. **Body text may only reach the shell through a quoted heredoc** (`<<'MD'`, never `<<MD` or `<<EOF`): pipe it into the helper, or write it to a file and read that file. **No double-quoted argument may contain body text, whatever the command.** That covers `curl -d "…"`, `--comment "…"`, `jq --arg body "…"`, `python3 -c "…"`, `node -e "…"`, `echo "…" > file` and any command not named here. Building the JSON inside `python3 -c "…json.dumps({'body': '…'})"` does not help: bash expands the double-quoted argument before Python runs. This applies to one-line comments too.
+
+- Comment without a status change, **even a one-line one**: `--comment-only` with a quoted heredoc (below).
+- Other fields: write the text to a file with a quoted heredoc, then build the JSON with `jq -n --rawfile body file.md '{description: $body}'`.
+- A tool's output reporting `command not found`, or a sha or ID missing from what you sent, means the body was expanded. Check before you move on.
+
+If a comment already went out wrong, delete it (`DELETE /api/issues/{issueId}/comments/{commentId}`) and repost it; do not leave the broken one with a correction under it.
 
 ```bash
 bash "$paperclip_skill_dir/scripts/paperclip-issue-update.sh" --issue-id "$PAPERCLIP_TASK_ID" --comment-only <<'MD'

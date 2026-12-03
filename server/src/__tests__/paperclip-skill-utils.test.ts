@@ -556,6 +556,21 @@ describe("paperclip skill utils", () => {
     // paperclip-issue-update-helper.test.ts against a live local server.
   });
 
+  it("states the shell-safe body rule as a principle that covers python3 -c and node -e", async () => {
+    const skillBody = await fs.readFile(path.resolve("skills/paperclip/SKILL.md"), "utf8");
+    const rule = skillBody.split("**Shell-safe bodies (required).**")[1]?.split("Status values:")[0];
+    const helperBody = await fs.readFile(path.resolve("skills/paperclip/scripts/paperclip-issue-update.sh"), "utf8");
+
+    expect(rule).toBeTruthy();
+    expect(rule).toContain("Body text may only reach the shell through a quoted heredoc");
+    expect(rule).toContain("No double-quoted argument may contain body text, whatever the command");
+    expect(rule).toContain('`python3 -c "…"`');
+    expect(rule).toContain('`node -e "…"`');
+    expect(rule).toContain("even a one-line one");
+    expect(helperBody).toContain("Use it for one-line comments too");
+    expect(helperBody).toContain('python3 -c "..."');
+  });
+
   it("keeps the create-issue-interaction-ui guide as a maintainer-only skill", async () => {
     const skillPath = path.resolve(".agents/skills/create-issue-interaction-ui/SKILL.md");
     const skillBody = await fs.readFile(skillPath, "utf8");
