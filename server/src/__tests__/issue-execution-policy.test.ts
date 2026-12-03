@@ -1573,6 +1573,135 @@ describe("issue execution policy transitions", () => {
     });
   });
 
+  describe("author is the only participant of a later stage (PEN-787)", () => {
+    function authorOnlyApprovalPolicy() {
+      return makePolicy([
+        { type: "review", participants: [{ type: "agent", agentId: qaAgentId }] },
+        { type: "approval", participants: [{ type: "agent", agentId: coderAgentId }] },
+      ]);
+    }
+
+    it.each(["in_review", "done"])("rejects submission (requested %s) before the reviewer runs", (requestedStatus) => {
+      const policy = authorOnlyApprovalPolicy();
+      expect(() =>
+        applyIssueExecutionPolicyTransition({
+          issue: {
+            status: "in_progress",
+            assigneeAgentId: coderAgentId,
+            assigneeUserId: null,
+            executionPolicy: policy,
+            executionState: null,
+          },
+          policy,
+          requestedStatus,
+          requestedAssigneePatch: {},
+          actor: { agentId: coderAgentId },
+          commentBody: "Ready for review",
+        }),
+      ).toThrow(expect.objectContaining({
+        status: 422,
+        message: expect.stringMatching(/author \(agent 11111111-.*\) is the only participant of approval stage 2.*Replace that participant or add another one/),
+        details: expect.objectContaining({
+          code: "stage_only_participant_is_author",
+          stageId: policy.stages[1].id,
+          stageIndex: 1,
+          stageType: "approval",
+          author: { type: "agent", agentId: coderAgentId, userId: null },
+        }),
+      }));
+    });
+
+    it("rejects resubmission after changes requested", () => {
+      const policy = authorOnlyApprovalPolicy();
+      const reviewStage = policy.stages[0];
+      expect(() =>
+        applyIssueExecutionPolicyTransition({
+          issue: {
+            status: "in_progress",
+            assigneeAgentId: coderAgentId,
+            assigneeUserId: null,
+            executionPolicy: policy,
+            executionState: {
+              status: "changes_requested",
+              currentStageId: reviewStage.id,
+              currentStageIndex: 0,
+              currentStageType: "review",
+              currentParticipant: { type: "agent", agentId: qaAgentId },
+              returnAssignee: { type: "agent", agentId: coderAgentId },
+              completedStageIds: [],
+              lastDecisionId: null,
+              lastDecisionOutcome: "changes_requested",
+            },
+          },
+          policy,
+          requestedStatus: "in_review",
+          requestedAssigneePatch: {},
+          actor: { agentId: coderAgentId },
+          commentBody: "Fixed",
+        }),
+      ).toThrow(expect.objectContaining({ status: 422, details: expect.objectContaining({ code: "stage_only_participant_is_author" }) }));
+    });
+
+    it("still submits when the later stage has another eligible participant", () => {
+      const policy = makePolicy([
+        { type: "review", participants: [{ type: "agent", agentId: qaAgentId }] },
+        {
+          type: "approval",
+          participants: [
+            { type: "agent", agentId: coderAgentId },
+            { type: "agent", agentId: ctoAgentId },
+          ],
+        },
+      ]);
+      const result = applyIssueExecutionPolicyTransition({
+        issue: {
+          status: "in_progress",
+          assigneeAgentId: coderAgentId,
+          assigneeUserId: null,
+          executionPolicy: policy,
+          executionState: null,
+        },
+        policy,
+        requestedStatus: "in_review",
+        requestedAssigneePatch: {},
+        actor: { agentId: coderAgentId },
+        commentBody: "Ready for review",
+      });
+      expect(result.patch.assigneeAgentId).toBe(qaAgentId);
+    });
+
+    it("explains the author deadlock when an in-flight approval cannot be staffed", () => {
+      const policy = authorOnlyApprovalPolicy();
+      const reviewStage = policy.stages[0];
+      expect(() =>
+        applyIssueExecutionPolicyTransition({
+          issue: {
+            status: "in_review",
+            assigneeAgentId: qaAgentId,
+            assigneeUserId: null,
+            executionPolicy: policy,
+            executionState: {
+              status: "pending",
+              currentStageId: reviewStage.id,
+              currentStageIndex: 0,
+              currentStageType: "review",
+              currentParticipant: { type: "agent", agentId: qaAgentId },
+              returnAssignee: { type: "agent", agentId: coderAgentId },
+              completedStageIds: [],
+              lastDecisionId: null,
+              lastDecisionOutcome: null,
+            },
+          },
+          policy,
+          requestedStatus: "done",
+          requestedAssigneePatch: {},
+          actor: { agentId: qaAgentId },
+          commentBody: "APPROVED",
+        }),
+      ).toThrow(expect.objectContaining({ status: 422, details: expect.objectContaining({ code: "stage_only_participant_is_author" }) }));
+    });
+  });
+
   describe("policy edits while a stage is active", () => {
     it("clears the active execution state when its stage is removed from the policy", () => {
       const reviewAndApproval = twoStagePolicy();
