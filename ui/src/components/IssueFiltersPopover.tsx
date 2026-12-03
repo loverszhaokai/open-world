@@ -111,6 +111,7 @@ export function IssueFiltersPopover({
   currentUserId,
   enableExternalObjectFilters = true,
   enableAgentCreatedVisibilityFilter = false,
+  defaultShowAgentCreatedTasks = false,
   buttonVariant = "ghost",
   iconOnly = false,
   creators,
@@ -126,6 +127,8 @@ export function IssueFiltersPopover({
   currentUserId?: string | null;
   enableExternalObjectFilters?: boolean;
   enableAgentCreatedVisibilityFilter?: boolean;
+  /** Where Clear leaves the agent-created toggle (project pages: on). */
+  defaultShowAgentCreatedTasks?: boolean;
   buttonVariant?: "ghost" | "outline";
   iconOnly?: boolean;
   creators?: CreatorOption[];
@@ -180,7 +183,7 @@ export function IssueFiltersPopover({
     [creatorOptionById, currentUserId, state.creators],
   );
   const clearFilters = () => {
-    onChange(defaultIssueFilterState);
+    onChange({ ...defaultIssueFilterState, showAgentCreatedTasks: defaultShowAgentCreatedTasks });
     inboxScopeFilters?.onClear();
   };
 

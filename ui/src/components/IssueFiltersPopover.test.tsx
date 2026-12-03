@@ -210,4 +210,30 @@ describe("IssueFiltersPopover", () => {
 
     act(() => root.unmount());
   });
+
+  it.each(["streamlined", "legacy"] as const)("clears the agent-created toggle back to the page default (%s)", (presentation) => {
+    const root = createRoot(container);
+    const onChange = vi.fn();
+    act(() => {
+      root.render(
+        <IssueFiltersPopover
+          presentation={presentation}
+          state={{ ...defaultIssueFilterState, showAgentCreatedTasks: false, liveOnly: true }}
+          onChange={onChange}
+          activeFilterCount={2}
+          enableExternalObjectFilters={false}
+          enableAgentCreatedVisibilityFilter
+          defaultShowAgentCreatedTasks
+        />,
+      );
+    });
+
+    const clearButton = Array.from(container.querySelectorAll("button"))
+      .find((button) => button.textContent?.trim() === "Clear");
+    expect(clearButton).not.toBeUndefined();
+    act(() => clearButton?.click());
+    expect(onChange).toHaveBeenCalledWith({ ...defaultIssueFilterState, showAgentCreatedTasks: true });
+
+    act(() => root.unmount());
+  });
 });

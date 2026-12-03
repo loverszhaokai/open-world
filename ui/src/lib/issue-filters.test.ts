@@ -78,6 +78,9 @@ describe("issue filters", () => {
     expect(applyIssueFilters(issues, defaultIssueFilterState, null, false)).toEqual(issues);
     expect(countActiveIssueFilters(defaultIssueFilterState, true)).toBe(0);
     expect(countActiveIssueFilters({ ...defaultIssueFilterState, showAgentCreatedTasks: true }, true)).toBe(1);
+    // Project pages show agent-created tasks by default, so only hiding them counts (PEN-793).
+    expect(countActiveIssueFilters({ ...defaultIssueFilterState, showAgentCreatedTasks: true }, true, true)).toBe(0);
+    expect(countActiveIssueFilters(defaultIssueFilterState, true, true)).toBe(1);
   });
 
   it("defaults legacy and invalid preferences to hidden without losing other filters", () => {

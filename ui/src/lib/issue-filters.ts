@@ -270,6 +270,7 @@ export function applyIssueFilters(
 export function countActiveIssueFilters(
   state: IssueFilterState,
   enableAgentCreatedVisibilityFilter = false,
+  defaultShowAgentCreatedTasks = false,
 ): number {
   let count = 0;
   if (state.statuses.length > 0) count += 1;
@@ -281,6 +282,7 @@ export function countActiveIssueFilters(
   if (state.workspaces.length > 0) count += 1;
   if (state.liveOnly) count += 1;
   if (state.externalObjectStatuses.length > 0) count += 1;
-  if (enableAgentCreatedVisibilityFilter && state.showAgentCreatedTasks) count += 1;
+  // Counted only when it departs from the page's default (PEN-793).
+  if (enableAgentCreatedVisibilityFilter && state.showAgentCreatedTasks !== defaultShowAgentCreatedTasks) count += 1;
   return count;
 }
