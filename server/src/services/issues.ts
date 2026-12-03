@@ -171,6 +171,7 @@ import { instanceSettingsService } from "./instance-settings.js";
 import { redactCurrentUserText } from "../log-redaction.js";
 import { redactSensitiveText } from "../redaction.js";
 import {
+  findNearestAncestorGoalId,
   resolveIssueGoalId,
   resolveNextIssueGoalId,
 } from "./issue-goal-fallback.js";
@@ -10154,7 +10155,8 @@ export function issueService(db: Db) {
             : (inheritStrategyOnly && childInheritsParentProject
                 ? parent.projectWorkspaceId
                 : undefined),
-        goalId: issueData.goalId ?? parent.goalId,
+        // create() resolves the nearest ancestor goal (parent first).
+        goalId: issueData.goalId,
         actorResponsibleUserId: issueData.actorResponsibleUserId ?? null,
         trustExplicitResponsibleUserId:
           issueData.trustExplicitResponsibleUserId === true,
@@ -10846,6 +10848,9 @@ export function issueService(db: Db) {
           companyId,
           issueData.projectId,
         );
+        const ancestorGoalId = issueData.goalId
+          ? null
+          : await findNearestAncestorGoalId(tx, companyId, issueData.parentId);
         // Cache the project policy lookup for this insert so the default
         // workspace-settings block does not re-query the project row.
         let projectPolicyCached: ReturnType<
@@ -11058,6 +11063,7 @@ export function issueService(db: Db) {
           goalId: resolveIssueGoalId({
             projectId: issueData.projectId,
             goalId: issueData.goalId,
+            ancestorGoalId,
             projectGoalId,
             defaultGoalId: defaultCompanyGoal?.id ?? null,
           }),

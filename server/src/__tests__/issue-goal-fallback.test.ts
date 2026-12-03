@@ -26,6 +26,29 @@ describe("issue goal fallback", () => {
     ).toBe("goal-2");
   });
 
+  it("prefers the nearest ancestor goal over project and company fallbacks", () => {
+    expect(
+      resolveIssueGoalId({
+        projectId: "project-1",
+        goalId: null,
+        ancestorGoalId: "goal-ancestor",
+        projectGoalId: "goal-2",
+        defaultGoalId: "goal-1",
+      }),
+    ).toBe("goal-ancestor");
+  });
+
+  it("keeps an explicit goal over the ancestor goal", () => {
+    expect(
+      resolveIssueGoalId({
+        projectId: null,
+        goalId: "goal-2",
+        ancestorGoalId: "goal-ancestor",
+        defaultGoalId: "goal-1",
+      }),
+    ).toBe("goal-2");
+  });
+
   it("inherits the project goal when creating a project-linked issue", () => {
     expect(
       resolveIssueGoalId({

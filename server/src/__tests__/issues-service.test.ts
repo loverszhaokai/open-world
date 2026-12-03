@@ -4631,6 +4631,226 @@ describeEmbeddedPostgres("issueService.create workspace inheritance", () => {
   });
 });
 
+describeEmbeddedPostgres("issueService.create ancestor goal inheritance (PEN-742)", () => {
+  let db!: ReturnType<typeof createDb>;
+  let svc!: ReturnType<typeof issueService>;
+  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+
+  beforeAll(async () => {
+    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-issues-goal-inherit-");
+    db = createDb(tempDb.connectionString);
+    svc = issueService(db);
+    await ensureIssueRelationsTable(db);
+  }, 20_000);
+
+  afterEach(async () => {
+    await db.delete(issueRelations);
+    await db.delete(activityLog);
+    await db.delete(issues);
+    await db.delete(projects);
+    await db.delete(goals);
+    await db.delete(companies);
+  });
+
+  afterAll(async () => {
+    await tempDb?.cleanup();
+  });
+
+  async function seedGoal(companyId: string, title: string, level: "company" | "task" = "task") {
+    const id = randomUUID();
+    await db.insert(goals).values({ id, companyId, title, level, status: "active" });
+    return id;
+  }
+
+  /** grandparent (goal?) -> parent (no goal); returns ids. */
+  async function seedChain(companyId: string, grandparentGoalId: string | null) {
+    const grandparentId = randomUUID();
+    const parentId = randomUUID();
+    await db.insert(issues).values({
+      id: grandparentId,
+      companyId,
+      goalId: grandparentGoalId,
+      title: "Grandparent",
+      status: "in_progress",
+      priority: "medium",
+    });
+    await db.insert(issues).values({
+      id: parentId,
+      companyId,
+      parentId: grandparentId,
+      goalId: null,
+      title: "Parent without goal",
+      status: "in_progress",
+      priority: "medium",
+    });
+    return { grandparentId, parentId };
+  }
+
+  it("create() inherits the grandparent goal when the direct parent has none", async () => {
+    const companyId = randomUUID();
+    await seedIssueCompany(db, companyId);
+    await seedGoal(companyId, "Company default", "company");
+    const grandparentGoalId = await seedGoal(companyId, "Grandparent goal");
+    const { parentId } = await seedChain(companyId, grandparentGoalId);
+
+    const child = await svc.create(companyId, { title: "Grandchild", status: "todo", parentId });
+
+    expect(child.goalId).toBe(grandparentGoalId);
+  });
+
+  it("createChild() inherits the grandparent goal when the direct parent has none", async () => {
+    const companyId = randomUUID();
+    await seedIssueCompany(db, companyId);
+    await seedGoal(companyId, "Company default", "company");
+    const grandparentGoalId = await seedGoal(companyId, "Grandparent goal");
+    const { parentId } = await seedChain(companyId, grandparentGoalId);
+
+    const { issue: child } = await svc.createChild(parentId, { title: "Grandchild", status: "todo" });
+
+    expect(child.goalId).toBe(grandparentGoalId);
+  });
+
+  it("keeps an explicit goalId over the ancestor goal", async () => {
+    const companyId = randomUUID();
+    await seedIssueCompany(db, companyId);
+    const grandparentGoalId = await seedGoal(companyId, "Grandparent goal");
+    const explicitGoalId = await seedGoal(companyId, "Explicit goal");
+    const { parentId } = await seedChain(companyId, grandparentGoalId);
+
+    const created = await svc.create(companyId, {
+      title: "Explicit",
+      status: "todo",
+      parentId,
+      goalId: explicitGoalId,
+    });
+    const { issue: child } = await svc.createChild(parentId, {
+      title: "Explicit child",
+      status: "todo",
+      goalId: explicitGoalId,
+    });
+
+    expect(created.goalId).toBe(explicitGoalId);
+    expect(child.goalId).toBe(explicitGoalId);
+  });
+
+  it("falls back to the project goal, then the company default, when no ancestor has a goal", async () => {
+    const companyId = randomUUID();
+    const projectId = randomUUID();
+    await seedIssueCompany(db, companyId);
+    const defaultGoalId = await seedGoal(companyId, "Company default", "company");
+    const projectGoalId = await seedGoal(companyId, "Project goal");
+    await db.insert(projects).values({
+      id: projectId,
+      companyId,
+      goalId: projectGoalId,
+      name: "Goal project",
+      status: "in_progress",
+    });
+    const { parentId } = await seedChain(companyId, null);
+
+    const inProject = await svc.create(companyId, {
+      title: "In project",
+      status: "todo",
+      parentId,
+      projectId,
+    });
+    const noProject = await svc.create(companyId, { title: "No project", status: "todo", parentId });
+
+    expect(inProject.goalId).toBe(projectGoalId);
+    expect(noProject.goalId).toBe(defaultGoalId);
+  });
+
+  it("leaves goalId null when neither ancestors nor a company default have one", async () => {
+    const companyId = randomUUID();
+    await seedIssueCompany(db, companyId);
+    const { parentId } = await seedChain(companyId, null);
+
+    const child = await svc.create(companyId, { title: "Orphan goal", status: "todo", parentId });
+
+    expect(child.goalId).toBeNull();
+  });
+
+  it("prefers the ancestor goal over the goal of an explicitly chosen project", async () => {
+    const companyId = randomUUID();
+    const projectId = randomUUID();
+    await seedIssueCompany(db, companyId);
+    const parentGoalId = await seedGoal(companyId, "Parent goal");
+    const projectGoalId = await seedGoal(companyId, "Other project goal");
+    await db.insert(projects).values({
+      id: projectId,
+      companyId,
+      goalId: projectGoalId,
+      name: "Other project",
+      status: "in_progress",
+    });
+    const parentId = randomUUID();
+    await db.insert(issues).values({
+      id: parentId,
+      companyId,
+      goalId: parentGoalId,
+      title: "Parent with goal",
+      status: "in_progress",
+      priority: "medium",
+    });
+
+    const created = await svc.create(companyId, {
+      title: "Cross-project child",
+      status: "todo",
+      parentId,
+      projectId,
+    });
+    const { issue: child } = await svc.createChild(parentId, {
+      title: "Cross-project helper child",
+      status: "todo",
+      projectId,
+    });
+
+    expect(created.goalId).toBe(parentGoalId);
+    expect(child.goalId).toBe(parentGoalId);
+  });
+
+  it("does not change goal resolution for issues without a parent", async () => {
+    const companyId = randomUUID();
+    await seedIssueCompany(db, companyId);
+    const defaultGoalId = await seedGoal(companyId, "Company default", "company");
+
+    const issue = await svc.create(companyId, { title: "Top level", status: "todo" });
+
+    expect(issue.goalId).toBe(defaultGoalId);
+  });
+
+  it("inherits an ancestor goal even when that goal is no longer active", async () => {
+    const companyId = randomUUID();
+    await seedIssueCompany(db, companyId);
+    await seedGoal(companyId, "Company default", "company");
+    const achievedGoalId = randomUUID();
+    await db.insert(goals).values({
+      id: achievedGoalId,
+      companyId,
+      title: "Achieved goal",
+      level: "task",
+      status: "achieved",
+    });
+    const { parentId } = await seedChain(companyId, achievedGoalId);
+
+    const child = await svc.create(companyId, { title: "Late child", status: "todo", parentId });
+
+    expect(child.goalId).toBe(achievedGoalId);
+  });
+
+  it("terminates on a parent cycle without a goal", async () => {
+    const companyId = randomUUID();
+    await seedIssueCompany(db, companyId);
+    const defaultGoalId = await seedGoal(companyId, "Company default", "company");
+    const { grandparentId, parentId } = await seedChain(companyId, null);
+    await db.update(issues).set({ parentId }).where(eq(issues.id, grandparentId));
+
+    const child = await svc.create(companyId, { title: "Cycle child", status: "todo", parentId });
+
+    expect(child.goalId).toBe(defaultGoalId);
+  });
+});
+
 describeEmbeddedPostgres("issueService blockers and dependency wake readiness", () => {
   let db!: ReturnType<typeof createDb>;
   let svc!: ReturnType<typeof issueService>;
