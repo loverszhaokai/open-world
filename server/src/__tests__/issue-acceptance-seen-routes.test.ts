@@ -101,13 +101,18 @@ describeEmbeddedPostgres("issue acceptance and seen routes (PEN-247)", { timeout
     // issue_not_found, and writes a heartbeat_run_events row after the events
     // delete, so the heartbeat_runs delete fails on the FK (PEN-717). Settle the
     // seeded runs first so the drain only waits on the runs the routes started.
+    // A seeded run that was still "running" held the agent's slot, so the wake
+    // may have left its run queued; settling it in the DB skips finalize, so
+    // start the queue explicitly before draining.
     if (seededRunIds.length > 0) {
       await db
         .update(heartbeatRuns)
         .set({ status: "succeeded", finishedAt: new Date() })
         .where(inArray(heartbeatRuns.id, seededRunIds.splice(0)));
     }
-    await drainHeartbeatRunsToQuiescence(db, heartbeatService(db));
+    const heartbeat = heartbeatService(db);
+    await heartbeat.resumeQueuedRuns();
+    await drainHeartbeatRunsToQuiescence(db, heartbeat);
     await db.delete(issueComments);
     await db.delete(issueUserStates);
     await db.delete(activityLog);
