@@ -9,6 +9,14 @@ export const ISSUE_HIERARCHY_CONTEXT_MAX_ROOTS = 1000;
 /** How long the list may show a tree skeleton before it renders roots alone. */
 export const ISSUE_HIERARCHY_SKELETON_MS = 1500;
 
+type MergedContext = {
+  issues: Issue[];
+  childCountByParentId: Record<string, number>;
+  truncated: boolean;
+  coveredRootIds: Set<string>;
+  version: number;
+};
+
 type HierarchyContextChunk = {
   companyId: string;
   issues: Issue[];
@@ -91,46 +99,61 @@ export function useIssueHierarchyContext(
     })),
   });
 
-  // Last tree each chunk showed, for when its key changes.
-  const previousRef = useRef<{ scope: string; byChunk: Map<string, HierarchyContextChunk> }>({ scope, byChunk: new Map() });
-  if (previousRef.current.scope !== scope) previousRef.current = { scope, byChunk: new Map() };
-  const chunkKeys = chunks.map((rootIds) => rootIds.join(","));
-  const chunkData = chunks.map((_, index) => {
-    const fresh = results[index]?.data;
-    if (fresh) return { data: fresh, placeholder: false };
-    const previous = previousRef.current.byChunk.get(chunkKeys[index]!);
-    return { data: previous?.companyId === companyId ? previous : undefined, placeholder: true };
+  // The last fully loaded tree. A chunk whose key changed (merged, re-cut or a
+  // parent collapsed) shows its roots from here until its own data arrives,
+  // so re-chunking never drops the list back to a skeleton.
+  const settledRef = useRef<{ scope: string; companyId: string | null; tree: MergedContext | null }>({
+    scope, companyId, tree: null,
   });
-  useEffect(() => {
-    chunks.forEach((_, index) => {
-      const fresh = results[index]?.data;
-      if (fresh) previousRef.current.byChunk.set(chunkKeys[index]!, fresh);
-    });
-  });
+  if (settledRef.current.scope !== scope) settledRef.current = { scope, companyId, tree: null };
+  const settledTree = settledRef.current.tree;
+  const chunkData = chunks.map((_, index) => ({ data: results[index]?.data, placeholder: !results[index]?.data }));
 
-  const signature = chunkData
-    .map(({ data, placeholder }, index) => `${chunkKeys[index]}:${placeholder ? "p" : "f"}:${data ? results[index]?.dataUpdatedAt ?? "prev" : "-"}`)
-    .join("|");
-  const merged = useMemo(() => {
+  const signature = [
+    ...chunkData.map(({ data }, index) => `${chunks[index]!.join(",")}:${data ? results[index]?.dataUpdatedAt : "-"}`),
+    chunkData.some(({ placeholder }) => placeholder) && settledTree ? `prev:${settledTree.version}` : "",
+  ].join("|");
+  const merged = useMemo<MergedContext>(() => {
     const issuesById = new Map<string, Issue>();
     const childCountByParentId: Record<string, number> = {};
     const coveredRootIds = new Set<string>();
     let truncated = false;
     chunkData.forEach(({ data }, index) => {
-      if (!data) return;
-      for (const issue of data.issues) issuesById.set(issue.id, issue);
-      Object.assign(childCountByParentId, data.childCountByParentId);
-      truncated ||= data.truncated;
-      for (const id of chunks[index]!) coveredRootIds.add(id);
+      if (data) {
+        for (const issue of data.issues) issuesById.set(issue.id, issue);
+        Object.assign(childCountByParentId, data.childCountByParentId);
+        truncated ||= data.truncated;
+        for (const id of chunks[index]!) coveredRootIds.add(id);
+        return;
+      }
+      if (!settledTree) return;
+      for (const id of chunks[index]!) if (settledTree.coveredRootIds.has(id)) coveredRootIds.add(id);
     });
-    return { issues: [...issuesById.values()], childCountByParentId, truncated, coveredRootIds };
+    if (settledTree && chunkData.some(({ placeholder }) => placeholder)) {
+      // Fresh chunks win over the older tree.
+      for (const issue of settledTree.issues) if (!issuesById.has(issue.id)) issuesById.set(issue.id, issue);
+      for (const [id, count] of Object.entries(settledTree.childCountByParentId)) {
+        if (!(id in childCountByParentId)) childCountByParentId[id] = count;
+      }
+      truncated ||= settledTree.truncated;
+    }
+    return {
+      issues: [...issuesById.values()], childCountByParentId, truncated, coveredRootIds,
+      version: (settledTree?.version ?? 0) + 1,
+    };
     // `signature` captures every input that changes the merge.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature]);
+  const allFresh = chunkData.every(({ placeholder }) => !placeholder);
+  useEffect(() => {
+    if (queryEnabled && chunks.length > 0 && allFresh && settledRef.current.tree !== merged) {
+      settledRef.current = { scope, companyId, tree: merged };
+    }
+  });
 
   const active = queryEnabled && chunks.length > 0;
   const error = active ? results.find((result) => result.error)?.error ?? null : null;
-  const anyData = chunkData.some(({ data }) => data);
+  const anyData = merged.coveredRootIds.size > 0 || chunkData.some(({ data }) => data);
   return {
     issues: active ? merged.issues : NO_ISSUES,
     childCountByParentId: active ? merged.childCountByParentId : NO_CHILD_COUNTS,

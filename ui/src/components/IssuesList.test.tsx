@@ -2913,6 +2913,43 @@ describe("IssuesList", () => {
       act(() => root.unmount());
     });
 
+    it("keeps requests bounded and the tree on screen while live rows keep arriving", async () => {
+      showAgentCreatedTasks();
+      mockIssuesApi.hierarchyContext.mockResolvedValue({
+        issues: [{ ...parent, role: "ancestor" }], childCountByParentId: {}, truncated: false,
+      });
+      const { root, queryClient } = renderWithQueryClient(renderList([child, other]), container);
+      await waitForAssertion(() => expect(rowsOf(container)).toContainEqual(["Loaded child", "1"]));
+      const rerender = (issues: Issue[]) => act(() => {
+        root.render(
+          <QueryClientProvider client={queryClient}><TooltipProvider>{renderList(issues)}</TooltipProvider></QueryClientProvider>,
+        );
+      });
+
+      let rows: Issue[] = [child, other];
+      for (let step = 0; step < 20; step += 1) {
+        const pending = deferredContext();
+        mockIssuesApi.hierarchyContext.mockReturnValueOnce(pending.promise);
+        rows = [createIssue({ id: `live-${step}`, title: `Live ${step}`, updatedAt: at(0) }), ...rows];
+        rerender(rows);
+        await flush();
+        // Re-chunking keeps the loaded tree instead of falling back to a skeleton.
+        expect(container.querySelector("[data-testid='issue-tree-skeleton']")).toBeNull();
+        expect(rowsOf(container)).toContainEqual(["Loaded child", "1"]);
+        await act(async () => pending.resolve({
+          issues: [{ ...parent, role: "ancestor" }], childCountByParentId: {}, truncated: false,
+        }));
+        await flush();
+      }
+
+      // A live refresh refetches every chunk: still a handful of requests, not one per arrival.
+      const before = mockIssuesApi.hierarchyContext.mock.calls.length;
+      await act(async () => { void queryClient.invalidateQueries({ queryKey: ["issues", "company-1"] }); });
+      await flush();
+      expect(mockIssuesApi.hierarchyContext.mock.calls.length - before).toBeLessThanOrEqual(2);
+      act(() => root.unmount());
+    });
+
     it("says when the hierarchy was cut and shows a cut parent still has sub-tasks", async () => {
       const humanRoot = createIssue({ id: "human-root", title: "Human root", createdByUserId: "person", originKind: "manual" });
       const cutRoot = createIssue({ id: "cut-root", title: "Cut root", createdByUserId: "person", originKind: "manual" });

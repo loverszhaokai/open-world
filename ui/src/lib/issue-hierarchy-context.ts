@@ -67,25 +67,55 @@ export function withholdUnplacedSubtasks(items: Issue[], coveredRootIds: Readonl
 }
 
 /**
- * Root ids to ask hierarchy context about, as stable chunks. Chunks are only
- * appended (with the window roots no chunk holds yet, at most `maxPerChunk`
- * each) or dropped once none of their roots is in the list any more, so a
- * growing window fetches only its new roots. Returns `chunks` itself when
- * nothing changes.
+ * Root ids to ask hierarchy context about, as chunks that change as little as
+ * possible, so a growing window refetches only the chunk its new roots land
+ * in. Window roots no chunk holds yet join a small trailing chunk (under
+ * `smallChunk` roots) or start a new one; chunks whose roots all left the list
+ * are dropped. The chunk count stays within `ceil(window / maxPerChunk) + 1`:
+ * past that, the neighbouring pair with the fewest roots is merged, and if no
+ * pair fits the window is cut afresh. Returns `chunks` itself when nothing
+ * changes.
  */
 export function planIssueHierarchyChunks(
   chunks: string[][],
   windowIds: string[],
   presentIds: ReadonlySet<string>,
   maxPerChunk: number,
+  smallChunk = 150,
 ): string[][] {
+  const windowUnique = [...new Set(windowIds)];
   const kept = chunks.filter((chunk) => chunk.some((id) => presentIds.has(id)));
   const known = new Set(kept.flat());
-  const missing = [...new Set(windowIds)].filter((id) => !known.has(id));
+  const missing = windowUnique.filter((id) => !known.has(id));
   if (missing.length === 0 && kept.length === chunks.length) return chunks;
-  const added: string[][] = [];
-  for (let start = 0; start < missing.length; start += maxPerChunk) {
-    added.push(missing.slice(start, start + maxPerChunk).sort());
+
+  const next = [...kept];
+  let start = 0;
+  const last = next.at(-1);
+  if (missing.length > 0 && last && last.length < smallChunk) {
+    const room = Math.max(0, Math.min(smallChunk, maxPerChunk) - last.length);
+    next[next.length - 1] = [...last, ...missing.slice(0, room)].sort();
+    start = room;
   }
-  return [...kept, ...added];
+  for (; start < missing.length; start += maxPerChunk) {
+    next.push(missing.slice(start, start + maxPerChunk).sort());
+  }
+
+  const limit = Math.ceil(windowUnique.length / maxPerChunk) + 1;
+  while (next.length > limit) {
+    let best = -1;
+    for (let index = 0; index + 1 < next.length; index += 1) {
+      const size = next[index]!.length + next[index + 1]!.length;
+      if (size <= maxPerChunk && (best < 0 || size < next[best]!.length + next[best + 1]!.length)) best = index;
+    }
+    if (best < 0) {
+      const fresh: string[][] = [];
+      for (let from = 0; from < windowUnique.length; from += maxPerChunk) {
+        fresh.push(windowUnique.slice(from, from + maxPerChunk).sort());
+      }
+      return fresh;
+    }
+    next.splice(best, 2, [...next[best]!, ...next[best + 1]!].sort());
+  }
+  return next;
 }
