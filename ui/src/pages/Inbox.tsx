@@ -1,3 +1,4 @@
+import { issueFacetPath } from "../lib/issue-facet-filters";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "@/lib/router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -91,7 +92,7 @@ import { Inbox as LegacyInbox } from "./LegacyInbox";
 import { StatusIcon, statusLabel } from "../components/StatusIcon";
 import { inboxRowStaysVisibleAfterStatusChange, type InboxInlineStatusScope } from "../lib/inbox-inline-status";
 import { IssueAssigneeInlinePicker } from "../components/IssueAssigneeInlinePicker";
-import { cn, projectUrl } from "../lib/utils";
+import { cn } from "../lib/utils";
 import { StatusBadge } from "../components/StatusBadge";
 import { approvalLabel, defaultTypeIcon, typeIcon } from "../components/ApprovalPayload";
 import {
@@ -3020,7 +3021,7 @@ function StreamlinedInbox({
                             columns={streamlinedUiEnabled ? visibleTaskDataColumns : visibleTrailingIssueColumns}
                             projectName={project?.name ?? null}
                             projectColor={project?.color ?? null}
-                            onOpenProject={project && issue.projectId ? () => navigate(projectUrl({ id: issue.projectId!, name: project.name })) : undefined}
+                            onFilterProject={project && issue.projectId ? () => navigate(issueFacetPath("projectId", issue.projectId!)) : undefined}
                             workspaceName={resolveIssueWorkspaceName(issue, {
                               executionWorkspaceById,
                               projectWorkspaceById,

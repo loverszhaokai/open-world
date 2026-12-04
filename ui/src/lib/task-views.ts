@@ -135,6 +135,8 @@ export const ORGANIZATION_SCOPED_PARAMS = [
   "assignee",
   "workspace",
   "participantAgentId",
+  "labelId",
+  "projectId",
   "q",
 ] as const;
 

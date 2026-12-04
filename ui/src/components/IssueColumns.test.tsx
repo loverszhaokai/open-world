@@ -256,8 +256,8 @@ describe("InboxIssueTrailingColumns project column (PEN-549)", () => {
     expect(container?.querySelector("button")).toBeNull();
   });
 
-  it("opens the project without following the row link", () => {
-    const onOpenProject = vi.fn();
+  it("filters by project without following the row link", () => {
+    const onFilterProject = vi.fn();
     const onRowClick = vi.fn();
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -269,17 +269,17 @@ describe("InboxIssueTrailingColumns project column (PEN-549)", () => {
             {...baseProps}
             columns={[...baseProps.columns]}
             projectName="Penguins"
-            projectColor="#22c55e"
-            onOpenProject={onOpenProject}
+            projectColor="var(--foreground)"
+            onFilterProject={onFilterProject}
           />
         </div>
       </TooltipProvider>,
     ));
 
-    const button = container.querySelector<HTMLButtonElement>('button[title="Open project Penguins"]');
+    const button = container.querySelector<HTMLButtonElement>('button[title="Filter tasks by project Penguins"]');
     expect(button?.textContent).toBe("Penguins");
     act(() => button?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
-    expect(onOpenProject).toHaveBeenCalledTimes(1);
+    expect(onFilterProject).toHaveBeenCalledTimes(1);
     expect(onRowClick).not.toHaveBeenCalled();
   });
 

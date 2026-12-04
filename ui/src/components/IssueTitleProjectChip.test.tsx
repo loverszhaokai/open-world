@@ -99,7 +99,8 @@ describe("IssueTitleProjectChip", () => {
     act(() => option("Beta")!.click());
 
     expect(onChange).toHaveBeenLastCalledWith("project-beta");
-    expect(chip(container).textContent).toBe("Beta");
+    expect(chip(container).getAttribute("aria-label")).toBe("Change project (Beta)");
+    expect(container.querySelector('a[aria-label="Filter tasks by project Beta"]')?.getAttribute("href")).toBe("/issues?view=all&projectId=project-beta");
     expect(option("Alpha")).toBeUndefined();
     expect(container.querySelector('a[aria-label="Open project Beta"]')?.getAttribute("href")).toBe("/projects/beta");
 

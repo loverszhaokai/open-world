@@ -1,6 +1,7 @@
+import { issueFacetPath } from "../lib/issue-facet-filters";
 import { useState } from "react";
 import type { Project } from "@paperclipai/shared";
-import { ArrowUpRight } from "lucide-react";
+import { ArrowUpRight, ChevronDown } from "lucide-react";
 import { Link } from "@/lib/router";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ProjectPickerOptions } from "./issue-properties/project-picker-options";
@@ -8,9 +9,8 @@ import { ProjectTile } from "./ProjectTile";
 import { cn, projectUrl } from "../lib/utils";
 
 /**
- * Project chip under the task title. Clicking the name opens the same picker as
- * the properties panel, so the project can be set or changed without expanding
- * that panel; the trailing arrow keeps a way through to the project page.
+ * Project name filters Tasks; the chevron edits the assignment, and the trailing
+ * arrow opens the project page.
  *
  * Project reads as a tile plus a name, matching the project rows in the sidebar
  * and the Projects list. The tile stays neutral here on purpose: the eyebrow
@@ -34,6 +34,11 @@ export function IssueTitleProjectChip({
 
   return (
     <span className="inline-flex items-center gap-0.5 min-w-0">
+      {projectId ? <Link
+        to={issueFacetPath("projectId", projectId)}
+        aria-label={`Filter tasks by project ${name}`}
+        className="inline-flex min-w-0 items-center gap-1 rounded px-1 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+      ><ProjectTile size="xs" icon={project?.icon} /><span className="truncate">{name}</span></Link> : null}
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <button
@@ -46,8 +51,7 @@ export function IssueTitleProjectChip({
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             )}
           >
-            <ProjectTile size="xs" icon={projectId ? project?.icon : undefined} />
-            <span className="truncate">{name}</span>
+            {projectId ? <ChevronDown className="h-3 w-3" /> : <><ProjectTile size="xs" /><span className="truncate">{name}</span></>}
           </button>
         </PopoverTrigger>
         <PopoverContent className="p-1 w-fit min-w-(--sz-11rem)" align="start" collisionPadding={16}>

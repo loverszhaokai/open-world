@@ -1,3 +1,6 @@
+import { IssueFacetSummary } from "./IssueFacetSummary";
+import { useIssueFacetList } from "../hooks/useIssueFacetList";
+import { issueFacetPath, type IssueFacetFilters } from "../lib/issue-facet-filters";
 import { saveTaskCollectionPreferences } from "../lib/task-collection-preferences";
 import { readShowAgentCreatedTasks, useShowAgentCreatedTasks } from "../hooks/useShowAgentCreatedTasks";
 import { useIssueHierarchyContext } from "../hooks/useIssueHierarchyContext";
@@ -454,6 +457,8 @@ type ProjectOption = Pick<Project, "id" | "name"> & Partial<Pick<Project, "color
 type IssueListRequestFilters = NonNullable<Parameters<typeof issuesApi.list>[1]>;
 
 interface IssuesListProps {
+  facetFilters?: IssueFacetFilters;
+  onFacetFiltersChange?: (filters: IssueFacetFilters) => void;
   issues: Issue[];
   isLoading?: boolean;
   error?: Error | null;
@@ -672,9 +677,11 @@ function SubIssueProgressSummaryStrip({
 const MOBILE_TREE_INDENT = ["", "pl-4 sm:pl-0", "pl-8 sm:pl-0", "pl-12 sm:pl-0", "pl-16 sm:pl-0"];
 
 export function IssuesList({
+  facetFilters,
+  onFacetFiltersChange,
   issues,
-  isLoading,
-  error,
+  isLoading: baseIsLoading,
+  error: baseError,
   agents,
   projects,
   liveIssueIds,
@@ -693,11 +700,11 @@ export function IssuesList({
   parentIssueIdForCostSummary,
   enableAgentCreatedVisibilityFilter = false,
   defaultShowAgentCreatedTasks = false,
-  hasMoreIssues = false,
-  isLoadingMoreIssues = false,
+  hasMoreIssues: baseHasMoreIssues = false,
+  isLoadingMoreIssues: baseIsLoadingMoreIssues = false,
   mutedIssueIds,
   issueBadgeById,
-  onLoadMoreIssues,
+  onLoadMoreIssues: baseOnLoadMoreIssues,
   onSearchChange,
   onUpdateIssue,
 }: IssuesListProps) {
@@ -759,9 +766,10 @@ export function IssuesList({
   const withAgentCreatedVisibility = (state: IssueViewState): IssueViewState => enableAgentCreatedVisibilityFilter
     ? { ...state, showAgentCreatedTasks: readShowAgentCreatedTasks(selectedCompanyId, viewStateKey, defaultShowAgentCreatedTasks) }
     : state;
-  const [viewState, setViewState] = useState<IssueViewState>(() =>
+  const [storedViewState, setViewState] = useState<IssueViewState>(() =>
     withAgentCreatedVisibility(getInitialWorkspaceViewState(scopedKey, initialAssignees, initialWorkspaces, defaultSortField)),
   );
+  const viewState = facetFilters ? { ...storedViewState, ...facetFilters } : storedViewState;
   const showAgentCreatedTasks = useShowAgentCreatedTasks(selectedCompanyId, viewStateKey, defaultShowAgentCreatedTasks);
   useEffect(() => {
     if (!enableAgentCreatedVisibilityFilter) return;
@@ -801,6 +809,9 @@ export function IssuesList({
   }, [scopedKey]);
 
   const updateView = useCallback((patch: Partial<IssueViewState>) => {
+    if (facetFilters && (patch.labels !== undefined || patch.projects !== undefined)) {
+      onFacetFiltersChange?.({ labels: patch.labels ?? facetFilters.labels, projects: patch.projects ?? facetFilters.projects });
+    }
     setViewState((prev) => {
       const next = { ...prev, ...patch };
       saveTaskCollectionPreferences({
@@ -809,12 +820,24 @@ export function IssuesList({
       }, { viewState: next, columns: visibleIssueColumns });
       return next;
     });
-  }, [scopedKey, selectedCompanyId, viewStateKey, visibleIssueColumns]);
+  }, [facetFilters, onFacetFiltersChange, scopedKey, selectedCompanyId, viewStateKey, visibleIssueColumns]);
 
   useEffect(() => {
     if (!experimentalSettingsLoaded || externalObjectsEnabled || viewState.externalObjectStatuses.length === 0) return;
     updateView({ externalObjectStatuses: [] });
   }, [experimentalSettingsLoaded, externalObjectsEnabled, updateView, viewState.externalObjectStatuses.length]);
+
+  // Only Tasks opts into server facets; embedded collections must keep their caller-owned scope.
+  const facetsActive = !!facetFilters && !searchWithinLoadedIssues && (viewState.labels.length > 0 || viewState.projects.length > 0);
+  const facetList = useIssueFacetList(selectedCompanyId, viewState, {
+    ...searchFilters, projectId, q: normalizedIssueSearch || undefined,
+    ...(enableAgentCreatedVisibilityFilter ? { includeRoutineExecutions: true, includeAgentCreatedTasks: viewState.showAgentCreatedTasks } : {}),
+  }, facetsActive);
+  const isLoading = facetsActive ? facetList.isLoading : baseIsLoading;
+  const error = facetsActive ? facetList.error : baseError;
+  const hasMoreIssues = facetsActive ? facetList.hasNextPage : baseHasMoreIssues;
+  const isLoadingMoreIssues = facetsActive ? facetList.isFetchingNextPage : baseIsLoadingMoreIssues;
+  const onLoadMoreIssues = facetsActive ? () => { if (!facetList.isFetchingNextPage) void facetList.fetchNextPage(); } : baseOnLoadMoreIssues;
 
   // Prune stale IDs from collapsedParents whenever the issue list changes.
   // Deleted or reassigned issues leave orphan IDs in localStorage; this keeps
@@ -847,7 +870,7 @@ export function IssuesList({
         ...searchFilters,
         ...(enableAgentCreatedVisibilityFilter ? { includeRoutineExecutions: true, includeAgentCreatedTasks: viewState.showAgentCreatedTasks } : {}),
       }, { signal }).then((rows) => rows as Issue[]),
-    enabled: !!selectedCompanyId && normalizedIssueSearch.length > 0 && !searchWithinLoadedIssues,
+    enabled: !!selectedCompanyId && normalizedIssueSearch.length > 0 && !searchWithinLoadedIssues && !facetsActive,
     placeholderData: (previousData) => previousData,
   });
   const boardIssueQueries = useQueries({
@@ -873,7 +896,7 @@ export function IssuesList({
           limit: ISSUE_BOARD_COLUMN_RESULT_LIMIT,
           ...(enableAgentCreatedVisibilityFilter ? { includeRoutineExecutions: true, includeAgentCreatedTasks: viewState.showAgentCreatedTasks } : {}),
         }, { signal }).then((rows) => rows as Issue[]),
-      enabled: !!selectedCompanyId && viewState.viewMode === "board" && !searchWithinLoadedIssues,
+      enabled: !!selectedCompanyId && viewState.viewMode === "board" && !searchWithinLoadedIssues && !facetsActive,
       placeholderData: (previousData: Issue[] | undefined) => previousData,
     })),
   });
@@ -1088,9 +1111,10 @@ export function IssuesList({
   );
 
   const sourceIssues = useMemo(() => {
+    if (facetsActive) return facetList.issues;
     const useRemoteSearch = normalizedIssueSearch.length > 0 && !searchWithinLoadedIssues;
     return boardIssues ?? (useRemoteSearch ? searchedIssues : issues);
-  }, [boardIssues, issues, normalizedIssueSearch, searchedIssues, searchWithinLoadedIssues]);
+  }, [facetsActive, facetList.issues, boardIssues, issues, normalizedIssueSearch, searchedIssues, searchWithinLoadedIssues]);
 
   const searchScopedIssues = useMemo(
     () => normalizedIssueSearch.length > 0 && searchWithinLoadedIssues
@@ -1921,14 +1945,16 @@ export function IssuesList({
         </div>
       </div>
 
+      <IssueFacetSummary filters={viewState} labels={labels} projects={projects} onChange={updateView} />
+
       {(isLoading || externalObjectFilterLoading) && <PageSkeleton variant="issues-list" />}
       {error && <p className="text-sm text-destructive">{error.message}</p>}
-      {!searchWithinLoadedIssues && normalizedIssueSearch.length > 0 && searchedIssues.length === ISSUE_SEARCH_RESULT_LIMIT && (
+      {!facetsActive && !searchWithinLoadedIssues && normalizedIssueSearch.length > 0 && searchedIssues.length === ISSUE_SEARCH_RESULT_LIMIT && (
         <p className="text-xs text-muted-foreground">
           Showing up to {ISSUE_SEARCH_RESULT_LIMIT} matches. Refine the search to narrow further.
         </p>
       )}
-      {boardColumnLimitReached && (
+      {!facetsActive && boardColumnLimitReached && (
         <p className="text-xs text-muted-foreground">
           Some board columns are showing up to {ISSUE_BOARD_COLUMN_RESULT_LIMIT} tasks. Refine filters or search to reveal the rest.
         </p>
@@ -2209,6 +2235,7 @@ export function IssuesList({
                             <InboxIssueTrailingColumns
                               issue={issue}
                               columns={visibleTrailingIssueColumns}
+                              onFilterProject={issue.projectId ? () => navigate(issueFacetPath("projectId", issue.projectId!)) : undefined}
                               projectName={issueProject?.name ?? null}
                               projectColor={issueProject?.color ?? null}
                               workspaceId={resolveIssueFilterWorkspaceId(issue, issueFilterWorkspaceContext)}

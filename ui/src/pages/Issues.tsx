@@ -1,3 +1,4 @@
+import { readIssueFacets, type IssueFacetFilters } from "../lib/issue-facet-filters";
 import { useShowAgentCreatedTasks } from "../hooks/useShowAgentCreatedTasks";
 import { useDesignSandbox } from "../context/DesignSandboxContext";
 import { DesignSandboxTasks } from "./DesignSandboxTasks";
@@ -172,6 +173,18 @@ function OrganizationIssues({
   const { setBreadcrumbs } = useBreadcrumbs();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
+  const facetFilters = useMemo(() => readIssueFacets(searchParams), [searchParams]);
+  const onFacetFiltersChange = useCallback((filters: IssueFacetFilters) => {
+    setSearchParams((previous) => {
+      const next = new URLSearchParams(previous);
+      next.delete("labelId");
+      next.delete("projectId");
+      filters.labels.forEach((id) => next.append("labelId", id));
+      filters.projects.forEach((id) => next.append("projectId", id));
+      return next;
+    });
+  }, [setSearchParams]);
+
   const queryClient = useQueryClient();
   const fetchNextPageInFlightRef = useRef(false);
   // PEN-247: hide issues the board user explicitly marked 已看完.
@@ -255,7 +268,8 @@ function OrganizationIssues({
   // The attention sort (PEN-708) loads its own rows. Until the list says which
   // sort it opened on, hold the plain list back so it is not fetched for nothing.
   const [attentionSortActive, setAttentionSortActive] = useState<boolean | null>(null);
-  const plainListEnabled = !streamlinedUiEnabled || attentionSortActive === false;
+  const plainListEnabled = facetFilters.labels.length === 0 && facetFilters.projects.length === 0
+    && (!streamlinedUiEnabled || attentionSortActive === false);
   const attentionSort = useMemo(() => ({
     participantAgentId,
     workspaceId: workspaceIdFilter,
@@ -336,6 +350,8 @@ function OrganizationIssues({
 
   return (
     <IssuesList
+      facetFilters={facetFilters}
+      onFacetFiltersChange={onFacetFiltersChange}
       issues={issues ?? []}
       isLoading={isLoading || (streamlinedUiEnabled && attentionSortActive === null)}
       isLoadingMoreIssues={isFetchingNextPage}
@@ -374,7 +390,7 @@ function OrganizationIssues({
       hasMoreIssues={hasMoreServerIssues}
       onLoadMoreIssues={loadMoreServerIssues}
       onUpdateIssue={(id, data) => updateIssue.mutate({ id, data })}
-      searchFilters={participantAgentId || workspaceIdFilter ? { participantAgentId, workspaceId: workspaceIdFilter } : undefined}
+      searchFilters={{ participantAgentId, workspaceId: workspaceIdFilter, hideSeen }}
     />
   );
 }
