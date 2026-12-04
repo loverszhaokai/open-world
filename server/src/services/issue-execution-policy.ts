@@ -495,6 +495,61 @@ function selectStageParticipant(
   return first ? { type: first.type, agentId: first.agentId ?? null, userId: first.userId ?? null } : null;
 }
 
+function describePrincipal(principal: IssueExecutionStagePrincipal) {
+  return principal.type === "agent" ? `agent ${principal.agentId}` : `user ${principal.userId}`;
+}
+
+function noEligibleStageParticipantError(
+  policy: IssueExecutionPolicy,
+  stage: IssueExecutionStage,
+  returnAssignee: IssueExecutionStagePrincipal | null,
+) {
+  const stageIndex = policy.stages.findIndex((candidate) => candidate.id === stage.id);
+  const authorIsOnlyParticipant =
+    returnAssignee !== null &&
+    stage.participants.length > 0 &&
+    stage.participants.every((participant) => principalsEqual(participant, returnAssignee));
+  if (!authorIsOnlyParticipant) {
+    return unprocessable(`No eligible ${stage.type} participant is configured for this issue`);
+  }
+  return unprocessable(
+    `No eligible ${stage.type} participant is configured for this issue: the issue's author ` +
+      `(${describePrincipal(returnAssignee)}) is the only participant of ${stage.type} stage ${stageIndex + 1}, ` +
+      `and authors never review or approve their own work. Replace that participant or add another one ` +
+      `(e.g. CEO / COO) to the executionPolicy, then submit again.`,
+    {
+      code: "stage_only_participant_is_author",
+      stageId: stage.id,
+      stageIndex,
+      stageType: stage.type,
+      author: returnAssignee,
+    },
+  );
+}
+
+/**
+ * Entering review must not succeed when a later stage can never be staffed:
+ * every stage excludes the return assignee, so a stage whose only participant
+ * is the author would only fail after the earlier reviewers had already
+ * approved (PEN-555 / PEN-787). Fail at submission instead.
+ */
+function assertLaterStagesStaffable(input: {
+  policy: IssueExecutionPolicy;
+  fromStage: IssueExecutionStage;
+  completedStageIds: string[];
+  returnAssignee: IssueExecutionStagePrincipal | null;
+}) {
+  if (!input.returnAssignee) return;
+  const completed = new Set(input.completedStageIds);
+  const fromIndex = input.policy.stages.findIndex((stage) => stage.id === input.fromStage.id);
+  for (const [index, stage] of input.policy.stages.entries()) {
+    if (index <= fromIndex || completed.has(stage.id)) continue;
+    if (!selectStageParticipant(stage, { exclude: input.returnAssignee })) {
+      throw noEligibleStageParticipantError(input.policy, stage, input.returnAssignee);
+    }
+  }
+}
+
 function stageHasParticipant(stage: IssueExecutionStage, participant: IssueExecutionStagePrincipal | null): boolean {
   if (!participant) return false;
   return stage.participants.some((candidate) => principalsEqual(candidate, participant));
@@ -829,7 +884,7 @@ function applyIssueExecutionStageTransition(input: TransitionInput): TransitionR
           exclude: existingState?.returnAssignee ?? null,
         });
         if (!participant) {
-          throw unprocessable(`No eligible ${nextStage.type} participant is configured for this issue`);
+          throw noEligibleStageParticipantError(input.policy, nextStage, existingState?.returnAssignee ?? null);
         }
 
         buildPendingStagePatch({
@@ -1034,8 +1089,14 @@ function applyIssueExecutionStageTransition(input: TransitionInput): TransitionR
     });
   }
   if (!participant) {
-    throw unprocessable(`No eligible ${pendingStage.type} participant is configured for this issue`);
+    throw noEligibleStageParticipantError(input.policy, pendingStage, returnAssignee);
   }
+  assertLaterStagesStaffable({
+    policy: input.policy,
+    fromStage: pendingStage,
+    completedStageIds: skippedStageIds,
+    returnAssignee,
+  });
 
   buildPendingStagePatch({
     patch,

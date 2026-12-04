@@ -451,6 +451,8 @@ When the executor finishes work, move the source issue to `in_review`. Paperclip
 - approve/sign off with `PATCH /api/issues/:issueId` using `{ "status": "done", "comment": "Approved: ..." }`
 - request changes with `PATCH /api/issues/:issueId` using `{ "status": "in_progress", "comment": "Changes requested: ..." }`
 
+The author (the issue's assignee when it enters review, recorded as `returnAssignee`) is never selected for any stage, so **the author must not be the only participant of any stage**. If they are, the submission to `in_review` is rejected with 422 `stage_only_participant_is_author` (the details name the stage); replace that participant or add another one (for example CEO / COO) and submit again.
+
 Agent heartbeat implementations should follow the Paperclip skill's **Execution-policy review/approval wakes** procedure when they are assigned as the active gate participant.
 
 Do not model cross-agent review gates as bridge child issues, freeform comments, ad-hoc `request_confirmation` cards, responder fields, mention grants, or broadened comment/interaction authorization. Those workarounds either split the audit trail away from the source issue or loosen authorization around who may decide. The native execution-stage path keeps the gate, reviewer authority, return assignee, decision row, wake behavior, and audit history on the issue that is actually being reviewed.
