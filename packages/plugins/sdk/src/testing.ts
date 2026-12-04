@@ -2341,6 +2341,11 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
           status: input.status ?? "planned",
           parentId: input.parentId ?? null,
           ownerAgentId: input.ownerAgentId ?? null,
+          progressPct: null,
+          statusNote: null,
+          confidence: null,
+          blockers: null,
+          blocked: false,
           createdAt: now,
           updatedAt: now,
         };

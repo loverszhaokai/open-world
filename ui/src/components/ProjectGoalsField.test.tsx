@@ -12,6 +12,7 @@ vi.mock("@/api/goals", () => ({ goalsApi: { list: (companyId: string) => list(co
 const goal = (id: string, title: string, parentId: string | null = null): Goal => ({
   id, title, parentId, companyId: "company-a", description: null, level: "team", status: "active",
   ownerAgentId: null, createdAt: new Date(), updatedAt: new Date(),
+  progressPct: null, statusNote: null, confidence: null, blockers: null, blocked: false,
 });
 let host: HTMLDivElement;
 let root: Root;

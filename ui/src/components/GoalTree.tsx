@@ -1,6 +1,7 @@
 import type { Goal } from "@paperclipai/shared";
 import { Link } from "@/lib/router";
 import { StatusBadge } from "./StatusBadge";
+import { GoalKeyResultCells } from "./GoalKeyResultCells";
 import { ChevronRight } from "lucide-react";
 import { cn } from "../lib/utils";
 import { sortGoalSiblings, splitGoalTitle } from "../lib/goal-order";
@@ -12,6 +13,8 @@ interface GoalTreeProps {
   onSelect?: (goal: Goal) => void;
   /** Drop the outer border when the caller already supplies a surface. */
   bare?: boolean;
+  /** Show progress / status / confidence / blocker columns on each row. */
+  showKeyResults?: boolean;
 }
 
 interface GoalNodeProps {
@@ -21,9 +24,10 @@ interface GoalNodeProps {
   depth: number;
   goalLink?: (goal: Goal) => string;
   onSelect?: (goal: Goal) => void;
+  showKeyResults?: boolean;
 }
 
-function GoalNode({ goal, children, allGoals, depth, goalLink, onSelect }: GoalNodeProps) {
+function GoalNode({ goal, children, allGoals, depth, goalLink, onSelect, showKeyResults }: GoalNodeProps) {
   const [expanded, setExpanded] = useState(true);
   const hasChildren = children.length > 0;
   const link = goalLink?.(goal);
@@ -52,18 +56,26 @@ function GoalNode({ goal, children, allGoals, depth, goalLink, onSelect }: GoalN
         <span className="w-4" />
       )}
       <span className="text-xs text-muted-foreground capitalize">{goal.level}</span>
-      <span className="flex-1 truncate" title={goal.title}>
+      <span className="flex-1 min-w-0 truncate" title={goal.title}>
         {label}
         {detail ? (
           <span className="ml-1.5 text-muted-foreground font-normal">{detail}</span>
         ) : null}
       </span>
+      {showKeyResults ? (
+        // Narrow screens: the columns drop to their own line under the title.
+        <GoalKeyResultCells
+          goal={goal}
+          className="order-last basis-full pl-6 md:order-none md:basis-auto md:pl-0"
+        />
+      ) : null}
       <StatusBadge status={goal.status} />
     </>
   );
 
   const classes = cn(
     "flex items-center gap-2 px-3 py-1.5 text-sm transition-colors cursor-pointer hover:bg-accent/50",
+    showKeyResults && "flex-wrap gap-y-1 md:flex-nowrap",
   );
 
   return (
@@ -96,6 +108,7 @@ function GoalNode({ goal, children, allGoals, depth, goalLink, onSelect }: GoalN
               depth={depth + 1}
               goalLink={goalLink}
               onSelect={onSelect}
+              showKeyResults={showKeyResults}
             />
           ))}
         </div>
@@ -104,7 +117,7 @@ function GoalNode({ goal, children, allGoals, depth, goalLink, onSelect }: GoalN
   );
 }
 
-export function GoalTree({ goals, goalLink, onSelect, bare = false }: GoalTreeProps) {
+export function GoalTree({ goals, goalLink, onSelect, bare = false, showKeyResults = false }: GoalTreeProps) {
   const goalIds = new Set(goals.map((g) => g.id));
   const roots = sortGoalSiblings(goals.filter((g) => !g.parentId || !goalIds.has(g.parentId)));
 
@@ -123,6 +136,7 @@ export function GoalTree({ goals, goalLink, onSelect, bare = false }: GoalTreePr
           depth={0}
           goalLink={goalLink}
           onSelect={onSelect}
+          showKeyResults={showKeyResults}
         />
       ))}
     </div>
