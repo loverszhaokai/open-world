@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { materializeIsolatedTaskDirectory, shouldUseIsolatedTaskDirectory } from "./isolated-task-directory.js";
+import { isRetainedIsolatedTaskDirectory, materializeIsolatedTaskDirectory, shouldUseIsolatedTaskDirectory } from "./isolated-task-directory.js";
 import { prepareSandboxManagedRuntime, type SandboxManagedRuntimeClient, type SandboxSyncOperation } from "@paperclipai/adapter-utils/sandbox-managed-runtime";
 
 const execFile = promisify(execFileCallback);
@@ -125,5 +125,47 @@ describe("isolated task directories", () => {
     const identity = await setup();
     await expect(materializeIsolatedTaskDirectory({ ...identity, issueId: "../outside" }))
       .rejects.toThrow("Invalid isolated task workspace identity");
+  });
+
+  describe("recognizing a retained task directory for reuse", () => {
+    const stored = (cwd: string, override: Record<string, unknown> = {}) => ({
+      companyId: "company-1", sourceIssueId: "issue-1", mode: "isolated_workspace", strategyType: "project_primary",
+      providerType: "local_fs", repoUrl: null, branchName: null, projectWorkspaceId: null, cwd, ...override,
+    });
+
+    it("accepts this task's fresh-attempt and stable directories", async () => {
+      const identity = await setup();
+      for (const cwd of [
+        await materializeIsolatedTaskDirectory({ ...identity, attemptId: "run-1" }),
+        await materializeIsolatedTaskDirectory(identity),
+      ]) {
+        expect(await isRetainedIsolatedTaskDirectory({ ...identity, workspace: stored(cwd) })).toBe(true);
+      }
+    });
+
+    it.each([
+      { companyId: "company-2" },
+      { sourceIssueId: "issue-2" },
+      { mode: "shared_workspace" },
+      { strategyType: "git_worktree" },
+      { providerType: "plugin" },
+      { repoUrl: "https://example.com/repo.git" },
+      { branchName: "feature" },
+      { projectWorkspaceId: "workspace-1" },
+    ])("rejects a workspace that is not this task's plain directory: %j", async (override) => {
+      const identity = await setup();
+      const cwd = await materializeIsolatedTaskDirectory({ ...identity, attemptId: "run-1" });
+      expect(await isRetainedIsolatedTaskDirectory({ ...identity, workspace: stored(cwd, override) })).toBe(false);
+    });
+
+    it("rejects directories outside this task's Paperclip-owned roots", async () => {
+      const identity = await setup();
+      const attempt = await materializeIsolatedTaskDirectory({ ...identity, attemptId: "run-1" });
+      const otherTask = await materializeIsolatedTaskDirectory({ ...identity, issueId: "issue-2", attemptId: "run-1" });
+      for (const cwd of [root!, path.join(attempt, "nested"), otherTask, path.join(path.dirname(attempt), "..", "..", "x", "issue-1", "run-1")]) {
+        expect(await isRetainedIsolatedTaskDirectory({ ...identity, workspace: stored(cwd) })).toBe(false);
+      }
+      expect(await isRetainedIsolatedTaskDirectory({ ...identity, workspace: null })).toBe(false);
+    });
   });
 });

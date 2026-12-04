@@ -17,7 +17,7 @@ import {
   type ParsedExecutionWorkspaceMode,
 } from "../execution-workspace-policy.js";
 import { assertTaskWorkspaceExecutionAccess, assertTaskWorkspaceSourceProjectAccess } from "../task-workspace-access.js";
-import { shouldUseIsolatedTaskDirectory } from "../isolated-task-directory.js";
+import { isRetainedIsolatedTaskDirectory, shouldUseIsolatedTaskDirectory } from "../isolated-task-directory.js";
 import {
   findNativeChatWorkspaceScope,
   nativeChatWorkspaceCwd,
@@ -469,19 +469,29 @@ export async function selectHeartbeatEnvironment(db: Db, input: HeartbeatEnviron
       preserveImplicitDefaultSettings: ["project", "task_default"].includes(taskWorkspaceIntent.source) });
   }
   const explicitTaskDirectory = !isDotRun && taskWorkspaceIntent?.selection.kind === "task_directory";
+  const configuredWorkspaceStrategies = [
+    config.workspaceStrategy,
+    issueAssigneeOverrides?.adapterConfig?.workspaceStrategy,
+    projectExecutionWorkspacePolicy?.workspaceStrategy,
+    issueExecutionWorkspaceSettings?.workspaceStrategy,
+  ];
   const useIsolatedTaskDirectory = !isDotRun && issueRef !== null && ((fresh && !workspaceProjectContext?.hasWorkspace && !issueRef.projectWorkspaceId) || shouldUseIsolatedTaskDirectory({
     trustPreset: trustPreset.kind,
     environmentDriver: selectedEnvironmentForConfig?.driver ?? null,
     mode: requestedExecutionWorkspaceMode,
     hasProjectWorkspace: workspaceProjectContext?.hasWorkspace ?? false,
     projectWorkspaceId: issueRef.projectWorkspaceId,
-    workspaceStrategies: [
-      config.workspaceStrategy,
-      issueAssigneeOverrides?.adapterConfig?.workspaceStrategy,
-      projectExecutionWorkspacePolicy?.workspaceStrategy,
-      issueExecutionWorkspaceSettings?.workspaceStrategy,
-    ],
+    workspaceStrategies: configuredWorkspaceStrategies,
   }));
+  // A fresh attempt binds its clean directory with isolated mode but no strategy;
+  // the next ordinary turn must reuse that directory rather than default to
+  // git_worktree. An explicitly configured strategy still applies (and fails
+  // validation against a non-Git base instead of being silently downgraded).
+  const reuseIsolatedTaskDirectory = !isDotRun && !fresh && !useIsolatedTaskDirectory && issueRef !== null
+    && requestedShouldReuseExisting && requestedExecutionWorkspaceMode === "isolated_workspace"
+    && !workspaceProjectContext?.hasWorkspace && !issueRef.projectWorkspaceId
+    && configuredWorkspaceStrategies.every((value) => Object.keys(parseObject(value)).length === 0)
+    && await isRetainedIsolatedTaskDirectory({ workspace: reusableExistingExecutionWorkspace, companyId: agent.companyId, issueId: issueRef.id });
   return {
     persistedRunnerProfile,
     persistedNativeExecutionInput,
@@ -504,5 +514,6 @@ export async function selectHeartbeatEnvironment(db: Db, input: HeartbeatEnviron
     materializeNativeChatWorktree,
     explicitTaskDirectory,
     useIsolatedTaskDirectory,
+    reuseIsolatedTaskDirectory,
   };
 }

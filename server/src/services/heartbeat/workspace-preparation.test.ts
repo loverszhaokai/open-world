@@ -26,7 +26,10 @@ import { cleanupExecutionWorkspaceArtifacts } from "../workspace-runtime.js";
 import { buildProjectMentionHref } from "@paperclipai/shared";
 import { trace } from "@opentelemetry/api";
 import { effectiveProjectWorkspacePolicy } from "../project-workspace-provider.js";
-import { resolveExecutionWorkspaceMode, buildExecutionWorkspaceAdapterConfig } from "../execution-workspace-policy.js";
+import { resolveExecutionWorkspaceMode, buildExecutionWorkspaceAdapterConfig, parseIssueExecutionWorkspaceSettings } from "../execution-workspace-policy.js";
+import { parseObject } from "../../adapters/utils.js";
+import { selectHeartbeatEnvironment } from "./environment-selection.js";
+import { applyTaskDirectoryWorkspaceStrategy } from "./execution-configuration.js";
 import { createLocalDiskStorageProvider } from "../../storage/local-disk-provider.js";
 import { createStorageService } from "../../storage/service.js";
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
@@ -277,6 +280,85 @@ describe.skipIf(!support.supported)("heartbeat workspace preparation boundary", 
     expect(await readFile(join(source, "README.md"), "utf8")).toBe("source content\n");
     expect((await readIssue(issue.id)).executionWorkspaceId).toBe(prepared.persistedExecutionWorkspace!.id);
   });
+
+  // PEN-821: the fresh attempt binds { mode: isolated_workspace } with no strategy,
+  // which the next ordinary turn used to expand into an implicit git_worktree.
+  async function freshThenOrdinaryTurn(issueSettingsOverride?: Record<string, unknown>) {
+    const { input, issue } = await fixture(true);
+    await db.update(issues).set({ projectWorkspaceId: null }).where(eq(issues.id, issue.id));
+    input.task.issueRef = await readIssue(issue.id);
+    input.policy.useIsolatedTaskDirectory = true;
+    input.config.mergedConfig = applyTaskDirectoryWorkspaceStrategy({}, { useIsolatedTaskDirectory: true, explicitTaskDirectory: false });
+    input.task.freshWorkspace = { mode: "fresh_isolated_workspace", retryIntentId: input.run.id,
+      sourceRunId: input.run.id, retainedSourceIds: [] };
+    const first = await prepareHeartbeatWorkspace(db, input);
+    expect(first.executionWorkspace.cwd).toContain("/isolated-workspace-attempts/");
+    await expect(access(join(first.executionWorkspace.cwd, ".git"))).rejects.toThrow();
+    await writeFile(join(first.executionWorkspace.cwd, "notes.txt"), "fresh attempt output\n");
+    if (issueSettingsOverride) {
+      await db.update(issues).set({ executionWorkspaceSettings: issueSettingsOverride }).where(eq(issues.id, issue.id));
+    }
+    const ordinaryTurn = async () => {
+      const bound = await readIssue(issue.id);
+      delete input.task.freshWorkspace;
+      input.task.issueRef = bound;
+      await reuse(input, first.persistedExecutionWorkspace!);
+      const issueSettings = parseIssueExecutionWorkspaceSettings(bound.executionWorkspaceSettings);
+      const mode = resolveExecutionWorkspaceMode({ projectPolicy: null, issueSettings, legacyUseProjectWorkspace: null });
+      const sourceWorkspaceConfig = buildExecutionWorkspaceAdapterConfig({ agentConfig: {}, projectPolicy: null,
+        issueSettings, mode, legacyUseProjectWorkspace: null });
+      const localEnvironment = input.environment.localEnvironment;
+      const selection = await selectHeartbeatEnvironment(db, {
+        run: input.run, agent: input.agent,
+        task: { issueRef: bound, issueContext: bound, issueId: issue.id, context: { issueId: issue.id },
+          executionProjectId: bound.projectId, workspaceProjectContext: { hasWorkspace: false }, boundSourceWorkspace: null,
+          hasSelectedWorkspaceSource: false, taskWorkspaceIntent: null, responsibleUserId: null },
+        policy: { trustPreset: input.policy.trustPreset, requestedExecutionWorkspaceMode: mode, isolatedWorkspacesEnabled: true,
+          projectExecutionWorkspacePolicy: null, issueExecutionWorkspaceSettings: issueSettings },
+        config: { config: {}, sourceWorkspaceConfig, issueAssigneeOverrides: null },
+        services: { environmentsSvc: environmentService(db), executionWorkspacesSvc: executionWorkspaceService(db),
+          instanceSettings: instanceSettingsService(db), findSharedWorkspaceHolder: vi.fn(async () => null),
+          findExecutionWorkspaceHolder: vi.fn(async () => null) },
+      });
+      expect(selection.selectedEnvironmentId).toBe(localEnvironment.id);
+      input.policy.useIsolatedTaskDirectory = selection.useIsolatedTaskDirectory;
+      input.policy.effectiveExecutionWorkspaceMode = selection.effectiveExecutionWorkspaceMode;
+      input.policy.requestedExecutionWorkspaceMode = mode;
+      input.policy.issueExecutionWorkspaceSettings = issueSettings;
+      input.config.mergedConfig = applyTaskDirectoryWorkspaceStrategy(sourceWorkspaceConfig, {
+        useIsolatedTaskDirectory: selection.useIsolatedTaskDirectory, explicitTaskDirectory: selection.explicitTaskDirectory,
+        reuseIsolatedTaskDirectory: selection.reuseIsolatedTaskDirectory });
+      return { selection, sourceWorkspaceConfig, prepare: () => prepareHeartbeatWorkspace(db, input) };
+    };
+    return { input, issue, first, ordinaryTurn };
+  }
+
+  it("reuses a fresh task directory on later ordinary turns instead of defaulting to git_worktree", async () => {
+    const { issue, first, ordinaryTurn } = await freshThenOrdinaryTurn();
+    expect((await readIssue(issue.id)).executionWorkspaceSettings).toEqual({ mode: "isolated_workspace" });
+    for (const turn of [1, 2]) {
+      const { selection, sourceWorkspaceConfig, prepare } = await ordinaryTurn();
+      // The trap: issue-level isolated mode alone still defaults to git_worktree.
+      expect(parseObject(sourceWorkspaceConfig.workspaceStrategy).type).toBe("git_worktree");
+      expect(selection.reuseIsolatedTaskDirectory).toBe(true);
+      const next = await prepare();
+      expect(next.persistedExecutionWorkspace).toMatchObject({ id: first.persistedExecutionWorkspace!.id,
+        strategyType: "project_primary", mode: "isolated_workspace" });
+      expect(next.executionWorkspace.cwd).toBe(first.executionWorkspace.cwd);
+      expect(await readFile(join(next.executionWorkspace.cwd, "notes.txt"), "utf8")).toBe("fresh attempt output\n");
+      await writeFile(join(next.executionWorkspace.cwd, `turn-${turn}.txt`), `turn ${turn}\n`);
+      expect((await readIssue(issue.id)).executionWorkspaceId).toBe(first.persistedExecutionWorkspace!.id);
+    }
+    expect(await readFile(join(first.executionWorkspace.cwd, "turn-1.txt"), "utf8")).toBe("turn 1\n");
+  }, 30_000);
+
+  it("still refuses an explicitly requested git_worktree on a reused non-Git task directory", async () => {
+    const { first, ordinaryTurn } = await freshThenOrdinaryTurn({ mode: "isolated_workspace", workspaceStrategy: { type: "git_worktree" } });
+    const { selection, prepare } = await ordinaryTurn();
+    expect(selection.reuseIsolatedTaskDirectory).toBe(false);
+    await expect(prepare()).rejects.toMatchObject({ resultJson: { workspaceValidation: { reason: "git_worktree_base_not_git_checkout" } } });
+    expect(await readFile(join(first.executionWorkspace.cwd, "notes.txt"), "utf8")).toBe("fresh attempt output\n");
+  }, 30_000);
 
   async function reuse(input: HeartbeatWorkspacePreparationInput, workspace: NonNullable<Awaited<ReturnType<typeof prepareHeartbeatWorkspace>>["persistedExecutionWorkspace"]>) {
     input.reuse.requestedShouldReuseExisting = true;
