@@ -417,6 +417,36 @@ describe("IssuesList", () => {
     act(() => root.unmount());
   });
 
+  it.each([true, false])("keeps saved facets inside a caller-owned collection (streamlined=%s)", async (streamlined) => {
+    mockInstanceSettingsApi.getExperimental.mockResolvedValue({ enableStreamlinedUi: streamlined });
+    localStorage.setItem("paperclip:test-issues:company-1", JSON.stringify({
+      labels: ["a"], projects: ["p"], viewMode: "list", sortField: "updatedAt",
+    }));
+    mockIssuesApi.list.mockResolvedValue([createIssue({
+      id: "outside", title: "Outside collection", projectId: "p", labelIds: ["a"],
+    })]);
+    mockIssuesApi.listLabels.mockResolvedValue([{ id: "a", name: "Dialog", color: "var(--foreground)" }]);
+    const { root } = renderWithQueryClient(<IssuesList
+      issues={[
+        createIssue({ id: "inside", title: "Matching collection task", projectId: "p", labelIds: ["a"] }),
+        createIssue({ id: "other-label", title: "Wrong label", projectId: "p", labelIds: ["b"] }),
+        createIssue({ id: "other-project", title: "Wrong project", projectId: "q", labelIds: ["a"] }),
+      ]}
+      projects={[{ id: "p", name: "Project" }]}
+      viewStateKey="paperclip:test-issues"
+      onUpdateIssue={() => undefined}
+    />, container);
+    await waitForAssertion(() => {
+      expect(container.textContent).toContain("Matching collection task");
+      expect(container.textContent).not.toContain("Wrong label");
+      expect(container.textContent).not.toContain("Wrong project");
+      expect(container.textContent).not.toContain("Outside collection");
+      expect(container.querySelector('[aria-label="Remove filter Label: Dialog"]')).not.toBeNull();
+    });
+    expect(mockIssuesApi.list).not.toHaveBeenCalled();
+    act(() => root.unmount());
+  });
+
   it("uses the master list and legacy persistence when Streamlined UI is off", async () => {
     mockInstanceSettingsApi.getExperimental.mockResolvedValue({
       enableIsolatedWorkspaces: false,

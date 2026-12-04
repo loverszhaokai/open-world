@@ -33,6 +33,15 @@ describe("clickable task labels", () => {
     expect(click.defaultPrevented).toBe(true);
     expect(select).toHaveBeenCalledWith("label-a");
   });
+  it("bounds detail labels and reveals the remaining filter links", async () => {
+    root = createRoot(container);
+    const manyLabels = Array.from({ length: 6 }, (_, index) => ({ ...labels[0], id: `label-${index}`, name: `Label ${index}` }));
+    await act(() => root.render(<IssueLabelChips labels={manyLabels} maxVisible={4} />));
+    expect(container.querySelectorAll("a")).toHaveLength(4);
+    await act(() => container.querySelector<HTMLButtonElement>('[aria-label="Show 2 more labels"]')!.click());
+    expect(container.querySelectorAll("a")).toHaveLength(6);
+    expect(container.querySelector("button")).toBeNull();
+  });
   it("removes one active facet or clears both", async () => {
     const change = vi.fn(); root = createRoot(container);
     await act(() => root.render(<IssueFacetSummary filters={{ labels: ["label-a"], projects: ["p"] }} labels={labels} projects={[{ id: "p", name: "Project" }]} onChange={change} />));

@@ -1082,7 +1082,8 @@ function StreamlinedIssuesList({
     updateView({ externalObjectStatuses: [] });
   }, [experimentalSettingsLoaded, externalObjectsEnabled, updateView, viewState.externalObjectStatuses.length]);
 
-  const facetsActive = !searchWithinLoadedIssues && (viewState.labels.length > 0 || viewState.projects.length > 0);
+  // Only Tasks opts into server facets; embedded collections must keep their caller-owned scope.
+  const facetsActive = !!facetFilters && !searchWithinLoadedIssues && (viewState.labels.length > 0 || viewState.projects.length > 0);
   const facetList = useIssueFacetList(selectedCompanyId, viewState, {
     ...searchFilters,
     projectId,
@@ -2344,11 +2345,6 @@ function StreamlinedIssuesList({
         </div>
       ) : null}
       <IssueFacetSummary filters={viewState} labels={labels} projects={projects} onChange={updateView} />
-      {facetsActive && facetList.hasNextPage ? (
-        <Button variant="outline" size="sm" disabled={facetList.isFetchingNextPage} onClick={() => void facetList.fetchNextPage()}>
-          {facetList.isFetchingNextPage ? "Loading tasks..." : "Load more matching tasks"}
-        </Button>
-      ) : null}
 
       {(listIsLoading || externalObjectFilterLoading) && (hierarchyEnabled ? <IssueTreeSkeleton /> : <PageSkeleton variant="issues-list" />)}
       {showHierarchySkeleton && !externalObjectFilterLoading ? <IssueTreeSkeleton /> : null}
@@ -2710,7 +2706,7 @@ function StreamlinedIssuesList({
                             />
                           </>
                         ) : undefined}
-                        labelChips={<IssueLabelChips labels={issue.labels ?? []} onSelect={(id) => updateView({ labels: [id] })} />}
+                        labelChips={<IssueLabelChips labels={issue.labels ?? []} />}
                         mobileTitleMeta={rowPresentation === "task" ? issueActivityTimestamp(issue) : undefined}
                         mobileMeta={rowPresentation === "legacy" ? issueActivityText(issue).toLowerCase() : undefined}
                         trailingMeta={rowPresentation === "task"

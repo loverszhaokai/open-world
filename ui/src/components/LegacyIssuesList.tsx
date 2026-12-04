@@ -827,7 +827,8 @@ export function IssuesList({
     updateView({ externalObjectStatuses: [] });
   }, [experimentalSettingsLoaded, externalObjectsEnabled, updateView, viewState.externalObjectStatuses.length]);
 
-  const facetsActive = !searchWithinLoadedIssues && (viewState.labels.length > 0 || viewState.projects.length > 0);
+  // Only Tasks opts into server facets; embedded collections must keep their caller-owned scope.
+  const facetsActive = !!facetFilters && !searchWithinLoadedIssues && (viewState.labels.length > 0 || viewState.projects.length > 0);
   const facetList = useIssueFacetList(selectedCompanyId, viewState, {
     ...searchFilters, projectId, q: normalizedIssueSearch || undefined,
     ...(enableAgentCreatedVisibilityFilter ? { includeRoutineExecutions: true, includeAgentCreatedTasks: viewState.showAgentCreatedTasks } : {}),
@@ -1945,11 +1946,6 @@ export function IssuesList({
       </div>
 
       <IssueFacetSummary filters={viewState} labels={labels} projects={projects} onChange={updateView} />
-      {facetsActive && facetList.hasNextPage ? (
-        <Button variant="outline" size="sm" disabled={facetList.isFetchingNextPage} onClick={() => void facetList.fetchNextPage()}>
-          {facetList.isFetchingNextPage ? "Loading tasks..." : "Load more matching tasks"}
-        </Button>
-      ) : null}
 
       {(isLoading || externalObjectFilterLoading) && <PageSkeleton variant="issues-list" />}
       {error && <p className="text-sm text-destructive">{error.message}</p>}

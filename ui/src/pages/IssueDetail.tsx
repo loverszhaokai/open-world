@@ -7605,7 +7605,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
           }}
         />
 
-        <IssueLabelChips labels={issue.labels ?? []} />
+        <IssueLabelChips labels={issue.labels ?? []} maxVisible={4} />
 
         {!streamlinedTaskDetailEnabled && !(isMobile && isFromInbox) && (
           <div className="ml-auto flex items-center gap-0.5 md:hidden shrink-0">
