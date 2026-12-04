@@ -115,6 +115,16 @@ the latest agent that assigned it to them. If no assignment is available, it use
 the latest other commenter, or leaves the recipient empty. A manual recipient
 choice stays selected while task data refreshes.
 
+### Task label and project filters
+
+Task rows and the detail header show clickable labels. Clicking a label or project
+opens the Tasks collection filtered by that value. The project chevron still edits
+the assignment; its arrow still opens the project page. Filters are addressable with
+`labelId` and `projectId` URL parameters, support multiple values, and can be removed
+from the visible filter chips. Matching tasks are fetched and paginated from the
+server; label/project filtering does not depend on which tasks were already loaded.
+Existing visibility, search, and other filters still apply.
+
 ### Task collection creation filters
 
 Tasks and project lists hide agent-created and system-created tasks by default.

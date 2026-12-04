@@ -1866,7 +1866,7 @@ describe("IssueDetail", () => {
     },
   );
 
-  it("keeps hierarchy breadcrumbs and label chips out of the Streamlined task header", async () => {
+  it("shows clickable labels while keeping hierarchy breadcrumbs out of the Streamlined task header", async () => {
     mockIssuesApi.get.mockResolvedValue(
       createIssue({
         ancestors: [
@@ -1898,7 +1898,7 @@ describe("IssueDetail", () => {
     expect(container.textContent).not.toContain(
       "Parent task visible in Properties",
     );
-    expect(container.textContent).not.toContain("Quick win");
+    expect(container.querySelector('a[aria-label="Filter tasks by label Quick win"]')?.getAttribute("href")).toBe("/issues?view=all&labelId=label-1");
     expect(container.textContent).toContain("Issue detail smoke");
   });
 

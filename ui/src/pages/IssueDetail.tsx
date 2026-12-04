@@ -1,3 +1,4 @@
+import { IssueLabelChips } from "../components/IssueLabelChips";
 import { useTaskRetry } from "../hooks/useTaskRetry";
 import { grokBotApi } from "@/api/grokBot";
 import { WorkspaceBaseRefRecoveryProvider } from "../components/WorkspaceBaseRefRecovery";
@@ -39,7 +40,6 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { pickTextColorForPillBg } from "@/lib/color-contrast";
 import {
   Link,
   useLocation,
@@ -7605,29 +7605,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
           }}
         />
 
-        {!streamlinedTaskDetailEnabled && (issue.labels ?? []).length > 0 && (
-          <div className="hidden sm:flex items-center gap-1">
-            {(issue.labels ?? []).slice(0, 4).map((label) => (
-              <Badge
-                variant="outline"
-                key={label.id}
-                className="text-(length:--text-nano)"
-                style={{
-                  borderColor: label.color,
-                  color: pickTextColorForPillBg(label.color, 0.12),
-                  backgroundColor: `${label.color}1f`,
-                }}
-              >
-                {label.name}
-              </Badge>
-            ))}
-            {(issue.labels ?? []).length > 4 && (
-              <span className="text-(length:--text-nano) text-muted-foreground">
-                +{(issue.labels ?? []).length - 4}
-              </span>
-            )}
-          </div>
-        )}
+        <IssueLabelChips labels={issue.labels ?? []} />
 
         {!streamlinedTaskDetailEnabled && !(isMobile && isFromInbox) && (
           <div className="ml-auto flex items-center gap-0.5 md:hidden shrink-0">

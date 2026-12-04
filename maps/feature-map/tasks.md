@@ -71,6 +71,13 @@ Use a human/unassigned task to verify persistence without invoking a model.
 
 ### `task-list`
 
+Label/project filters: click a label in a row or detail header, or a project name,
+then verify the Tasks URL and visible removable filter chips. Test multiple labels,
+project intersection, matching tasks beyond the first page, clear, reload, and Back.
+The project chevron must still edit assignment and the arrow open the project page.
+Automated: [facet pagination](../../ui/src/hooks/useIssueFacetList.test.tsx) covers
+remote page merging, company changes, and failed requests with mocked API responses.
+
 Automated: [task-list helpers](../../ui/src/pages/Issues.test.tsx) cover search URLs, pagination, deduplication, and presentation constants. The suite does not render the page or exercise filtering, grouping, opening a task, and returning; those interactions still need a running-browser check.
 
 Manual: Seed human-created, agent-created, scheduled routine, human-initiated chat-channel, and creator-less tasks. Confirm automation is hidden by default, **show agent-created tasks** reveals it, reload preserves the choice, and Clear filters hides it again. Verify list and board search with automation newer than the human results, and expand contextual ancestors/subtasks without promoting unrelated automated roots. Repeat in project task lists. Agent profiles and task-detail subtasks retain complete history.

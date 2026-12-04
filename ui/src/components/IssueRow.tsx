@@ -1,3 +1,4 @@
+import { IssueLabelChips } from "./IssueLabelChips";
 import { requiresExecutionReconciliation } from "@paperclipai/shared";
 import { useState, type CSSProperties, type ReactNode } from "react";
 import type { ExternalObjectSummary, Issue, IssueRecoveryAction } from "@paperclipai/shared";
@@ -50,6 +51,7 @@ export interface IssueRowProps {
   statusSlot?: ReactNode;
   /** Stable metadata slot before the task's optional collection columns. */
   metadata?: ReactNode;
+  labelChips?: ReactNode;
   /** Stable interactive action slot before the identifier and timestamp columns. */
   actions?: ReactNode;
   /** Controls the canonical trailing identifier without affecting legacy layouts. */
@@ -139,6 +141,7 @@ export function IssueRow({
   leadingControl,
   statusSlot,
   metadata,
+  labelChips = <IssueLabelChips labels={issue.labels ?? []} />,
   actions,
   showIdentifier = true,
   mobileLeading,
@@ -384,6 +387,7 @@ export function IssueRow({
                 </span>
               ) : null}
             </span>
+            {labelChips}
             {checklistDependencyChips ? (
               <span className="flex flex-wrap gap-1">{checklistDependencyChips}</span>
             ) : null}
@@ -479,6 +483,7 @@ export function IssueRow({
             {issue.title}{titleSuffix}
           </span>
           {recoveryIndicator}
+          {labelChips}
         </span>
         {checklistDependencyChips ? (
           <span className="flex flex-wrap gap-1 sm:order-3 sm:ml-(--sz-calc-13)">

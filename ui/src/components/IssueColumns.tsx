@@ -286,7 +286,7 @@ export function InboxIssueTrailingColumns({
   parentTitle,
   assigneeContent,
   onFilterWorkspace,
-  onOpenProject,
+  onFilterProject,
 }: {
   issue: Issue;
   columns: InboxIssueColumn[];
@@ -308,7 +308,7 @@ export function InboxIssueTrailingColumns({
   parentTitle: string | null;
   assigneeContent?: ReactNode;
   onFilterWorkspace?: (workspaceId: string) => void;
-  onOpenProject?: () => void;
+  onFilterProject?: () => void;
 }) {
   const activityText = issueActivityTimestamp(issue);
   const userLabel = assigneeUserName ?? formatAssigneeUserLabel(issue.assigneeUserId, currentUserId) ?? "User";
@@ -419,7 +419,7 @@ export function InboxIssueTrailingColumns({
             );
             const className = "inline-flex min-w-0 items-center gap-2 text-xs font-medium";
             const style = { color: pickTextColorForPillBg(accentColor, 0.12) };
-            if (onOpenProject) {
+            if (onFilterProject) {
               // A button, not a link: the whole row is already an <a> to the task.
               return (
                 <button
@@ -427,11 +427,11 @@ export function InboxIssueTrailingColumns({
                   type="button"
                   className={cn(className, "rounded-sm text-left hover:underline")}
                   style={style}
-                  title={`Open project ${projectName}`}
+                  title={`Filter tasks by project ${projectName}`}
                   onClick={(event) => {
                     event.preventDefault();
                     event.stopPropagation();
-                    onOpenProject();
+                    onFilterProject();
                   }}
                 >
                   {content}
