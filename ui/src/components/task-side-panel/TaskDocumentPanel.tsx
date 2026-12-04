@@ -4,6 +4,7 @@ import type { IssueDocument } from "@paperclipai/shared";
 import { FileQuestion, Loader2 } from "lucide-react";
 import { ApiError } from "@/api/client";
 import { issuesApi } from "@/api/issues";
+import { DocumentPresentation } from "@/components/DocumentPresentation";
 import { DocumentAnnotationsCountChip, IssueDocumentAnnotations } from "@/components/IssueDocumentAnnotations";
 import { MarkdownBody } from "@/components/MarkdownBody";
 import { queryKeys } from "@/lib/queryKeys";
@@ -80,6 +81,14 @@ export function TaskDocumentPanel({
           />
         </div>
       </header>
+      <DocumentPresentation
+        key={`${document.latestRevisionId}:${document.presentation?.version}`}
+        presentation={document.presentation}
+        stale={document.presentationStale}
+        title={documentDisplayTitle(document)}
+        reportId={`task-document-${issueId}-${document.key}-report`}
+      />
+      <div id={`task-document-${issueId}-${document.key}-report`} />
       {document.body.trim() ? (
         <IssueDocumentAnnotations
           issueId={issueId}
