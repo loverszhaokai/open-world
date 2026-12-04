@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { accessApi } from "../api/access";
 import { ApiError } from "../api/client";
 import { inboxDismissalsApi } from "../api/inboxDismissals";
+import { inboxReadItemsApi, type InboxReadItem } from "../api/inboxReadItems";
 import { approvalsApi } from "../api/approvals";
 import { authApi } from "../api/auth";
 import { dashboardApi } from "../api/dashboard";
@@ -28,8 +29,8 @@ import {
   saveDismissedInboxAlerts,
   loadReadInboxItems,
   saveReadInboxItems,
-  READ_ITEMS_CHANGED,
-  READ_ITEMS_KEY,
+  isReadItemsMigrated,
+  markReadItemsMigrated,
 } from "../lib/inbox";
 
 const INBOX_BADGE_HEARTBEAT_RUN_LIMIT = 200;
@@ -149,40 +150,101 @@ export function useInboxDismissals(companyId: string | null | undefined) {
   };
 }
 
-export function useReadInboxItems() {
-  const [readItems, setReadItems] = useState<Set<string>>(loadReadInboxItems);
+const READ_ITEM_KEY_RE = /^(approval|join|run):.+$/;
+const READ_ITEMS_UPLOAD_CHUNK = 500;
+/** In-flight uploads of the browser-local read marks, shared by every hook instance. */
+const readItemsMigrationsInFlight = new Map<string, Promise<void>>();
+
+/**
+ * One-time upload of the legacy browser-local read marks to the server. The local
+ * set isn't company-scoped, so every company uploads it once; ids from other
+ * companies never match a row and are inert.
+ */
+async function migrateLocalReadItems(companyId: string) {
+  const keys = [...loadReadInboxItems()].filter((key) => READ_ITEM_KEY_RE.test(key) && key.length <= 200);
+  for (let i = 0; i < keys.length; i += READ_ITEMS_UPLOAD_CHUNK) {
+    await inboxReadItemsApi.markRead(companyId, keys.slice(i, i + READ_ITEMS_UPLOAD_CHUNK));
+  }
+  markReadItemsMigrated(companyId);
+}
+
+/**
+ * Read marks for non-issue inbox rows (approvals, failed runs, join requests),
+ * stored per user on the server so they follow the user across devices.
+ */
+export function useReadInboxItems(companyId: string | null | undefined) {
+  const queryClient = useQueryClient();
+  const queryKey = companyId
+    ? queryKeys.inboxReadItems(companyId)
+    : ["inbox-read-items", "__disabled__"] as const;
+  const [migrated, setMigrated] = useState(() => !companyId || isReadItemsMigrated(companyId));
+
+  const { data: rows } = useQuery({
+    queryKey,
+    queryFn: () => inboxReadItemsApi.list(companyId!),
+    enabled: !!companyId,
+  });
 
   useEffect(() => {
-    const handleStorage = (event: StorageEvent) => {
-      if (event.key !== READ_ITEMS_KEY) return;
-      setReadItems(loadReadInboxItems());
-    };
-    const handleSameTabChange = () => setReadItems(loadReadInboxItems());
-    window.addEventListener("storage", handleStorage);
-    window.addEventListener(READ_ITEMS_CHANGED, handleSameTabChange);
-    return () => {
-      window.removeEventListener("storage", handleStorage);
-      window.removeEventListener(READ_ITEMS_CHANGED, handleSameTabChange);
-    };
-  }, []);
+    if (!companyId) return;
+    if (isReadItemsMigrated(companyId)) {
+      setMigrated(true);
+      return;
+    }
+    setMigrated(false);
+    let cancelled = false;
+    let upload = readItemsMigrationsInFlight.get(companyId);
+    if (!upload) {
+      upload = migrateLocalReadItems(companyId)
+        .then(() => queryClient.invalidateQueries({ queryKey: queryKeys.inboxReadItems(companyId) }))
+        .finally(() => readItemsMigrationsInFlight.delete(companyId));
+      readItemsMigrationsInFlight.set(companyId, upload);
+    }
+    upload.then(
+      () => { if (!cancelled) setMigrated(true); },
+      // Leave it unmigrated (local marks still count) and retry on the next mount.
+      () => undefined,
+    );
+    return () => { cancelled = true; };
+  }, [companyId, queryClient]);
 
-  const markRead = (id: string) => {
-    setReadItems((prev) => {
-      const next = new Set(prev);
-      next.add(id);
-      saveReadInboxItems(next);
-      return next;
-    });
-  };
+  const readItems = useMemo(() => {
+    const keys = new Set((rows ?? []).map((row) => row.itemKey));
+    // Until the upload lands, keep honoring the local marks so nothing re-lights.
+    if (!migrated) for (const key of loadReadInboxItems()) keys.add(key);
+    return keys;
+  }, [rows, migrated]);
 
-  const markUnread = (id: string) => {
-    setReadItems((prev) => {
-      const next = new Set(prev);
-      next.delete(id);
-      saveReadInboxItems(next);
-      return next;
-    });
-  };
+  const setOptimistic = useCallback(
+    (update: (rows: InboxReadItem[]) => InboxReadItem[]) => {
+      if (!companyId) return;
+      queryClient.setQueryData<InboxReadItem[]>(queryKeys.inboxReadItems(companyId), (prev) => update(prev ?? []));
+    },
+    [companyId, queryClient],
+  );
+
+  const settle = useCallback(() => {
+    if (!companyId) return;
+    void queryClient.invalidateQueries({ queryKey: queryKeys.inboxReadItems(companyId) });
+  }, [companyId, queryClient]);
+
+  const markRead = useCallback((itemKey: string) => {
+    if (!companyId || !READ_ITEM_KEY_RE.test(itemKey)) return;
+    const now = new Date();
+    setOptimistic((prev) => prev.some((row) => row.itemKey === itemKey)
+      ? prev
+      : [{ id: `optimistic:${itemKey}`, companyId, userId: "me", itemKey, readAt: now, createdAt: now }, ...prev]);
+    inboxReadItemsApi.markRead(companyId, [itemKey]).finally(settle);
+  }, [companyId, setOptimistic, settle]);
+
+  const markUnread = useCallback((itemKey: string) => {
+    if (!companyId || !READ_ITEM_KEY_RE.test(itemKey)) return;
+    setOptimistic((prev) => prev.filter((row) => row.itemKey !== itemKey));
+    // Drop the legacy local mark too, so a pending upload can't bring it back.
+    const local = loadReadInboxItems();
+    if (local.delete(itemKey)) saveReadInboxItems(local);
+    inboxReadItemsApi.markUnread(companyId, itemKey).finally(settle);
+  }, [companyId, setOptimistic, settle]);
 
   return { readItems, markRead, markUnread };
 }
@@ -209,7 +271,7 @@ export function useInboxViewState(companyId: string | null | undefined): Streaml
 
 export function useInboxBadge(companyId: string | null | undefined) {
   const locallyArchivedIssueIds = useLocalInboxArchiveIssueIds(companyId);
-  const { readItems } = useReadInboxItems();
+  const { readItems } = useReadInboxItems(companyId);
   const { issueFilters, showAutomationScans } = useInboxViewState(companyId);
   const { dismissed: dismissedAlerts } = useDismissedInboxAlerts();
   const { dismissedAtByKey } = useInboxDismissals(companyId);

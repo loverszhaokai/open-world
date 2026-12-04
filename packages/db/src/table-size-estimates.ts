@@ -104,6 +104,7 @@ export const LOCAL_TABLE_ROW_COUNTS = [
   { table: "finance_events", localRows: 0 },
   { table: "heartbeat_run_watchdog_decisions", localRows: 0 },
   { table: "inbox_dismissals", localRows: 0 },
+  { table: "inbox_read_items", localRows: 0 },
   { table: "invites", localRows: 0 },
   { table: "issue_labels", localRows: 0 },
   { table: "issue_plan_decompositions", localRows: 0 },

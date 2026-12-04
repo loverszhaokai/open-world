@@ -119,6 +119,7 @@ export { sidebarBadgeService } from "./sidebar-badges.js";
 export { sidebarPreferenceService } from "./sidebar-preferences.js";
 export { resourceMembershipService, type ResourceMembershipPolicyHook } from "./resource-memberships.js";
 export { inboxDismissalService } from "./inbox-dismissals.js";
+export { inboxReadItemService } from "./inbox-read-items.js";
 export { accessService } from "./access.js";
 export {
   backfillPrincipalAccessCompatibility,

@@ -19,7 +19,7 @@ import {
   getLocalInboxArchiveIssueIds,
 } from "../lib/inboxArchiveCache";
 import { saveTaskCollectionPreferences } from "../lib/task-collection-preferences";
-import { DEFAULT_INBOX_ISSUE_COLUMNS } from "../lib/inbox";
+import { DEFAULT_INBOX_ISSUE_COLUMNS, isReadItemsMigrated, markReadItemsMigrated } from "../lib/inbox";
 
 const routerMock = vi.hoisted(() => ({
   location: { pathname: "/", search: "", hash: "" },
@@ -49,6 +49,9 @@ const apiMocks = vi.hoisted(() => ({
   liveRunsForCompany: vi.fn(),
   experimentalSettings: vi.fn(),
   projectsList: vi.fn(),
+  readItemsList: vi.fn(),
+  readItemsMarkRead: vi.fn(),
+  readItemsMarkUnread: vi.fn(),
 }));
 
 vi.mock("../api/approvals", () => ({
@@ -134,6 +137,14 @@ vi.mock("../context/DialogContext", () => ({
 
 vi.mock("../context/SidebarContext", () => ({
   useSidebar: () => ({ isMobile: false }),
+}));
+
+vi.mock("../api/inboxReadItems", () => ({
+  inboxReadItemsApi: {
+    list: () => apiMocks.readItemsList(),
+    markRead: (companyId: string, itemKeys: string[]) => apiMocks.readItemsMarkRead(companyId, itemKeys),
+    markUnread: (companyId: string, itemKey: string) => apiMocks.readItemsMarkUnread(companyId, itemKey),
+  },
 }));
 
 vi.mock("../api/inboxDismissals", () => ({
@@ -306,6 +317,11 @@ function saveInboxView(patch: Partial<typeof DEFAULT_INBOX_FILTER_PREFERENCES>) 
   });
 }
 
+function readRow(itemKey: string) {
+  const now = new Date("2026-12-02T00:00:00.000Z");
+  return { id: `read-${itemKey}`, companyId: "company-1", userId: "local-board", itemKey, readAt: now, createdAt: now };
+}
+
 describe("Inbox badge matches the Mine list (PEN-644)", () => {
   let container: HTMLDivElement;
   let root: Root | null = null;
@@ -331,6 +347,14 @@ describe("Inbox badge matches the Mine list (PEN-644)", () => {
     apiMocks.liveRunsForCompany.mockResolvedValue([]);
     apiMocks.experimentalSettings.mockResolvedValue({ enableIsolatedWorkspaces: false, enableStreamlinedUi: true });
     apiMocks.projectsList.mockResolvedValue([]);
+    // A tiny server: uploaded / marked keys come back from list.
+    const serverReadKeys = new Set<string>();
+    apiMocks.readItemsList.mockImplementation(async () => [...serverReadKeys].map(readRow));
+    apiMocks.readItemsMarkRead.mockImplementation(async (_companyId: string, keys: string[]) => {
+      for (const key of keys) serverReadKeys.add(key);
+      return keys.map(readRow);
+    });
+    apiMocks.readItemsMarkUnread.mockResolvedValue(undefined);
     container = document.createElement("div");
     document.body.appendChild(container);
     client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: 0 } } });
@@ -412,6 +436,66 @@ describe("Inbox badge matches the Mine list (PEN-644)", () => {
     await renderBoth(kept.title);
     expect(container.textContent).not.toContain(archived.title);
     await expectParity(1);
+  });
+
+  it("honors a read mark made on another device (PEN-664)", async () => {
+    apiMocks.heartbeatRunsList.mockResolvedValue([
+      createFailedRun({ id: "run-open", agentId: "agent-1" }),
+      createFailedRun({ id: "run-read-elsewhere", agentId: "agent-2" }),
+    ]);
+    apiMocks.approvalsList.mockResolvedValue([createApproval({ id: "approval-pending" })]);
+    // The mark comes from the server; this browser's storage is empty.
+    apiMocks.readItemsList.mockResolvedValue([readRow("run:run-read-elsewhere")]);
+    await renderBoth("Hire Agent: New teammate");
+    await expectParity(2); // run-open + approval-pending
+  });
+  it("uploads legacy browser-local read marks once and keeps honoring them (PEN-664)", async () => {
+    apiMocks.heartbeatRunsList.mockResolvedValue([
+      createFailedRun({ id: "run-open", agentId: "agent-1" }),
+      createFailedRun({ id: "run-old-local", agentId: "agent-2" }),
+    ]);
+    apiMocks.approvalsList.mockResolvedValue([createApproval({ id: "approval-pending" })]);
+    const serverKeys: string[] = [];
+    apiMocks.readItemsList.mockImplementation(async () => serverKeys.map(readRow));
+    let finishUpload!: () => void;
+    const uploadGate = new Promise<void>((resolve) => { finishUpload = resolve; });
+    apiMocks.readItemsMarkRead.mockImplementation(async (_companyId: string, keys: string[]) => {
+      await uploadGate;
+      serverKeys.push(...keys);
+      return keys.map(readRow);
+    });
+    localStorage.setItem(READ_ITEMS_KEY, JSON.stringify(["run:run-old-local", "issue:not-uploaded"]));
+    await renderBoth("Hire Agent: New teammate");
+    await vi.waitFor(() => expect(apiMocks.readItemsMarkRead).toHaveBeenCalledTimes(1));
+    // Upload still in flight: the local mark keeps run-old-local read.
+    await expectParity(2); // run-open + approval-pending
+    await act(async () => finishUpload());
+    expect(apiMocks.readItemsMarkRead).toHaveBeenCalledWith("company-1", ["run:run-old-local"]);
+    await vi.waitFor(() => expect(isReadItemsMigrated("company-1")).toBe(true));
+
+    // After the upload the server is the only source: a cleared browser no longer re-lights it.
+    expect(serverKeys).toEqual(["run:run-old-local"]);
+    localStorage.removeItem(READ_ITEMS_KEY);
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["inbox-read-items", "company-1"] });
+    });
+    await expectParity(2);
+    expect(apiMocks.readItemsMarkRead).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not re-upload after migration and drops an unread server mark from both (PEN-664)", async () => {
+    markReadItemsMigrated("company-1");
+    localStorage.setItem(READ_ITEMS_KEY, JSON.stringify(["run:run-a"]));
+    apiMocks.heartbeatRunsList.mockResolvedValue([
+      createFailedRun({ id: "run-a", agentId: "agent-1" }),
+      createFailedRun({ id: "run-b", agentId: "agent-2" }),
+    ]);
+    apiMocks.approvalsList.mockResolvedValue([createApproval({ id: "approval-pending" })]);
+    apiMocks.readItemsList.mockResolvedValue([readRow("run:run-b")]);
+    await renderBoth("Hire Agent: New teammate");
+    // Stale local mark for run-a is ignored once migrated; run-b is read on the server.
+    await expectParity(2); // run-a + approval-pending
+    expect(apiMocks.readItemsMarkRead).not.toHaveBeenCalled();
   });
 
   it("counts only failed runs and approvals that still show an unread dot", async () => {

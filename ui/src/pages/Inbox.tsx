@@ -798,7 +798,7 @@ function StreamlinedInbox({
   );
   const { dismissed: dismissedAlerts, dismiss: dismissAlert } = useDismissedInboxAlerts();
   const { dismissedAtByKey, dismiss: dismissInboxItem } = useInboxDismissals(selectedCompanyId);
-  const { readItems, markRead: markItemRead, markUnread: markItemUnread } = useReadInboxItems();
+  const { readItems, markRead: markItemRead, markUnread: markItemUnread } = useReadInboxItems(selectedCompanyId);
   const { allCategoryFilter, allApprovalFilter, issueFilters, showAutomationScans } = filterPreferences;
 
   const pathSegment = location.pathname.split("/").pop() ?? "mine";
