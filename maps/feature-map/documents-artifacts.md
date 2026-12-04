@@ -89,7 +89,9 @@ Document/attachment/library/work-product journeys are mapped; every media previe
 ### Revision-bound visual reports (2026-11-21)
 
 `documents-artifacts/documents`: open the existing `#document-plan` / `#document-report`
-link. A bound self-contained HTML diagram appears above full native Markdown. Verify
+link, or open the document in the task side panel. Both surfaces render the bound
+self-contained HTML diagram above full native Markdown, with a Complete report
+anchor and the same loading, unavailable, and stale states. Verify
 interaction, expansion, full report copy, history and mobile; missing/stale diagrams must
 leave the report readable. Aggregate artifacts omit the current bound attachment card.
 Local fixtures: `html-artifacts-04-document`; API/helper and migration contract:
