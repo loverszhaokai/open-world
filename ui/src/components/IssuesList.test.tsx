@@ -13,7 +13,7 @@ import {
   issueAgeSeparatorLabel,
 } from "./IssuesList";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { useShowAgentCreatedTasks } from "../hooks/useShowAgentCreatedTasks";
+import { readShowAgentCreatedTasks, useShowAgentCreatedTasks } from "../hooks/useShowAgentCreatedTasks";
 import { taskCollectionPreferencesStorageKey } from "../lib/task-collection-preferences";
 
 const companyState = vi.hoisted(() => ({
@@ -2149,6 +2149,77 @@ describe("IssuesList", () => {
       expect(checkbox instanceof HTMLInputElement ? checkbox.checked : checkbox?.getAttribute("aria-checked") === "true").toBe(false);
     });
     act(() => root.unmount());
+  });
+
+  it.each([true, false])("shows agent-created tasks by default when the page asks for it, and remembers turning them off (streamlined=%s)", async (streamlined) => {
+    mockInstanceSettingsApi.getExperimental.mockResolvedValue({ enableStreamlinedUi: streamlined });
+    function PreferenceProbe() {
+      const included = useShowAgentCreatedTasks("company-1", "paperclip:test-project-issues", true);
+      return <span data-testid="creation-preference">{String(included)}</span>;
+    }
+    const routineIssue = createIssue({
+      id: "issue-routine",
+      identifier: "PAP-11",
+      title: "Routine issue",
+      originKind: "routine_execution",
+    });
+
+    const { root } = renderWithQueryClient(
+      <><PreferenceProbe /><IssuesList
+        issues={[routineIssue]}
+        agents={[]}
+        projects={[]}
+        viewStateKey="paperclip:test-project-issues"
+        enableAgentCreatedVisibilityFilter
+        defaultShowAgentCreatedTasks
+        onUpdateIssue={() => undefined}
+      /></>,
+      container,
+    );
+
+    await waitForAssertion(() => {
+      expect(container.textContent).toContain("Routine issue");
+      expect(container.querySelector("[data-testid='creation-preference']")?.textContent).toBe("true");
+    });
+
+    await act(async () => {
+      const filterButton = Array.from(document.body.querySelectorAll("button")).find(
+        (button) => button.getAttribute("title") === "Filter",
+      );
+      filterButton?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+    await waitForAssertion(() => {
+      const label = Array.from(document.body.querySelectorAll("label")).find((element) => element.textContent?.includes("show agent-created tasks"));
+      const checkbox = label?.querySelector("[role='checkbox'], input[type='checkbox']");
+      expect(checkbox).not.toBeNull();
+      expect(checkbox instanceof HTMLInputElement ? checkbox.checked : checkbox?.getAttribute("aria-checked") === "true").toBe(true);
+    });
+    await act(async () => {
+      const toggle = Array.from(document.body.querySelectorAll("label")).find(
+        (label) => label.textContent?.includes("show agent-created tasks"),
+      );
+      toggle?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    await waitForAssertion(() => {
+      expect(container.textContent).not.toContain("Routine issue");
+      expect(container.querySelector("[data-testid='creation-preference']")?.textContent).toBe("false");
+    });
+    expect(readShowAgentCreatedTasks("company-1", "paperclip:test-project-issues", true)).toBe(false);
+    act(() => root.unmount());
+  });
+
+  it("keeps agent-created tasks hidden by default for collections without a page default", () => {
+    expect(readShowAgentCreatedTasks("company-1", "paperclip:issues-view")).toBe(false);
+    expect(readShowAgentCreatedTasks("company-1", "paperclip:project-issues-view", true)).toBe(true);
+    const location = { companyId: "company-1", collectionKey: "paperclip:project-issues-view" };
+    // An envelope written with only built-in defaults is not a user choice.
+    localStorage.setItem(taskCollectionPreferencesStorageKey(location), JSON.stringify({
+      version: 1, ...location, viewState: { showAgentCreatedTasks: false }, viewStateSource: "default", columns: [],
+    }));
+    expect(readShowAgentCreatedTasks("company-1", "paperclip:project-issues-view", true)).toBe(true);
   });
 
   it("blurs the search input on Enter without clearing the query", async () => {

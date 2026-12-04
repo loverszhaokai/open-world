@@ -1,4 +1,4 @@
-import { useShowAgentCreatedTasks } from "../hooks/useShowAgentCreatedTasks";
+import { readShowAgentCreatedTasks, useShowAgentCreatedTasks } from "../hooks/useShowAgentCreatedTasks";
 import { ISSUE_HIERARCHY_SKELETON_MS, useDelayedFlag, useIssueHierarchyContext } from "../hooks/useIssueHierarchyContext";
 import { includeIssueHierarchyContext, withholdUnplacedSubtasks } from "../lib/issue-hierarchy-context";
 import { startTransition, useDeferredValue, useEffect, useMemo, useState, useCallback, useRef } from "react";
@@ -642,6 +642,8 @@ interface IssuesListProps {
    */
   parentIssueIdForCostSummary?: string;
   enableAgentCreatedVisibilityFilter?: boolean;
+  /** "Show agent-created tasks" before the user has chosen; project pages pass `true` (PEN-793). */
+  defaultShowAgentCreatedTasks?: boolean;
   hasMoreIssues?: boolean;
   isLoadingMoreIssues?: boolean;
   mutedIssueIds?: Set<string>;
@@ -897,6 +899,7 @@ function StreamlinedIssuesList({
   showProgressSummary = false,
   parentIssueIdForCostSummary,
   enableAgentCreatedVisibilityFilter = false,
+  defaultShowAgentCreatedTasks = false,
   hasMoreIssues = false,
   isLoadingMoreIssues = false,
   mutedIssueIds,
@@ -977,16 +980,20 @@ function StreamlinedIssuesList({
   const initialPreferences = initialPreferencesRef.current;
 
   const attentionSortSupported = attentionSort !== undefined;
+  // The fetching owner reads the same preference, so the toggle must start from it too.
+  const withAgentCreatedVisibility = (state: IssueViewState): IssueViewState => enableAgentCreatedVisibilityFilter
+    ? { ...state, showAgentCreatedTasks: readShowAgentCreatedTasks(selectedCompanyId, viewStateKey, defaultShowAgentCreatedTasks) }
+    : state;
   const [viewState, setViewState] = useState<IssueViewState>(() =>
-    withAttentionSortDefault(getInitialWorkspaceViewState(
+    withAgentCreatedVisibility(withAttentionSortDefault(getInitialWorkspaceViewState(
       initialPreferences,
       initialAssignees,
       initialWorkspaces,
       defaultSortField,
       initialStatuses,
-    ), attentionSortSupported),
+    ), attentionSortSupported)),
   );
-  const showAgentCreatedTasks = useShowAgentCreatedTasks(selectedCompanyId, viewStateKey);
+  const showAgentCreatedTasks = useShowAgentCreatedTasks(selectedCompanyId, viewStateKey, defaultShowAgentCreatedTasks);
   useEffect(() => {
     if (!enableAgentCreatedVisibilityFilter) return;
     setViewState((previous) => previous.showAgentCreatedTasks === showAgentCreatedTasks
@@ -1013,13 +1020,13 @@ function StreamlinedIssuesList({
     if (prevViewStateContextKey.current !== nextContextKey) {
       prevViewStateContextKey.current = nextContextKey;
       const preferences = loadIssueCollectionPreferences(preferenceLocation);
-      setViewState(withAttentionSortDefault(getInitialWorkspaceViewState(
+      setViewState(withAgentCreatedVisibility(withAttentionSortDefault(getInitialWorkspaceViewState(
         preferences,
         initialAssignees,
         initialWorkspaces,
         defaultSortField,
         initialStatuses,
-      ), attentionSortSupported));
+      ), attentionSortSupported)));
       setVisibleIssueColumns(preferences.columns);
     }
   }, [
@@ -1464,7 +1471,7 @@ function StreamlinedIssuesList({
     enabled: !!selectedCompanyId,
   });
 
-  const activeFilterCount = countActiveIssueFilters(viewState, enableAgentCreatedVisibilityFilter);
+  const activeFilterCount = countActiveIssueFilters(viewState, enableAgentCreatedVisibilityFilter, defaultShowAgentCreatedTasks);
   const boardHighVolume = viewState.viewMode === "board" && filtered.length > KANBAN_BOARD_HIGH_VOLUME_THRESHOLD;
   const boardCompactCards =
     viewState.boardCardDensity === "compact"
@@ -2193,6 +2200,7 @@ function StreamlinedIssuesList({
             currentUserId={currentUserId}
             enableExternalObjectFilters={externalObjectsEnabled}
             enableAgentCreatedVisibilityFilter={enableAgentCreatedVisibilityFilter}
+            defaultShowAgentCreatedTasks={defaultShowAgentCreatedTasks}
             iconOnly
             presentation={rowPresentation === "task" ? "streamlined" : "legacy"}
           />

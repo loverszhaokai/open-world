@@ -8,6 +8,7 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectDetail } from "./ProjectDetail";
+import { taskCollectionPreferencesStorageKey } from "../lib/task-collection-preferences";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -18,6 +19,7 @@ const mockProjectsApi = vi.hoisted(() => ({
 }));
 const mockIssuesApi = vi.hoisted(() => ({
   list: vi.fn(),
+  listAll: vi.fn(),
   update: vi.fn(),
 }));
 const mockAgentsApi = vi.hoisted(() => ({ list: vi.fn() }));
@@ -194,6 +196,7 @@ describe("ProjectDetail", () => {
     mockProjectsApi.get.mockResolvedValue(project());
     mockProjectsApi.list.mockResolvedValue([project()]);
     mockIssuesApi.list.mockResolvedValue([]);
+    mockIssuesApi.listAll.mockResolvedValue([]);
     mockAgentsApi.list.mockResolvedValue([]);
     mockHeartbeatsApi.liveRunsForCompany.mockResolvedValue([]);
     mockBudgetsApi.overview.mockResolvedValue({ policies: [] });
@@ -216,6 +219,7 @@ describe("ProjectDetail", () => {
     await act(() => root?.unmount());
     root = null;
     container.remove();
+    localStorage.clear();
     vi.clearAllMocks();
   });
 
@@ -316,6 +320,54 @@ describe("ProjectDetail", () => {
     const props = mockIssuesList.mock.calls.at(-1)?.[0];
     expect(props).toEqual(expect.objectContaining({ projectId: "project-1" }));
     expect(props).not.toHaveProperty("projectTimelineHref");
+  });
+
+  describe("agent-created tasks on the project task list (PEN-793)", () => {
+    async function renderProjectIssues() {
+      mockLocation.pathname = "/projects/project-1/issues";
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      root = createRoot(container);
+      await act(() => root!.render(<QueryClientProvider client={queryClient}><ProjectDetail /></QueryClientProvider>));
+      await settle();
+      return queryClient;
+    }
+
+    function storeProjectPreference(showAgentCreatedTasks: boolean) {
+      const location = { companyId: "company-1", collectionKey: "paperclip:project-issues-view" };
+      localStorage.setItem(taskCollectionPreferencesStorageKey(location), JSON.stringify({
+        version: 1,
+        ...location,
+        viewState: { showAgentCreatedTasks },
+        viewStateSource: "stored",
+        columns: [],
+      }));
+    }
+
+    it("includes them before the user has chosen", async () => {
+      const queryClient = await renderProjectIssues();
+      expect(mockIssuesApi.listAll).toHaveBeenCalledWith("company-1", expect.objectContaining({
+        projectId: "project-1",
+        includeAgentCreatedTasks: true,
+      }));
+      expect(mockIssuesList.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({
+        enableAgentCreatedVisibilityFilter: true,
+        defaultShowAgentCreatedTasks: true,
+      }));
+      queryClient.clear();
+    });
+
+    it("keeps a saved choice to hide them", async () => {
+      storeProjectPreference(false);
+      const queryClient = await renderProjectIssues();
+      expect(mockIssuesApi.listAll).toHaveBeenCalledWith("company-1", expect.objectContaining({
+        projectId: "project-1",
+        includeAgentCreatedTasks: false,
+      }));
+      expect(mockIssuesApi.listAll).not.toHaveBeenCalledWith("company-1", expect.objectContaining({
+        includeAgentCreatedTasks: true,
+      }));
+      queryClient.clear();
+    });
   });
 
   describe("plugin detail-tab deep links", () => {

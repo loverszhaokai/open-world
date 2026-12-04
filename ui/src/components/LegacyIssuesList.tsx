@@ -1,5 +1,5 @@
 import { saveTaskCollectionPreferences } from "../lib/task-collection-preferences";
-import { useShowAgentCreatedTasks } from "../hooks/useShowAgentCreatedTasks";
+import { readShowAgentCreatedTasks, useShowAgentCreatedTasks } from "../hooks/useShowAgentCreatedTasks";
 import { useIssueHierarchyContext } from "../hooks/useIssueHierarchyContext";
 import { includeIssueHierarchyContext } from "../lib/issue-hierarchy-context";
 import { AgentIdentity } from "@/components/AgentIdentity";
@@ -479,6 +479,8 @@ interface IssuesListProps {
    */
   parentIssueIdForCostSummary?: string;
   enableAgentCreatedVisibilityFilter?: boolean;
+  /** "Show agent-created tasks" before the user has chosen; project pages pass `true` (PEN-793). */
+  defaultShowAgentCreatedTasks?: boolean;
   hasMoreIssues?: boolean;
   isLoadingMoreIssues?: boolean;
   mutedIssueIds?: Set<string>;
@@ -690,6 +692,7 @@ export function IssuesList({
   showProgressSummary = false,
   parentIssueIdForCostSummary,
   enableAgentCreatedVisibilityFilter = false,
+  defaultShowAgentCreatedTasks = false,
   hasMoreIssues = false,
   isLoadingMoreIssues = false,
   mutedIssueIds,
@@ -752,10 +755,14 @@ export function IssuesList({
   const initialAssigneesKey = initialAssignees?.join("|") ?? "";
   const initialWorkspacesKey = initialWorkspaces?.join("|") ?? "";
 
+  // The fetching owner reads the same preference, so the toggle must start from it too.
+  const withAgentCreatedVisibility = (state: IssueViewState): IssueViewState => enableAgentCreatedVisibilityFilter
+    ? { ...state, showAgentCreatedTasks: readShowAgentCreatedTasks(selectedCompanyId, viewStateKey, defaultShowAgentCreatedTasks) }
+    : state;
   const [viewState, setViewState] = useState<IssueViewState>(() =>
-    getInitialWorkspaceViewState(scopedKey, initialAssignees, initialWorkspaces, defaultSortField),
+    withAgentCreatedVisibility(getInitialWorkspaceViewState(scopedKey, initialAssignees, initialWorkspaces, defaultSortField)),
   );
-  const showAgentCreatedTasks = useShowAgentCreatedTasks(selectedCompanyId, viewStateKey);
+  const showAgentCreatedTasks = useShowAgentCreatedTasks(selectedCompanyId, viewStateKey, defaultShowAgentCreatedTasks);
   useEffect(() => {
     if (!enableAgentCreatedVisibilityFilter) return;
     setViewState((previous) => previous.showAgentCreatedTasks === showAgentCreatedTasks
@@ -781,7 +788,7 @@ export function IssuesList({
     const nextContextKey = `${scopedKey}::${initialAssigneesKey}::${initialWorkspacesKey}`;
     if (prevViewStateContextKey.current !== nextContextKey) {
       prevViewStateContextKey.current = nextContextKey;
-      setViewState(getInitialWorkspaceViewState(scopedKey, initialAssignees, initialWorkspaces, defaultSortField));
+      setViewState(withAgentCreatedVisibility(getInitialWorkspaceViewState(scopedKey, initialAssignees, initialWorkspaces, defaultSortField)));
     }
   }, [scopedKey, initialAssignees, initialAssigneesKey, initialWorkspaces, initialWorkspacesKey, defaultSortField]);
 
@@ -1187,7 +1194,7 @@ export function IssuesList({
     enabled: !!selectedCompanyId,
   });
 
-  const activeFilterCount = countActiveIssueFilters(viewState, enableAgentCreatedVisibilityFilter);
+  const activeFilterCount = countActiveIssueFilters(viewState, enableAgentCreatedVisibilityFilter, defaultShowAgentCreatedTasks);
   const boardHighVolume = viewState.viewMode === "board" && filtered.length > KANBAN_BOARD_HIGH_VOLUME_THRESHOLD;
   const boardCompactCards =
     viewState.boardCardDensity === "compact"
@@ -1823,6 +1830,7 @@ export function IssuesList({
             currentUserId={currentUserId}
             enableExternalObjectFilters={externalObjectsEnabled}
             enableAgentCreatedVisibilityFilter={enableAgentCreatedVisibilityFilter}
+            defaultShowAgentCreatedTasks={defaultShowAgentCreatedTasks}
             iconOnly
           />
 
