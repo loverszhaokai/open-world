@@ -21,6 +21,33 @@ export function shouldUseIsolatedTaskDirectory(input: {
     && input.workspaceStrategies.every((value) => Object.keys(parseObject(value)).length === 0);
 }
 
+/**
+ * A later turn reusing a task directory that Paperclip created for this task
+ * (for example by a fresh attempt). It has no Git base, so an implicit
+ * isolated-mode default must not turn it into a git_worktree request.
+ */
+export async function isRetainedIsolatedTaskDirectory(input: {
+  workspace: {
+    companyId: string; sourceIssueId: string | null; mode: string; strategyType: string; providerType: string;
+    repoUrl: string | null; branchName: string | null; projectWorkspaceId: string | null; cwd: string | null;
+  } | null;
+  companyId: string;
+  issueId: string;
+}): Promise<boolean> {
+  const workspace = input.workspace;
+  if (!workspace?.cwd || workspace.companyId !== input.companyId || workspace.sourceIssueId !== input.issueId
+    || workspace.mode !== "isolated_workspace" || workspace.strategyType !== "project_primary"
+    || workspace.providerType !== "local_fs" || workspace.repoUrl || workspace.branchName || workspace.projectWorkspaceId) {
+    return false;
+  }
+  const root = await realpath(resolvePaperclipInstanceRoot()).catch(() => null);
+  if (!root) return false;
+  const cwd = path.resolve(workspace.cwd);
+  if (cwd === path.join(root, "isolated-workspaces", input.companyId, input.issueId)) return true;
+  return path.dirname(cwd) === path.join(root, "isolated-workspace-attempts", input.companyId, input.issueId)
+    && /^[a-zA-Z0-9_-]+$/.test(path.basename(cwd));
+}
+
 /** Stable across turns, separate from project roots and shared agent homes. */
 export async function materializeIsolatedTaskDirectory(input: {
   companyId: string;

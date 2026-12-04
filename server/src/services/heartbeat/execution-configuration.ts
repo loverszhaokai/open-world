@@ -68,7 +68,7 @@ export interface HeartbeatExecutionConfigurationInput {
     aiBinding: AiConnectionBinding | undefined;
   };
   policy: Pick<HeartbeatWorkspacePreparationInput["policy"],
-    "trustPreset" | "useIsolatedTaskDirectory"> & { explicitTaskDirectory: boolean };
+    "trustPreset" | "useIsolatedTaskDirectory"> & { explicitTaskDirectory: boolean; reuseIsolatedTaskDirectory?: boolean };
   environment: Pick<EnvironmentSelection,
     "selectedEnvironmentId" | "selectedEnvironmentForConfig" | "resolvedInstanceSettings" | "persistedNativeExecutionInput">;
   services: {
@@ -81,6 +81,18 @@ export interface HeartbeatExecutionConfigurationInput {
   onFailureSecretsResolved: (readSecrets: () => string[]) => void;
   onManagedAiRuntimeAcquired: (runtime: ManagedAiRuntime) => void;
   onIdentityRedactorPrepared: (redactor: ReturnType<typeof createAgentIdentityRedactor>) => void;
+}
+
+export function applyTaskDirectoryWorkspaceStrategy(config: Record<string, unknown>, flags: {
+  useIsolatedTaskDirectory: boolean; explicitTaskDirectory: boolean; reuseIsolatedTaskDirectory?: boolean;
+}): Record<string, unknown> {
+  return {
+    ...config,
+    // The base below is already task-owned. Keep directory transport while
+    // preserving isolated mode and the mandatory sandbox preflight.
+    ...((flags.useIsolatedTaskDirectory || flags.explicitTaskDirectory || flags.reuseIsolatedTaskDirectory)
+      ? { workspaceStrategy: { type: "project_primary" } } : {}),
+  };
 }
 
 /** Assembles effective run configuration; the executor retains cleanup ownership. */
@@ -108,15 +120,11 @@ export async function prepareHeartbeatExecutionConfiguration(db: Db, input: Hear
   // preparation step can fail. Subsequent provider/identity values extend it.
   onFailureSecretsResolved(() => []);
   const aiBinding = preconfiguredHome ? undefined : input.config.aiBinding;
-  const { trustPreset, useIsolatedTaskDirectory, explicitTaskDirectory } = input.policy;
+  const { trustPreset, useIsolatedTaskDirectory, explicitTaskDirectory, reuseIsolatedTaskDirectory } = input.policy;
   const { secretsSvc, companySkills, appendRunEvent, finalizeAiConnectionBusyDeferral } = input.services;
   let managedAiRuntime: ManagedAiRuntime | undefined;
-  const mergedConfig = {
-    ...sourceWorkspaceConfig,
-    // The base below is already task-owned. Keep directory transport while
-    // preserving isolated mode and the mandatory sandbox preflight.
-    ...((useIsolatedTaskDirectory || explicitTaskDirectory) ? { workspaceStrategy: { type: "project_primary" } } : {}),
-  };
+  const mergedConfig = applyTaskDirectoryWorkspaceStrategy(sourceWorkspaceConfig,
+    { useIsolatedTaskDirectory, explicitTaskDirectory, reuseIsolatedTaskDirectory });
   const configSnapshot = buildExecutionWorkspaceConfigSnapshot(
     mergedConfig,
     selectedEnvironmentId,
