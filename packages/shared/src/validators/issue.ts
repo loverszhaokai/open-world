@@ -1,7 +1,7 @@
 import { CHAT_PROVIDERS } from "../types/chat-channels.js";
 import { taskWorkspaceSelectionSchema } from "./task-workspace.js";
 import { z } from "zod";
-import { ISSUE_SUMMARIES_MAX_IDS } from "../constants.js";
+import { ASK_USER_QUESTIONS_NOTE_MAX_LENGTH, ISSUE_SUMMARIES_MAX_IDS } from "../constants.js";
 
 import {
   ISSUE_EXECUTION_DECISION_OUTCOMES,
@@ -1538,6 +1538,7 @@ export const askUserQuestionsResultSchema = z.object({
   // Set alongside expirationReason "superseded_by_newer_interaction": the id of
   // the newer sibling ask_user_questions that replaced this one (PAP-437).
   supersededByInteractionId: z.string().guid().nullable().optional(),
+  note: z.string().max(ASK_USER_QUESTIONS_NOTE_MAX_LENGTH).nullable().optional(),
   summaryMarkdown: z.string().max(20000).nullable().optional(),
 });
 
@@ -2206,6 +2207,9 @@ export const respondIssueThreadInteractionSchema = z.object({
     .pipe(z.string().max(20000))
     .nullable()
     .optional(),
+  // Card-level direction submitted atomically with the answers, so it cannot
+  // race the card as a separate comment would (superseded_by_comment).
+  note: z.string().max(ASK_USER_QUESTIONS_NOTE_MAX_LENGTH).nullable().optional(),
 });
 export type RespondIssueThreadInteraction = z.infer<
   typeof respondIssueThreadInteractionSchema

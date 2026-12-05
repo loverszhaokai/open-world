@@ -108,8 +108,11 @@ export function AttentionInteractionResolver({
   });
 
   const respondMutation = useMutation({
-    mutationFn: (input: { interactionId: string; answers: AskUserQuestionsAnswer[] }) =>
-      issuesApi.respondToInteraction(issueId, input.interactionId, { answers: input.answers }),
+    mutationFn: (input: { interactionId: string; answers: AskUserQuestionsAnswer[]; note?: string }) =>
+      issuesApi.respondToInteraction(issueId, input.interactionId, {
+        answers: input.answers,
+        ...(input.note ? { note: input.note } : {}),
+      }),
     onSuccess: invalidate,
   });
 
@@ -155,8 +158,8 @@ export function AttentionInteractionResolver({
       onRejectInteraction={(target, reason) =>
         rejectMutation.mutateAsync({ interactionId: target.id, reason }).then(() => undefined)
       }
-      onSubmitInteractionAnswers={(target: AskUserQuestionsInteraction, answers) =>
-        respondMutation.mutateAsync({ interactionId: target.id, answers }).then(() => undefined)
+      onSubmitInteractionAnswers={(target: AskUserQuestionsInteraction, answers, note) =>
+        respondMutation.mutateAsync({ interactionId: target.id, answers, note }).then(() => undefined)
       }
       onCancelInteraction={(target: AskUserQuestionsInteraction) =>
         cancelMutation.mutateAsync({ interactionId: target.id }).then(() => undefined)

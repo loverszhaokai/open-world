@@ -877,6 +877,37 @@ describe("issue thread interaction routes", () => {
     );
   });
 
+  it("passes the answer note through and does not re-log or re-deliver a replayed retry", async () => {
+    const app = await createApp();
+    const body = {
+      answers: [{ questionId: "scope", optionIds: ["phase-1"] }],
+      note: "先分析历史数据，等我决定后再执行。",
+    };
+
+    const first = await request(app)
+      .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions/interaction-2/respond")
+      .send(body);
+    expect(first.status).toBe(200);
+    expect(mockInteractionService.answerQuestions).toHaveBeenCalledWith(
+      expect.anything(), "interaction-2", expect.objectContaining({ note: body.note }), expect.anything(),
+      { replayIdenticalAnswer: true },
+    );
+    expect(mockLogActivity).toHaveBeenCalledTimes(1);
+    expect(mockQuestionResponseDeliveries.deliver).toHaveBeenCalledTimes(1);
+
+    // The retry finds the question already answered by the first attempt.
+    const stored = { id: "interaction-2", kind: "ask_user_questions", status: "answered", continuationPolicy: "wake_assignee", payload: { version: 1, questions: [] }, result: { version: 1, answers: body.answers, note: body.note } };
+    mockInteractionService.getForIssue.mockResolvedValueOnce(stored);
+    mockInteractionService.answerQuestions.mockResolvedValueOnce(stored);
+    const retry = await request(app)
+      .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions/interaction-2/respond")
+      .send(body);
+    expect(retry.status).toBe(200);
+    expect(retry.body.result.note).toBe(body.note);
+    expect(mockLogActivity).toHaveBeenCalledTimes(1);
+    expect(mockQuestionResponseDeliveries.deliver).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["paperclip-id:chat-owner", "chat-owner", "paperclip-id:another-user"])("keeps chat response delivery limited to the exact owner: %s", async (userId) => {
     const issue = createIssue({ conversationAgentId: ASSIGNEE_AGENT_ID, conversationUserId: "paperclip-id:chat-owner" });
     mockIssueService.getById.mockResolvedValue(issue);
@@ -891,7 +922,7 @@ describe("issue thread interaction routes", () => {
       .send({ answers: [{ questionId: "scope", optionIds: ["phase-1"] }] });
     if (userId === "paperclip-id:chat-owner") {
       expect(response.status).toBe(200);
-      expect(mockInteractionService.answerQuestions).toHaveBeenCalledWith(expect.anything(), "interaction-2", expect.anything(), expect.objectContaining({ userId }));
+      expect(mockInteractionService.answerQuestions).toHaveBeenCalledWith(expect.anything(), "interaction-2", expect.anything(), expect.objectContaining({ userId }), { replayIdenticalAnswer: true });
       expect(mockQuestionResponseDeliveries.deliver).toHaveBeenCalledWith("interaction-2");
     } else {
       expect(response.status).toBe(403);
@@ -2540,6 +2571,7 @@ describe("issue thread interaction routes", () => {
       "interaction-2",
       expect.anything(),
       expect.objectContaining({ agentId: ASSIGNEE_AGENT_ID, runId: RUN_2, userId: null }),
+      { replayIdenticalAnswer: true },
     );
     expect(mockQuestionResponseDeliveries.deliver).toHaveBeenCalledWith("interaction-2");
     expect(mockHeartbeatService.wakeup).not.toHaveBeenCalled();
@@ -3119,6 +3151,7 @@ describe("issue thread interaction routes", () => {
       `interaction-${kind}`,
       body,
       expect.objectContaining({ agentId: CREATED_AGENT_ID, runId: RUN_9 }),
+      ...(service === "answerQuestions" ? [{ replayIdenticalAnswer: true }] : []),
     );
   });
 

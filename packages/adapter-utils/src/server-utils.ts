@@ -26,6 +26,10 @@ import type {
   AdapterSkillSnapshot,
 } from "./types.js";
 
+/** Marks the user's answer note inside an answered-question summary. */
+export const QUESTION_RESPONSE_NOTE_HEADING =
+  "User note submitted with these answers (additional direction and conditions on the answers above; it does not approve anything the answers do not):";
+
 export function buildRuntimeToolsEnv(
   access: AdapterRuntimeToolAccess | null | undefined,
 ): Record<string, string> {
@@ -2582,6 +2586,10 @@ function renderPaperclipWakePromptBody(
         ? "These are new or edited messages since the named run; earlier history remains in this session."
         : "History is complete through the coverage cursor. Prefer source messages over summaries.",
       "humanResponses contains server-verified user answers and decisions; apply each only to its question or approval scope.");
+    if (continuation.humanResponses?.some((response) =>
+      typeof (response.result as { note?: unknown } | null)?.note === "string")) {
+      lines.push("A humanResponses `note` is the user's own direction submitted with that answer. It can add conditions such as doing other work first or waiting for the user's decision; satisfy it before acting on the selected options. It never grants approval the answer itself does not.");
+    }
     const { interactionOutcomes, completedActions, completedWork, recoveryOutcomes, objective, objectiveSource, ...requestContextBase } = continuation;
     const objectiveOwnedByDisplayedSource = continuation.objectiveSource?.kind === "comment" &&
       continuation.issueId === normalized.issue?.id &&
@@ -3131,6 +3139,9 @@ function renderPaperclipWakePromptBody(
 
   const appendQuestionResponse = () => {
     if (!normalized.questionResponse) return;
+    const hasNote = normalized.questionResponse.summaryMarkdown.includes(
+      QUESTION_RESPONSE_NOTE_HEADING,
+    );
     lines.push(
       "## Answered questions",
       "",
@@ -3146,7 +3157,9 @@ function renderPaperclipWakePromptBody(
       );
     }
     lines.push(
-      "Continue from these answers now; do not wait for another response.",
+      hasNote
+        ? "Continue from these answers now, but satisfy the user note first: do any work it asks for before acting on the selected options, and if it asks you to wait for the user's decision, report back and wait instead of executing the selected proposal."
+        : "Continue from these answers now; do not wait for another response.",
     );
   };
 

@@ -86,10 +86,11 @@ export function projectHumanInteractionResponse(row: {
   const result = object(row.result);
   let response: Record<string, unknown>;
   if (row.kind === "ask_user_questions" && row.status === "answered" && Array.isArray(result.answers)) {
+    const note = typeof result.note === "string" ? result.note.trim() : "";
     response = { answers: result.answers.map(value => {
       const answer = object(value);
       return { questionId: answer.questionId, optionIds: answer.optionIds, otherText: answer.otherText };
-    }) };
+    }), ...(note ? { note } : {}) };
   } else if (["request_confirmation", "request_checkbox_confirmation"].includes(row.kind)
     && ["accepted", "rejected"].includes(row.status) && result.outcome === row.status) {
     response = { outcome: result.outcome, reason: result.reason,

@@ -51,6 +51,7 @@ import type {
   AcceptIssueThreadInteraction,
   AskUserQuestionsAnswer,
   AskUserQuestionsInteraction,
+  AskUserQuestionsResult,
   CancelIssueThreadInteraction,
   ConnectionIntentInteraction,
   CreateIssueThreadInteraction,
@@ -85,6 +86,7 @@ import {
   connectionIntentPayloadSchema,
   connectionIntentResultSchema,
   createIssueThreadInteractionSchema,
+  isRuntimeTurnQuestion,
   legacyIssueThreadInteractionResolverPolicyAlias,
   normalizeIssueThreadInteractionResolverPolicy,
   rejectIssueThreadInteractionSchema,
@@ -210,6 +212,11 @@ type InteractionResolutionMutationOptions = {
     tx: DbTransaction,
     interaction: IssueThreadInteraction,
   ) => Promise<void>;
+  /**
+   * Treat an identical re-submit by the same user as a retry of a committed
+   * answer and return it, instead of failing with already-resolved.
+   */
+  replayIdenticalAnswer?: boolean;
 };
 
 const GITHUB_PULL_REQUEST_URL_PATTERN =
@@ -1670,6 +1677,28 @@ function resolveRequestItemVerdictSubmissions(args: {
     complete: items.length === args.interaction.payload.items.length,
     newlyResolvedItemIds,
   };
+}
+
+/**
+ * True when `row` already holds exactly this user's answer, i.e. a retried
+ * submit whose first attempt committed. Compared field by field because the
+ * stored jsonb does not preserve key order.
+ */
+function isSameQuestionResponseReplay(
+  row: { status: string; result: unknown; resolvedByUserId: string | null },
+  actor: InteractionActor,
+  answers: AskUserQuestionsAnswer[],
+  note: string | null,
+) {
+  if (row.status !== "answered" || !actor.userId || actor.agentId || actor.runId || actor.systemId) return false;
+  if (row.resolvedByUserId !== actor.userId) return false;
+  const result = row.result as Partial<AskUserQuestionsResult> | null;
+  if (!result || !Array.isArray(result.answers) || (result.note?.trim() || null) !== note) return false;
+  const key = (answer: AskUserQuestionsAnswer) =>
+    JSON.stringify([answer.questionId, answer.optionIds, answer.otherText ?? null]);
+  const stored = result.answers.map(key).sort();
+  const incoming = answers.map(key).sort();
+  return stored.length === incoming.length && stored.every((value, index) => value === incoming[index]);
 }
 
 function normalizeQuestionAnswers(args: {
@@ -5120,13 +5149,11 @@ export function issueThreadInteractionService(
           "Only ask_user_questions interactions can be answered",
         );
       }
-      if (current.status !== "pending") {
-        throw interactionTerminalError(current);
-      }
 
       const interaction = hydrateInteraction(
         current,
       ) as AskUserQuestionsInteraction;
+      const note = input.note?.trim() || null;
       const normalizedAnswers = normalizeQuestionAnswers({
         questions: interaction.payload.questions,
         textQuestionIds: new Set((interaction.payload.questionSet?.questions ?? [])
@@ -5134,6 +5161,25 @@ export function issueThreadInteractionService(
           .map((question) => question.id)),
         answers: input.answers,
       });
+      // A retried submit whose first attempt already landed must not resolve
+      // twice or enqueue a second continuation; return the stored answer.
+      const isReplay = (row: typeof current) =>
+        mutationOptions.replayIdenticalAnswer === true &&
+        isSameQuestionResponseReplay(row, actor, normalizedAnswers, note);
+      if (current.status !== "pending") {
+        if (isReplay(current)) {
+          return hydrateInteraction(current);
+        }
+        throw interactionTerminalError(current);
+      }
+      // A live harness turn receives only the structured answers, so a note
+      // could never reach it before the provider acts on the selection.
+      if (note && isRuntimeTurnQuestion(interaction)) {
+        throw unprocessable(
+          "A note cannot be added to a question from a live runtime turn",
+          { code: "question_note_unsupported" },
+        );
+      }
       if (interaction.payload.questionSet) {
         try {
           await parseQuestionInteractionAnswers(interaction.payload.questionSet, normalizedAnswers, interaction.payload.questions);
@@ -5172,6 +5218,7 @@ export function issueThreadInteractionService(
               version: 1,
               answers: normalizedAnswers,
               summaryMarkdown: input.summaryMarkdown ?? null,
+              ...(note ? { note } : {}),
             },
             resolvedByAgentId: actor.agentId ?? null,
             resolvedByRunId: actor.runId ?? null,
@@ -5187,7 +5234,14 @@ export function issueThreadInteractionService(
           )
           .returning();
 
-        if (!row) throw interactionAlreadyResolvedError();
+        if (!row) {
+          const [winner] = await tx.select().from(issueThreadInteractions)
+            .where(eq(issueThreadInteractions.id, interactionId));
+          if (winner && isReplay(winner)) {
+            return { row: winner, replayed: true as const };
+          }
+          throw interactionAlreadyResolvedError();
+        }
         const answered = hydrateInteraction(row) as AskUserQuestionsInteraction;
         // This answer updates conversation history only. It must not resume
         // the completed source run or enqueue new work for the closed task.
@@ -5207,11 +5261,12 @@ export function issueThreadInteractionService(
           tx as unknown as Db,
           answered,
         );
-        return row;
+        return { row, replayed: false as const };
       });
 
+      if (updated.replayed) return hydrateInteraction(updated.row);
       await touchIssue(db, issue.id);
-      const answered = hydrateInteraction(updated);
+      const answered = hydrateInteraction(updated.row);
       await emitInteractionResolvedTelemetry(db, answered);
       return answered;
     },
