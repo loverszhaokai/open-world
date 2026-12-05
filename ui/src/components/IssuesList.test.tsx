@@ -2246,14 +2246,14 @@ describe("IssuesList", () => {
       await Promise.resolve();
     });
     await waitForAssertion(() => {
-      const label = Array.from(document.body.querySelectorAll("label")).find((element) => element.textContent?.includes("show agent-created tasks"));
+      const label = Array.from(document.body.querySelectorAll("label")).find((element) => element.textContent?.includes("Hide agent-created tasks"));
       const checkbox = label?.querySelector("[role='checkbox'], input[type='checkbox']");
       expect(checkbox).not.toBeNull();
-      expect(checkbox instanceof HTMLInputElement ? checkbox.checked : checkbox?.getAttribute("aria-checked") === "true").toBe(true);
+      expect(checkbox instanceof HTMLInputElement ? checkbox.checked : checkbox?.getAttribute("aria-checked") === "true").toBe(false);
     });
     await act(async () => {
       const toggle = Array.from(document.body.querySelectorAll("label")).find(
-        (label) => label.textContent?.includes("show agent-created tasks"),
+        (label) => label.textContent?.includes("Hide agent-created tasks"),
       );
       toggle?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
       await Promise.resolve();
@@ -2262,6 +2262,12 @@ describe("IssuesList", () => {
     await waitForAssertion(() => {
       expect(container.textContent).not.toContain("Routine issue");
       expect(container.querySelector("[data-testid='creation-preference']")?.textContent).toBe("false");
+    });
+    await waitForAssertion(() => {
+      const label = Array.from(document.body.querySelectorAll("label")).find((element) => element.textContent?.includes("Hide agent-created tasks"));
+      const checkbox = label?.querySelector("[role='checkbox'], input[type='checkbox']");
+      expect(checkbox instanceof HTMLInputElement ? checkbox.checked : checkbox?.getAttribute("aria-checked") === "true").toBe(true);
+      expect(document.body.querySelector('button[title="Filters: 1"]')).not.toBeNull();
     });
     expect(readShowAgentCreatedTasks("company-1", "paperclip:test-project-issues", true)).toBe(false);
     act(() => root.unmount());
