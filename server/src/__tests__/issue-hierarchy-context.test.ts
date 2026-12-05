@@ -181,5 +181,29 @@ describeEmbeddedPostgres("issueService.hierarchyContextIds", () => {
     expect(result.truncated).toBe(true);
     expect(result.descendantIds).toHaveLength(ISSUE_HIERARCHY_CONTEXT_MAX_ROWS);
     expect(result.descendantIds[0]).toBe(child);
+    // Only the parent that lost sub-tasks to the cut gets a count (all of its children).
+    expect(result.childCountByParentId).toEqual({ [child]: ISSUE_HIERARCHY_CONTEXT_MAX_ROWS });
+  });
+
+  it("counts the children of a node whose sub-tasks were all cut", async () => {
+    const companyId = await seedCompany();
+    const bigRoot = await seedIssue(companyId, null);
+    const bigChild = await seedIssue(companyId, bigRoot);
+    const rows = Array.from({ length: ISSUE_HIERARCHY_CONTEXT_MAX_ROWS }, () => ({
+      id: randomUUID(), companyId, parentId: bigChild, title: "leaf", status: "todo" as const, priority: "medium" as const,
+    }));
+    await db.insert(issues).values(rows);
+    const smallRoot = await seedIssue(companyId, null);
+    const smallChild = await seedIssue(companyId, smallRoot);
+    // Sorts after every random leaf at the same depth, so the cut drops it.
+    const smallGrandchild = await seedIssue(companyId, smallChild, { id: "ffffffff-ffff-4fff-bfff-ffffffffffff" });
+
+    const result = await svc.hierarchyContextIds(companyId, {
+      rootIds: [bigRoot, smallRoot], collapsedParentIds: [], includeDescendants: true,
+    });
+    expect(result.truncated).toBe(true);
+    expect(result.descendantIds).toContain(smallChild);
+    expect(result.descendantIds).not.toContain(smallGrandchild);
+    expect(result.childCountByParentId).toEqual({ [bigChild]: ISSUE_HIERARCHY_CONTEXT_MAX_ROWS, [smallChild]: 1 });
   });
 });

@@ -1525,20 +1525,6 @@ function StreamlinedIssuesList({
   // The view adopts the stored show/hide preference one render late; asking
   // before then would fetch the other mode's context for a list about to change.
   const hierarchyViewSynced = viewState.showAgentCreatedTasks === showAgentCreatedTasks;
-  const hierarchy = useIssueHierarchyContext(
-    selectedCompanyId, filtered, viewState.collapsedParents,
-    hierarchyEnabled && hierarchyViewSynced,
-    { includeDescendants: hierarchyChildrenEnabled },
-  );
-  // A failed context read falls back to showing every row rather than hiding some.
-  const hierarchyGating = hierarchyEnabled && !hierarchy.error;
-  const hierarchyWaiting = hierarchyGating && (hierarchy.isWaiting || !hierarchyViewSynced);
-  const hierarchyUnsettled = hierarchyGating && (!hierarchy.isSettled || !hierarchyViewSynced);
-  const hierarchySlow = useDelayedFlag(
-    hierarchyWaiting || (hierarchyUnsettled && hierarchy.isFetching),
-    ISSUE_HIERARCHY_SKELETON_MS,
-  );
-  const showHierarchySkeleton = hierarchyWaiting && !hierarchySlow && !listIsLoading;
   const baseGroupedContent = useMemo(() => {
     if (attentionActive) {
       const visibleIds = new Set(filtered.map((issue) => issue.id));
@@ -1660,6 +1646,23 @@ function StreamlinedIssuesList({
     companyUserLabelMap,
     projectById,
   ]);
+  // Rows in display order before context is added. Context is asked for the
+  // rendered window plus one batch ahead, so it is ready before rows scroll in.
+  const hierarchyRoots = useMemo(() => baseGroupedContent.flatMap((group) => group.items), [baseGroupedContent]);
+  const hierarchy = useIssueHierarchyContext(
+    selectedCompanyId, hierarchyRoots, viewState.collapsedParents,
+    hierarchyEnabled && hierarchyViewSynced,
+    { includeDescendants: hierarchyChildrenEnabled, windowSize: renderedIssueRowLimit + ISSUE_ROW_RENDER_BATCH_SIZE },
+  );
+  // A failed context read falls back to showing every row rather than hiding some.
+  const hierarchyGating = hierarchyEnabled && !hierarchy.error;
+  const hierarchyWaiting = hierarchyGating && (hierarchy.isWaiting || !hierarchyViewSynced);
+  const hierarchyUnsettled = hierarchyGating && (!hierarchy.isSettled || !hierarchyViewSynced);
+  const hierarchySlow = useDelayedFlag(
+    hierarchyWaiting || (hierarchyUnsettled && hierarchy.isFetching),
+    ISSUE_HIERARCHY_SKELETON_MS,
+  );
+  const showHierarchySkeleton = hierarchyWaiting && !hierarchySlow && !listIsLoading;
   const groupedContent = useMemo(() => baseGroupedContent.map((group) => ({
     ...group,
     // Re-sort so contextual ancestors take their own place among the roots
@@ -2332,6 +2335,11 @@ function StreamlinedIssuesList({
           Loading task hierarchy…
         </p>
       ) : null}
+      {hierarchyEnabled && hierarchy.truncated && !hierarchyUnsettled ? (
+        <p data-testid="issue-hierarchy-truncated" className="-mt-3 text-xs text-muted-foreground">
+          Part of the task hierarchy is too large to load, so some parent or sub-tasks are not shown. Collapse a parent or narrow the filters to see them.
+        </p>
+      ) : null}
       {attentionActive && attentionLists.arrangement.pendingIds.length > 0 ? (
         <div className="-mt-2 flex justify-center">
           <button
@@ -2482,6 +2490,8 @@ function StreamlinedIssuesList({
                     </span>
                   );
                   const isExpanded = !viewState.collapsedParents.includes(issue.id);
+                  // Sub-tasks the context cut off: the parent is open but some never arrived.
+                  const unloadedChildCount = isExpanded && hierarchy.truncated ? Math.max(childCount - children.length, 0) : 0;
                   const useDeferredRowRendering = !(hasChildren && isExpanded);
                   const issueProject = issue.projectId ? projectById.get(issue.projectId) ?? null : null;
                   const parentIssue = issue.parentId ? issueById.get(issue.parentId) ?? null : null;
@@ -2598,6 +2608,11 @@ function StreamlinedIssuesList({
                             {hasChildren && !isExpanded ? (
                               <span className="ml-1.5 text-xs text-muted-foreground">
                                 ({totalDescendants} sub-task{totalDescendants !== 1 ? "s" : ""})
+                              </span>
+                            ) : null}
+                            {unloadedChildCount > 0 ? (
+                              <span data-testid="issue-unloaded-sub-tasks" className="ml-1.5 text-xs text-muted-foreground">
+                                (+{unloadedChildCount} sub-task{unloadedChildCount !== 1 ? "s" : ""} not loaded)
                               </span>
                             ) : null}
                             {issueBadge ? (
