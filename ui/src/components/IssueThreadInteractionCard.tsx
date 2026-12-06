@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { Agent } from "@paperclipai/shared";
+import { ASK_USER_QUESTIONS_NOTE_MAX_LENGTH, isRuntimeTurnQuestion, type Agent } from "@paperclipai/shared";
 import { AlertTriangle, ArrowUpRight, Bot, Check, CheckCircle2, ChevronDown, ChevronRight, CircleDashed, Clock, ExternalLink, FileText, GitBranch, ImagePlus, KeyRound, Loader2, MessageSquareQuote, MinusCircle, ShieldAlert, ThumbsUp, TriangleAlert, Wrench, X, XCircle } from "lucide-react";
 import { Link } from "@/lib/router";
 import { formatAssigneeUserLabel } from "../lib/assignees";
@@ -116,6 +116,7 @@ interface IssueThreadInteractionCardProps {
   onSubmitInteractionAnswers?: (
     interaction: AskUserQuestionsInteraction,
     answers: AskUserQuestionsAnswer[],
+    note?: string,
   ) => Promise<void> | void;
   onCancelInteraction?: (
     interaction: AskUserQuestionsInteraction,
@@ -1041,6 +1042,7 @@ function AskUserQuestionsCard({
   onSubmitInteractionAnswers?: (
     interaction: AskUserQuestionsInteraction,
     answers: AskUserQuestionsAnswer[],
+    note?: string,
   ) => Promise<void> | void;
   onCancelInteraction?: (
     interaction: AskUserQuestionsInteraction,
@@ -1069,10 +1071,13 @@ function AskUserQuestionsCard({
         .map((answer) => [answer.questionId, true]),
     ),
   );
+  // One note for the whole card. It survives a failed submit for the retry.
+  const [draftNote, setDraftNote] = useState("");
   const [working, setWorking] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const resolutionErrorMessage = useResolutionErrorMessage();
+  const noteEnabled = !isRuntimeTurnQuestion(interaction);
 
   useEffect(() => {
     setDraftAnswers(
@@ -1146,23 +1151,24 @@ function AskUserQuestionsCard({
   }
 
   async function handleSubmit() {
-    if (!onSubmitInteractionAnswers || !canSubmit) return;
+    if (!onSubmitInteractionAnswers || !canSubmit || working) return;
     setWorking(true);
     setActionError(null);
+    const answers = questions.map((question) => {
+      const otherText = otherActiveQuestions[question.id] === true
+        ? draftOtherAnswers[question.id]?.trim() ?? ""
+        : "";
+      return {
+        questionId: question.id,
+        optionIds: draftAnswers[question.id] ?? [],
+        ...(otherText ? { otherText } : {}),
+      };
+    });
+    const note = noteEnabled ? draftNote.trim() : "";
     try {
-      await onSubmitInteractionAnswers(
-        interaction,
-        questions.map((question) => {
-          const otherText = otherActiveQuestions[question.id] === true
-            ? draftOtherAnswers[question.id]?.trim() ?? ""
-            : "";
-          return {
-            questionId: question.id,
-            optionIds: draftAnswers[question.id] ?? [],
-            ...(otherText ? { otherText } : {}),
-          };
-        }),
-      );
+      await (note
+        ? onSubmitInteractionAnswers(interaction, answers, note)
+        : onSubmitInteractionAnswers(interaction, answers));
     } catch (error) {
       setActionError(resolutionErrorMessage(error));
     } finally {
@@ -1203,6 +1209,7 @@ function AskUserQuestionsCard({
           questionSet={interaction.payload.questionSet}
           draftKey={`issue-question:${interaction.companyId}:${interaction.id}`}
           disabled={!onSubmitInteractionAnswers}
+          noteEnabled={noteEnabled}
           initialResponse={interaction.result?.answers ? {
             schema: "paperclip.question_response.v1",
             answers: Object.fromEntries(interaction.result.answers.map((answer) => [
@@ -1212,7 +1219,7 @@ function AskUserQuestionsCard({
                 : { selectedOptionIds: answer.optionIds, ...(typeof answer.otherText === "string" ? { customText: answer.otherText } : {}) },
             ])),
           } : null}
-          onSubmit={async (response) => {
+          onSubmit={async (response, note) => {
             const answers = interaction.payload.questionSet!.questions.map((question) => {
               const answer = response.answers[question.id];
               const otherText = question.answerMode === "text" ? answer?.text : answer?.customText?.trim();
@@ -1223,7 +1230,9 @@ function AskUserQuestionsCard({
               };
             });
             try {
-              await onSubmitInteractionAnswers?.(interaction, answers);
+              await (note
+                ? onSubmitInteractionAnswers?.(interaction, answers, note)
+                : onSubmitInteractionAnswers?.(interaction, answers));
             } catch (error) {
               throw new Error(resolutionErrorMessage(error));
             }
@@ -1354,6 +1363,26 @@ function AskUserQuestionsCard({
             );
           })}
 
+          {noteEnabled ? (
+            <div className="grid gap-2" data-testid="question-answer-note">
+              <label
+                htmlFor={`${interaction.id}-answer-note`}
+                className="text-sm font-medium text-foreground"
+              >
+                Note or requirements before acting (optional)
+              </label>
+              <Textarea
+                id={`${interaction.id}-answer-note`}
+                value={draftNote}
+                maxLength={ASK_USER_QUESTIONS_NOTE_MAX_LENGTH}
+                disabled={working || cancelling}
+                onChange={(event) => setDraftNote(event.target.value)}
+                placeholder="Sent with your answers, e.g. analyze the history first and wait for my decision before running it."
+                className="min-h-20 bg-background text-sm"
+              />
+            </div>
+          ) : null}
+
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/70 bg-background/75 p-4">
             <div className="text-sm text-muted-foreground">
               Submit once after you finish the full form.
@@ -1463,6 +1492,20 @@ function AskUserQuestionsCard({
               </div>
             );
           })}
+
+          {interaction.result?.note ? (
+            <div
+              className="rounded-2xl border border-border/70 bg-background/82 p-4"
+              data-testid="question-answer-note-receipt"
+            >
+              <div className="text-(length:--text-micro) font-semibold uppercase tracking-(--tracking-eyebrow) text-muted-foreground">
+                Note
+              </div>
+              <p className="mt-1 whitespace-pre-wrap text-sm text-foreground">
+                {interaction.result.note}
+              </p>
+            </div>
+          ) : null}
 
           {interaction.result?.summaryMarkdown ? (
             <div className="rounded-2xl border border-emerald-300/60 bg-emerald-50/85 p-4">

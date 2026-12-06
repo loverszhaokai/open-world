@@ -563,6 +563,7 @@ export const issuesApi = {
     data: {
       answers: AskUserQuestionsAnswer[];
       summaryMarkdown?: string | null;
+      note?: string | null;
     },
   ) =>
     api.post<IssueThreadInteraction>(

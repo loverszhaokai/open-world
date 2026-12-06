@@ -191,7 +191,11 @@ export {
   roundWaitingHours,
   summarizePendingInteractions,
 } from "./types/attention.js";
-export { questionSetToAskUserQuestionsPayload } from "./question-set.js";
+export {
+  isRuntimeTurnQuestion,
+  questionSetToAskUserQuestionsPayload,
+  RUNTIME_QUESTION_IDEMPOTENCY_KEY_PREFIX,
+} from "./question-set.js";
 export type {
   DecisionQueue,
   DecisionQueueItem,
@@ -367,6 +371,7 @@ export {
   PROJECT_ICON_NAMES,
   ISSUE_STATUSES,
   ISSUE_SUMMARIES_MAX_IDS,
+  ASK_USER_QUESTIONS_NOTE_MAX_LENGTH,
   INBOX_MINE_ISSUE_STATUSES,
   INBOX_MINE_ISSUE_STATUS_FILTER,
   ISSUE_PRIORITIES,

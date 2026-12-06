@@ -49,3 +49,24 @@ export function questionSetToAskUserQuestionsPayload(
     }),
   };
 }
+
+/** Idempotency-key prefix of questions projected from a live runtime turn. */
+export const RUNTIME_QUESTION_IDEMPOTENCY_KEY_PREFIX = "paperclip-runner-question:";
+
+/**
+ * True for a question raised by a live harness turn. Its answers are resolved
+ * into that turn as structured data only, so it cannot carry an answer note.
+ */
+export function isRuntimeTurnQuestion(interaction: {
+  sourceRunId?: string | null;
+  idempotencyKey?: string | null;
+  payload?: { questionSet?: unknown } | null;
+}): boolean {
+  return Boolean(
+    interaction.sourceRunId &&
+    interaction.payload?.questionSet &&
+    interaction.idempotencyKey?.startsWith(
+      `${RUNTIME_QUESTION_IDEMPOTENCY_KEY_PREFIX}${interaction.sourceRunId}:`,
+    ),
+  );
+}

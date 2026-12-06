@@ -3358,8 +3358,11 @@ function InteractionSection({
     onSuccess: onAnswered,
   });
   const respond = useMutation({
-    mutationFn: (vars: { interaction: AskUserQuestionsInteraction; answers: AskUserQuestionsAnswer[] }) =>
-      issuesApi.respondToInteraction(harnessIssueId!, vars.interaction.id, { answers: vars.answers }),
+    mutationFn: (vars: { interaction: AskUserQuestionsInteraction; answers: AskUserQuestionsAnswer[]; note?: string }) =>
+      issuesApi.respondToInteraction(harnessIssueId!, vars.interaction.id, {
+        answers: vars.answers,
+        ...(vars.note ? { note: vars.note } : {}),
+      }),
     onSuccess: onAnswered,
   });
   const reject = useMutation({
@@ -3391,8 +3394,8 @@ function InteractionSection({
                 onRejectInteraction={async (interaction, reason) => {
                   await reject.mutateAsync({ interaction, reason });
                 }}
-                onSubmitInteractionAnswers={async (interaction, answers) => {
-                  await respond.mutateAsync({ interaction, answers });
+                onSubmitInteractionAnswers={async (interaction, answers, note) => {
+                  await respond.mutateAsync({ interaction, answers, note });
                 }}
               />
             );

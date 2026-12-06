@@ -158,6 +158,19 @@ describe("issue thread interaction helpers", () => {
       "- Runtime — Which runtime?: Node.js",
       "- Features — Which features?: Request logs, Metrics",
     ].join("\n"));
+
+    expect(buildAnsweredQuestionsDeliveryText({
+      ...interaction,
+      result: { ...interaction.result!, note: "  Analyze past boosts first.\nWait for my decision.  " },
+    })).toBe([
+      "Answered questions",
+      "",
+      "- Purpose — What is it for?: Internal API",
+      "- Runtime — Which runtime?: Node.js",
+      "- Features — Which features?: Request logs, Metrics",
+      "",
+      "Note: Analyze past boosts first.\nWait for my decision.",
+    ].join("\n"));
   });
 
   it("summarizes task and question interactions", () => {

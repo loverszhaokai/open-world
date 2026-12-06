@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
+import { QUESTION_RESPONSE_NOTE_HEADING } from "@paperclipai/adapter-utils/server-utils";
 import {
   agentWakeupRequests,
   agents,
@@ -236,12 +237,15 @@ export function formatDurableQuestionResponseSummary(
   interaction: AskUserQuestionsInteraction,
 ): string {
   const existing = compactLine(interaction.result?.summaryMarkdown);
-  return (
+  const summary =
     existing ??
     formatQuestionResponseSummary(
       buildQuestionResponseDeliveryEnvelope(interaction),
-    )
-  );
+    );
+  const note = interaction.result?.note?.trim();
+  return note
+    ? [summary, "", QUESTION_RESPONSE_NOTE_HEADING, note].join("\n")
+    : summary;
 }
 
 export function formatQuestionResponseSteeringMessage(

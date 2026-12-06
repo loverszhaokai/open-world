@@ -342,6 +342,80 @@ describe("IssueThreadInteractionCard", () => {
     );
   });
 
+  it("sends a card-level note with the selected options without choosing Other, and keeps it after a failed submit", async () => {
+    const note = "跑之前，你先帮我把历史上 spark 加热做个分析，等我分析完再决定。";
+    const onSubmitInteractionAnswers = vi.fn(async () => undefined);
+    onSubmitInteractionAnswers.mockRejectedValueOnce(new Error("Network down"));
+    const host = renderCard({
+      interaction: pendingAskUserQuestionsInteraction,
+      onSubmitInteractionAnswers,
+    });
+    const noteInput = host.querySelector<HTMLTextAreaElement>("[data-testid='question-answer-note'] textarea");
+    expect(noteInput).toBeTruthy();
+    for (const label of ["Collapse all descendants by default", "Inline answer pills"]) {
+      const option = Array.from(host.querySelectorAll<HTMLElement>('[role="radio"], [role="checkbox"]'))
+        .find((candidate) => candidate.textContent?.includes(label));
+      await act(async () => {
+        option?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+    }
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(noteInput, `  ${note}  `);
+      noteInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const submitButton = () => Array.from(host.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("Send answers"),
+    );
+    await act(async () => {
+      submitButton()?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(onSubmitInteractionAnswers).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("[role='alert'], .text-destructive")).toBeTruthy();
+    expect(noteInput!.value).toBe(`  ${note}  `);
+
+    await act(async () => {
+      submitButton()?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(onSubmitInteractionAnswers).toHaveBeenCalledTimes(2);
+    expect(onSubmitInteractionAnswers).toHaveBeenLastCalledWith(
+      expect.objectContaining({ kind: "ask_user_questions" }),
+      [
+        { questionId: "collapse-depth", optionIds: ["collapse-all"] },
+        { questionId: "post-submit-summary", optionIds: ["answers-inline"] },
+      ],
+      note,
+    );
+  });
+
+  it("shows the submitted note in the answered card history", () => {
+    const host = renderCard({
+      interaction: {
+        ...pendingAskUserQuestionsInteraction,
+        status: "answered",
+        result: {
+          version: 1,
+          answers: [{ questionId: pendingAskUserQuestionsInteraction.payload.questions[0]!.id, optionIds: [pendingAskUserQuestionsInteraction.payload.questions[0]!.options[0]!.id] }],
+          note: "Analyze past Spark boosts first.\nWait for my decision.",
+        },
+      },
+    });
+    const receipt = host.querySelector("[data-testid='question-answer-note-receipt']");
+    expect(receipt?.textContent).toContain("Analyze past Spark boosts first.");
+    expect(receipt?.textContent).toContain("Wait for my decision.");
+  });
+
+  it("does not offer a note for a question from a live runtime turn", () => {
+    const host = renderCard({
+      interaction: {
+        ...canonicalDraftInteraction,
+        sourceRunId: "run-1",
+        idempotencyKey: "paperclip-runner-question:run-1:request-1",
+      },
+      onSubmitInteractionAnswers: vi.fn(),
+    });
+    expect(host.querySelector("[data-testid='question-answer-note']")).toBeNull();
+  });
+
   it("reveals an inline field when a free-text option is selected and hides the standalone Other link", async () => {
     const onSubmitInteractionAnswers = vi.fn(async () => undefined);
     const host = renderCard({
@@ -356,7 +430,7 @@ describe("IssueThreadInteractionCard", () => {
     expect(otherLink).toBeUndefined();
 
     // No text field until the free-text option is selected.
-    expect(host.querySelector("textarea")).toBeNull();
+    expect(host.querySelector("textarea:not([id$='-answer-note'])")).toBeNull();
 
     const describeOption = Array.from(host.querySelectorAll('[role="radio"]')).find(
       (button) => button.textContent?.includes("I'll describe it"),
@@ -368,7 +442,7 @@ describe("IssueThreadInteractionCard", () => {
     });
 
     expect(describeOption?.getAttribute("aria-checked")).toBe("true");
-    const textarea = host.querySelector("textarea") as HTMLTextAreaElement | null;
+    const textarea = host.querySelector("textarea:not([id$='-answer-note'])") as HTMLTextAreaElement | null;
     expect(textarea).toBeTruthy();
 
     await act(async () => {
