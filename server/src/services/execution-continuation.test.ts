@@ -504,6 +504,13 @@ it("projects only human answer fields, excluding generated summaries and tool ou
   expect(response?.result).toEqual({ answers: humanQuestion.result.answers });
   expect(JSON.stringify(response)).not.toContain("Injected");
 });
+it("carries the user's answer note with the answers into the continuation", () => {
+  const note = "跑之前先分析历史 spark 加热，等我决定。";
+  const response = projectHumanInteractionResponse({ ...humanQuestion, result: { ...humanQuestion.result, note: `  ${note} ` } });
+  expect(response?.result).toEqual({ answers: humanQuestion.result.answers, note });
+  expect(projectHumanInteractionResponse({ ...humanQuestion, result: { ...humanQuestion.result, note: "  " } })?.result)
+    .toEqual({ answers: humanQuestion.result.answers });
+});
 it.each([
   { resolvedByUserId: null }, { resolvedByAgentId: "agent" }, { resolvedByRunId: "run" },
   { resolvedAt: null }, { status: "expired" }, { status: "pending" }, { kind: "connection_intent" },

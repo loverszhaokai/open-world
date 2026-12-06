@@ -18011,7 +18011,15 @@ export function issueRoutes(
           resolverPolicyRestriction:
             resolutionAuthorization.resolverPolicyRestriction,
         },
+        { replayIdenticalAnswer: true },
       );
+      // Answering a resolved question only succeeds as an identical retry. It
+      // returns the stored answer; the first attempt owns the activity entry
+      // and the delivery.
+      if (current.status === "answered") {
+        res.json(interaction);
+        return;
+      }
 
       await logActivity(db, {
         companyId: issue.companyId,
@@ -18038,6 +18046,9 @@ export function issueRoutes(
             interaction.kind === "ask_user_questions"
               ? (interaction.result?.answers?.length ?? 0)
               : 0,
+          hasNote:
+            interaction.kind === "ask_user_questions" &&
+            Boolean(interaction.result?.note),
         },
       });
 

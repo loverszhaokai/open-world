@@ -271,6 +271,59 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     expect(answered.status).toBe("answered");
   });
 
+  it("saves an answer note with the selected options in one resolution and replays an identical retry", async () => {
+    const fixture = await seedSourceQuestionFixture({});
+    const issue = { id: fixture.issueId, companyId: fixture.companyId };
+    const question = await interactionsSvc.create(issue, questionCreateInput(fixture.runId), { userId: "local-board" });
+    const note = "跑之前，你先帮我把历史上 spark 加热做个分析，\n等我分析完再决定。";
+    const input = { answers: [{ questionId: "scope", optionIds: ["phase-1"] }], note: `  ${note}  ` };
+
+    const answered = await interactionsSvc.answerQuestions(issue, question.id, input, { userId: "local-board" });
+    expect(answered).toMatchObject({ status: "answered", resolvedByUserId: "local-board" });
+    expect(answered.result).toMatchObject({ answers: [{ questionId: "scope", optionIds: ["phase-1"] }], note });
+    expect(await interactionsSvc.getForIssue(issue, question.id)).toMatchObject({ result: { note } });
+
+    // Other channels keep already-resolved semantics; the board route opts in.
+    await expect(interactionsSvc.answerQuestions(issue, question.id, input, { userId: "local-board" }))
+      .rejects.toMatchObject({ status: 409 });
+    const replay = { replayIdenticalAnswer: true };
+    const replayed = await interactionsSvc.answerQuestions(issue, question.id, input, { userId: "local-board" }, replay);
+    expect(replayed).toMatchObject({ id: question.id, resolvedAt: answered.resolvedAt, result: { note } });
+    expect(await db.select().from(issueQuestionResponseDeliveries)
+      .where(eq(issueQuestionResponseDeliveries.interactionId, question.id))).toHaveLength(1);
+
+    // A different answer or another person is not a retry of the stored one.
+    await expect(interactionsSvc.answerQuestions(issue, question.id, { ...input, note: "直接跑" }, { userId: "local-board" }, replay))
+      .rejects.toMatchObject({ status: 409 });
+    await expect(interactionsSvc.answerQuestions(issue, question.id, input, { userId: "someone-else" }, replay))
+      .rejects.toMatchObject({ status: 409 });
+  });
+
+  it("leaves the answer unchanged when the note is blank and refuses a note for a live runtime turn", async () => {
+    const fixture = await seedSourceQuestionFixture({});
+    const issue = { id: fixture.issueId, companyId: fixture.companyId };
+    const plain = await interactionsSvc.create(issue, questionCreateInput(fixture.runId), { userId: "local-board" });
+    const answered = await interactionsSvc.answerQuestions(issue, plain.id, {
+      answers: [{ questionId: "scope", optionIds: ["phase-1"] }], note: " \n ",
+    }, { userId: "local-board" });
+    expect(answered.result).not.toHaveProperty("note");
+
+    const questionSet = {
+      schema: "paperclip.question_set.v1" as const,
+      questions: [{ id: "scope", prompt: "Which scope?", required: true, answerMode: "single_select" as const, options: [{ id: "phase-1", label: "Phase 1" }] }],
+    };
+    const live = await interactionsSvc.create(issue, {
+      kind: "ask_user_questions" as const,
+      sourceRunId: fixture.runId,
+      idempotencyKey: `paperclip-runner-question:${fixture.runId}:request-1`,
+      payload: { version: 1 as const, questionSet },
+    }, { agentId: fixture.agentId, runId: fixture.runId });
+    await expect(interactionsSvc.answerQuestions(issue, live.id, {
+      answers: [{ questionId: "scope", optionIds: ["phase-1"] }], note: "wait for me",
+    }, { userId: "local-board" })).rejects.toMatchObject({ status: 422, details: { code: "question_note_unsupported" } });
+    expect(await interactionsSvc.getForIssue(issue, live.id)).toMatchObject({ status: "pending" });
+  });
+
   it("rejects canonical text and custom answers that violate constraints before resolution", async () => {
     const { companyId, issueId } = await seedSourceQuestionFixture({});
     const issue = { id: issueId, companyId };

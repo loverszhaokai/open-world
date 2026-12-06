@@ -14,12 +14,14 @@ import type { MentionOption } from "@/components/MarkdownEditor";
 import { MarkdownBody } from "@/components/MarkdownBody";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import {
   clearDraft,
   loadStructuredDraft,
   saveStructuredDraft,
 } from "@/lib/composer-draft";
 import { cn } from "@/lib/utils";
+import { ASK_USER_QUESTIONS_NOTE_MAX_LENGTH } from "@paperclipai/shared";
 import {
   TaskChatComposerTakeoverControls,
   useTaskChatComposerTakeoverActions,
@@ -49,7 +51,17 @@ export interface QuestionFormProps {
   disabled?: boolean;
   imageUploadHandler?: (file: File) => Promise<string>;
   mentions?: MentionOption[];
-  onSubmit: (response: PaperclipQuestionResponse) => void | Promise<void>;
+  /**
+   * Offers one optional note for the whole form, sent with the answers. It
+   * adds direction (such as "analyze first, then wait for me") without
+   * replacing any selected option.
+   */
+  noteEnabled?: boolean;
+  initialNote?: string | null;
+  onSubmit: (
+    response: PaperclipQuestionResponse,
+    note?: string,
+  ) => void | Promise<void>;
   /**
    * Resolves the request itself (a timeline card cancelling the interaction).
    * Inside the composer takeover the form falls back to dismissing the
@@ -245,6 +257,8 @@ function QuestionFormForRequest({
   disabled = false,
   imageUploadHandler,
   mentions,
+  noteEnabled = false,
+  initialNote,
   onSubmit,
   onCancel,
 }: QuestionFormProps) {
@@ -262,6 +276,7 @@ function QuestionFormForRequest({
         page: number;
         answers: Record<string, Answer>;
         customActive: Record<string, boolean>;
+        note?: string;
       }>(draftKey, {
         page: 0,
         answers: structuredClone(startingAnswers),
@@ -286,6 +301,7 @@ function QuestionFormForRequest({
           .map(([questionId]) => [questionId, true]),
       ),
   );
+  const [note, setNote] = useState(initialDraft?.note ?? initialNote ?? "");
   const [working, setWorking] = useState<"submit" | "cancel" | null>(null);
   const [inputUploading, setInputUploading] = useState(false);
   const [error, setError] = useState<FormError | null>(null);
@@ -308,8 +324,13 @@ function QuestionFormForRequest({
   }, [questionSet.questions.length]);
   useEffect(() => {
     if (draftKey)
-      saveStructuredDraft(draftKey, { page, answers, customActive });
-  }, [answers, customActive, draftKey, page]);
+      saveStructuredDraft(draftKey, {
+        page,
+        answers,
+        customActive,
+        ...(noteEnabled ? { note } : {}),
+      });
+  }, [answers, customActive, draftKey, note, noteEnabled, page]);
 
   const question = questionSet.questions[page];
   const validationErrors = useMemo(
@@ -407,11 +428,14 @@ function QuestionFormForRequest({
     }
     setWorking("submit");
     setError(null);
+    const submittedNote = noteEnabled ? note.trim() : "";
     try {
-      await onSubmit({
+      const response: PaperclipQuestionResponse = {
         schema: "paperclip.question_response.v1",
         answers: structuredClone(responseAnswers),
-      });
+      };
+      await (submittedNote ? onSubmit(response, submittedNote) : onSubmit(response));
+      // A failed send keeps the draft, note included, for the retry.
       if (draftKey) clearDraft(draftKey);
     } catch (cause) {
       setError({
@@ -672,6 +696,25 @@ function QuestionFormForRequest({
       )}
       {currentError && answerHasValue(answer) ? (
         <p className="mt-2 text-xs text-destructive">{currentError}</p>
+      ) : null}
+      {noteEnabled && isLastPage ? (
+        <div className="mt-3 grid gap-1.5" data-testid="question-answer-note">
+          <label
+            htmlFor={`${id}-answer-note`}
+            className="text-xs font-medium text-muted-foreground"
+          >
+            Note or requirements before acting (optional)
+          </label>
+          <Textarea
+            id={`${id}-answer-note`}
+            value={note}
+            maxLength={ASK_USER_QUESTIONS_NOTE_MAX_LENGTH}
+            disabled={busy}
+            onChange={(event) => setNote(event.target.value)}
+            placeholder="Sent with your answers, e.g. analyze the history first and wait for my decision before running it."
+            className="min-h-16 bg-background text-sm"
+          />
+        </div>
       ) : null}
       <div aria-live="assertive">
         {error ? (

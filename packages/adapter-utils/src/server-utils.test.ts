@@ -25,6 +25,7 @@ import {
   PAPERCLIP_FEEDBACK_SKILL_KEYS,
   refreshPaperclipWorkspaceEnvForExecution,
   renderPaperclipWakePrompt,
+  QUESTION_RESPONSE_NOTE_HEADING,
   resolveLegacyPaperclipDesiredSkillNames,
   resolvePaperclipDesiredSkillNames,
   selectPaperclipTaskMarkdown,
@@ -2058,6 +2059,33 @@ describe("renderPaperclipWakePrompt", () => {
     );
   });
 
+  it("tells the agent to satisfy an answer note before acting instead of continuing unconditionally", () => {
+    const prompt = renderPaperclipWakePrompt({
+      reason: "issue_commented",
+      issue: { id: "issue-1", identifier: "PEN-974", title: "Boost winners", status: "in_progress" },
+      interactionKind: "ask_user_questions",
+      interactionStatus: "answered",
+      questionResponse: {
+        interactionId: "interaction-answers",
+        summaryMarkdown: [
+          "Resolved questions and answers:",
+          "- How should organic winners be boosted?: Spark Ads",
+          "",
+          QUESTION_RESPONSE_NOTE_HEADING,
+          "跑之前，先分析历史上 spark 加热，等我分析完再决定。",
+        ].join("\n"),
+      },
+      commentWindow: { requestedCount: 0, includedCount: 0, missingCount: 0 },
+      comments: [],
+      fallbackFetchNeeded: false,
+    });
+
+    expect(prompt).toContain("跑之前，先分析历史上 spark 加热，等我分析完再决定。");
+    expect(prompt).toContain("satisfy the user note first");
+    expect(prompt).toContain("wait instead of executing the selected proposal");
+    expect(prompt).not.toContain("do not wait for another response");
+  });
+
   it("renders the execution workspace branch guard only on non-resumed sessions", () => {
     const payload = {
       reason: "issue_assigned",
@@ -3957,6 +3985,26 @@ describe("wake continuation comment ownership", () => {
       executionContinuation: { ...continuation([]), objective, objectiveSource: { kind: "description", id: "issue-1", revision: "3afeec397239f147627f99ddaa883639fa50d191fc2bbce0dc7515a0f05deedb" } },
     }, { suppressIssueDescription: true });
     expect(prompt).not.toContain(`"objective":"${objective}"`);
+  });
+
+  it("explains a humanResponses note only when one is present", () => {
+    const render = (result: Record<string, unknown>) => renderPaperclipWakePrompt({
+      reason: "issue_commented",
+      issue: { id: "issue-1", identifier: "PAP-1", title: "Task" },
+      comments: [],
+      commentWindow: { requestedCount: 0, includedCount: 0, missingCount: 0 },
+      fallbackFetchNeeded: false,
+      executionContinuation: { ...continuation([]), humanResponses: [{
+        id: "question-1", kind: "ask_user_questions", status: "answered",
+        resolvedByUserId: "user-1", resolvedAt: "2026-12-05T00:00:00.000Z", result,
+      }] },
+    });
+    const answers = [{ questionId: "boost", optionIds: ["spark"] }];
+    const withNote = render({ answers, note: "Analyze past Spark boosts first; wait for my decision." });
+    expect(withNote).toContain("Analyze past Spark boosts first; wait for my decision.");
+    expect(withNote).toContain("A humanResponses `note` is the user's own direction");
+    expect(withNote).toContain("never grants approval");
+    expect(render({ answers })).not.toContain("humanResponses `note`");
   });
 
   it("keeps a changed continuation objective on an ordinary compact resume", () => {

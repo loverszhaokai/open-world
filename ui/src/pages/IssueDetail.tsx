@@ -1471,6 +1471,7 @@ type IssueDetailChatTabProps = {
   onSubmitInteractionAnswers: (
     interaction: IssueThreadInteraction,
     answers: AskUserQuestionsAnswer[],
+    note?: string,
   ) => Promise<void>;
   onCancelInteraction: (
     interaction: AskUserQuestionsInteraction,
@@ -2804,8 +2805,8 @@ const IssueDetailChatTab = memo(function IssueDetailChatTab({
             runFinalizationActions={runFinalizationActions}
             onAcceptInteraction={onAcceptInteraction}
             onRejectInteraction={onRejectInteraction}
-            onSubmitInteractionAnswers={(interaction, answers) =>
-              onSubmitInteractionAnswers(interaction, answers)
+            onSubmitInteractionAnswers={(interaction, answers, note) =>
+              onSubmitInteractionAnswers(interaction, answers, note)
             }
             onCancelInteraction={onCancelInteraction}
             onSkipInteraction={onSkipInteraction}
@@ -5219,10 +5220,16 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     mutationFn: ({
       interaction,
       answers,
+      note,
     }: {
       interaction: IssueThreadInteraction;
       answers: AskUserQuestionsAnswer[];
-    }) => issuesApi.respondToInteraction(issueId!, interaction.id, { answers }),
+      note?: string;
+    }) =>
+      issuesApi.respondToInteraction(issueId!, interaction.id, {
+        answers,
+        ...(note ? { note } : {}),
+      }),
     onSuccess: (interaction) => {
       upsertInteractionInCache(interaction);
       invalidateIssueDetail();
@@ -6814,8 +6821,9 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     async (
       interaction: IssueThreadInteraction,
       answers: AskUserQuestionsAnswer[],
+      note?: string,
     ) => {
-      await answerInteraction.mutateAsync({ interaction, answers });
+      await answerInteraction.mutateAsync({ interaction, answers, note });
     },
     [answerInteraction],
   );

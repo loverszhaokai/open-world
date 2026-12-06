@@ -335,7 +335,12 @@ export function buildAnsweredQuestionsDeliveryText(
       : prompt;
     return `- ${label}: ${values.join(", ") || "No answer"}`;
   });
-  return ["Answered questions", ...(lines.length > 0 ? ["", ...lines] : [])].join("\n");
+  const note = interaction.result?.note?.trim();
+  return [
+    "Answered questions",
+    ...(lines.length > 0 ? ["", ...lines] : []),
+    ...(note ? ["", `Note: ${note}`] : []),
+  ].join("\n");
 }
 
 export function buildSuggestedTaskTree(

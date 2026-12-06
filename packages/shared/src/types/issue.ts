@@ -1381,6 +1381,12 @@ export interface AskUserQuestionsResult {
   // sibling ask_user_questions that replaced this one (PAP-437).
   supersededByInteractionId?: string | null;
   summaryMarkdown?: string | null;
+  /**
+   * Optional free-form direction the user added alongside their answers, such
+   * as a condition to satisfy before acting. It qualifies the answers; it never
+   * grants approval for anything the answers alone would not.
+   */
+  note?: string | null;
 }
 
 export interface RequestConfirmationIssueDocumentTarget {

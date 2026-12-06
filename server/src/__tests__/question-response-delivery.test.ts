@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { QUESTION_RESPONSE_NOTE_HEADING } from "@paperclipai/adapter-utils/server-utils";
+import type { AskUserQuestionsInteraction } from "@paperclipai/shared";
 import { eq } from "drizzle-orm";
 import {
   afterAll,
@@ -29,6 +31,7 @@ import {
 import { issueThreadInteractionService } from "../services/issue-thread-interactions.js";
 import {
   buildQuestionResponseDeliveryEnvelope,
+  formatDurableQuestionResponseSummary,
   formatQuestionResponseSteeringMessage,
   questionResponseDeliveryService,
 } from "../services/question-response-delivery.js";
@@ -1366,6 +1369,53 @@ describeEmbeddedPostgres("question response delivery", () => {
         "- Runtime — Which runtime?: Node.js",
         "- Features — Which features?: Health check, Request logs, Metrics",
       ].join("\n"),
+    );
+  });
+});
+
+describe("answer note in the durable summary", () => {
+  const answered = (result: Record<string, unknown>) => ({
+    id: "interaction-1",
+    companyId: "company-1",
+    issueId: "issue-1",
+    kind: "ask_user_questions",
+    status: "answered",
+    sourceRunId: null,
+    payload: {
+      version: 1,
+      questions: [{
+        id: "boost",
+        prompt: "How should organic winners be boosted?",
+        selectionMode: "single",
+        options: [{ id: "spark", label: "Spark Ads" }, { id: "none", label: "Do not boost" }],
+      }],
+    },
+    result: { version: 1, answers: [{ questionId: "boost", optionIds: ["spark"] }], ...result },
+  }) as unknown as AskUserQuestionsInteraction;
+
+  it("keeps the selected option and appends the note as a condition, not approval", () => {
+    const note = "跑之前，先分析历史上 spark 加热的效果，\n等我看完再决定。";
+    const summary = formatDurableQuestionResponseSummary(answered({ note }));
+    expect(summary).toBe([
+      "Resolved questions and answers:",
+      "- How should organic winners be boosted?: Spark Ads",
+      "",
+      QUESTION_RESPONSE_NOTE_HEADING,
+      note,
+    ].join("\n"));
+    expect(QUESTION_RESPONSE_NOTE_HEADING).toContain("does not approve");
+  });
+
+  it("appends the note to a client summary and leaves the runtime envelope unchanged", () => {
+    const withNote = answered({ note: "Analyze first.", summaryMarkdown: "Picked Spark." });
+    expect(formatDurableQuestionResponseSummary(withNote)).toBe(
+      ["Picked Spark.", "", QUESTION_RESPONSE_NOTE_HEADING, "Analyze first."].join("\n"),
+    );
+    expect(buildQuestionResponseDeliveryEnvelope(withNote)).toEqual(
+      buildQuestionResponseDeliveryEnvelope(answered({})),
+    );
+    expect(formatDurableQuestionResponseSummary(answered({ note: null }))).not.toContain(
+      QUESTION_RESPONSE_NOTE_HEADING,
     );
   });
 });

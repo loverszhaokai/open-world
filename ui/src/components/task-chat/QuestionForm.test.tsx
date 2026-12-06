@@ -90,3 +90,103 @@ describe("QuestionForm initial text", () => {
     expect(submit).not.toHaveBeenCalled();
   });
 });
+
+describe("QuestionForm answer note", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  const submit = vi.fn();
+  const cancel = vi.fn();
+  const twoQuestions: PaperclipQuestionSet = { schema: "paperclip.question_set.v1", questions: [
+    { id: "boost", prompt: "How should organic winners be boosted?", required: true, answerMode: "single_select",
+      options: [{ id: "spark", label: "Spark Ads" }, { id: "none", label: "Do not boost" }], customAnswer: { enabled: true } },
+    { id: "budget", prompt: "Budget cap?", required: false, answerMode: "single_select",
+      options: [{ id: "low", label: "Low" }] },
+  ] };
+  const note = "跑之前，你先帮我把历史上 spark 加热做个分析，\n等我分析完再决定。";
+  beforeEach(() => { localStorage.clear(); submit.mockReset(); cancel.mockReset(); container = document.createElement("div"); document.body.append(container); root = createRoot(container); });
+  afterEach(async () => { await act(async () => root.unmount()); container.remove(); localStorage.clear(); });
+  const button = (label: string) => Array.from(container.querySelectorAll("button")).find(candidate => candidate.textContent?.trim() === label)!;
+  const noteInput = () => container.querySelector<HTMLTextAreaElement>("[data-testid='question-answer-note'] textarea");
+  async function render(noteEnabled = true) {
+    await act(async () => root.render(
+      <QuestionForm id="boost-form" questionSet={twoQuestions} draftKey="question-note" noteEnabled={noteEnabled} onSubmit={submit} onCancel={cancel} />,
+    ));
+  }
+  async function type(element: HTMLTextAreaElement, text: string) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(element, text);
+      element.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  async function answerAndReachLastPage() {
+    await act(async () => container.querySelector<HTMLButtonElement>("#boost-form-boost-spark")!.click());
+    await act(async () => button("Next").click());
+  }
+
+  it("offers one card-level note on the last page and sends it beside the selected option", async () => {
+    await render();
+    expect(noteInput()).toBeNull();
+    await answerAndReachLastPage();
+    expect(noteInput()).not.toBeNull();
+    await type(noteInput()!, `  ${note}  `);
+    await act(async () => button("Submit answers").click());
+    expect(submit).toHaveBeenCalledExactlyOnceWith(
+      { schema: "paperclip.question_response.v1", answers: { boost: { selectedOptionIds: ["spark"] } } },
+      note,
+    );
+  });
+
+  it("keeps the original single-argument submit when the note is blank or disabled", async () => {
+    await render();
+    await answerAndReachLastPage();
+    await type(noteInput()!, "   \n ");
+    await act(async () => button("Submit answers").click());
+    expect(submit.mock.calls[0]).toEqual([{ schema: "paperclip.question_response.v1", answers: { boost: { selectedOptionIds: ["spark"] } } }]);
+
+    await act(async () => root.unmount()); localStorage.clear(); root = createRoot(container); submit.mockReset();
+    await render(false);
+    await answerAndReachLastPage();
+    expect(noteInput()).toBeNull();
+  });
+
+  it("works alongside an Other answer without replacing it", async () => {
+    await render();
+    await act(async () => container.querySelector<HTMLButtonElement>("#boost-form-boost-custom")!.click());
+    await type(container.querySelector<HTMLTextAreaElement>("textarea[aria-label='Answer']")!, "Boost only the top 3");
+    await act(async () => button("Next").click());
+    await type(noteInput()!, note);
+    await act(async () => button("Submit answers").click());
+    expect(submit).toHaveBeenCalledExactlyOnceWith(
+      { schema: "paperclip.question_response.v1", answers: { boost: { selectedOptionIds: [], customText: "Boost only the top 3" } } },
+      note,
+    );
+  });
+
+  it("keeps the note draft after a failed submit and across reload, and Cancel never submits", async () => {
+    submit.mockRejectedValueOnce(new Error("Network down"));
+    await render();
+    await answerAndReachLastPage();
+    await type(noteInput()!, note);
+    await act(async () => button("Submit answers").click());
+    expect(container.textContent).toContain("Network down");
+    expect(noteInput()!.value).toBe(note);
+    expect(JSON.parse(localStorage.getItem("question-note")!).note).toBe(note);
+
+    await act(async () => root.unmount()); root = createRoot(container);
+    await render();
+    expect(noteInput()!.value).toBe(note);
+    submit.mockResolvedValueOnce(undefined);
+    await act(async () => button("Submit answers").click());
+    expect(submit).toHaveBeenCalledTimes(2);
+    expect(submit).toHaveBeenLastCalledWith(expect.anything(), note);
+    expect(localStorage.getItem("question-note")).toBeNull();
+
+    await act(async () => root.unmount()); root = createRoot(container);
+    await render();
+    await answerAndReachLastPage();
+    await type(noteInput()!, note);
+    await act(async () => button("Cancel").click());
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(submit).toHaveBeenCalledTimes(2);
+  });
+});

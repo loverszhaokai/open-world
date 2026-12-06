@@ -21,7 +21,7 @@ import {
   Search,
   X,
 } from "lucide-react";
-import type { IssueDocument } from "@paperclipai/shared";
+import { isRuntimeTurnQuestion, type IssueDocument } from "@paperclipai/shared";
 import type {
   PaperclipQuestionResponse,
   PaperclipQuestionSet,
@@ -422,6 +422,14 @@ function ReceiptDisclosure({
             </div>
           );
         })}
+        {interaction.result?.note ? (
+          <div data-testid="question-answer-note-receipt">
+            <p className="text-xs font-medium text-muted-foreground">Note</p>
+            <p className="mt-0.5 whitespace-pre-wrap text-sm text-foreground">
+              {interaction.result.note}
+            </p>
+          </div>
+        ) : null}
       </div>
     );
   } else if (interaction.kind === "request_checkbox_confirmation") {
@@ -755,7 +763,8 @@ function AskUserQuestionsCard({
       disabled={!onSubmitInteractionAnswers}
       imageUploadHandler={onUploadImage}
       mentions={mentions}
-      onSubmit={async (response) => {
+      noteEnabled={!isRuntimeTurnQuestion(interaction)}
+      onSubmit={async (response, note) => {
         const answers: AskUserQuestionsAnswer[] = questionSet.questions.map(
           (question) => {
             const answer = response.answers[question.id];
@@ -774,7 +783,9 @@ function AskUserQuestionsCard({
           },
         );
         try {
-          await onSubmitInteractionAnswers?.(interaction, answers);
+          await (note
+            ? onSubmitInteractionAnswers?.(interaction, answers, note)
+            : onSubmitInteractionAnswers?.(interaction, answers));
         } catch (error) {
           throw new Error(errorMessage(error));
         }

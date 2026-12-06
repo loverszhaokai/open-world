@@ -1,5 +1,7 @@
 export const COMPANY_STATUSES = ["active", "paused", "archived"] as const;
 export const ISSUE_SUMMARIES_MAX_IDS = 5;
+/** Upper bound for the optional note a user adds when answering questions. */
+export const ASK_USER_QUESTIONS_NOTE_MAX_LENGTH = 4000;
 export type CompanyStatus = (typeof COMPANY_STATUSES)[number];
 
 export const DEPLOYMENT_MODES = ["local_trusted", "authenticated"] as const;
