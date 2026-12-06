@@ -2966,20 +2966,24 @@ function issueCanonicalLastActivityAtExpr(companyId: string) {
 // until the run ends. The cap is measured from run start (queued runs: from
 // creation) instead of last output, because adapters emit output irregularly and
 // an output-based window would flip unread on and off during quiet stretches; a
-// stuck run stops holding unread once it is older than the cap.
+// stuck run stops holding unread once it is older than the cap. Only comments
+// posted since the run started are held: a result from an earlier round that
+// already lit the task stays lit when the next round starts (#33).
 export const UNREAD_LIVE_RUN_HOLD_MS = 2 * 60 * 60 * 1000;
 
 export function liveRunHoldsUnread(
   liveRunStartedAt: Date | string | null | undefined,
   now: Date = new Date(),
+  commentAt?: Date | null,
 ) {
   if (!liveRunStartedAt) return false;
   const startedAt = liveRunStartedAt instanceof Date ? liveRunStartedAt : new Date(liveRunStartedAt);
   if (Number.isNaN(startedAt.getTime())) return false;
+  if (commentAt && commentAt.getTime() < startedAt.getTime()) return false;
   return now.getTime() - startedAt.getTime() < UNREAD_LIVE_RUN_HOLD_MS;
 }
 
-function issueHasUnreadHoldingRunCondition(companyId: string) {
+function commentHeldByLiveRunCondition(companyId: string) {
   return sql<boolean>`EXISTS (
     SELECT 1
     FROM ${heartbeatRuns}
@@ -2988,6 +2992,7 @@ function issueHasUnreadHoldingRunCondition(companyId: string) {
       AND ${heartbeatRuns.status} IN ('queued', 'running')
       AND COALESCE(${heartbeatRuns.startedAt}, ${heartbeatRuns.createdAt})
         > now() - interval '${sql.raw(String(UNREAD_LIVE_RUN_HOLD_MS))} milliseconds'
+      AND ${issueComments.createdAt} >= COALESCE(${heartbeatRuns.startedAt}, ${heartbeatRuns.createdAt})
   )`;
 }
 
@@ -3085,8 +3090,9 @@ function explicitlyMarkedUnreadCondition(companyId: string, userId: string) {
 
 /*
  * Unread rules (PEN-644 unread-rules §4, decided in PEN-643):
- * - comments from others light the task; agent comments wait while a run on
- *   the task is live, human comments and @mentions of you light immediately;
+ * - comments from others light the task; agent comments posted since a live
+ *   run on the task started wait for it to end, human comments and @mentions
+ *   of you light immediately; fast-response receipts never light;
  * - system notices never light (②④);
  * - entering in_review lights only when the review waits on you (①);
  * - a task you created lights once per real completion by someone else (⑤);
@@ -3113,11 +3119,12 @@ function unreadForUserCondition(companyId: string, userId: string) {
             OR ${issueComments.authorUserId} <> ${userId}
           )
           AND NOT ${systemCommentCondition()}
+          AND ${issueComments.origin} <> 'fast_response'
           AND ${issueComments.createdAt} > ${myLastTouchAt}
           AND (
             ${otherHumanCommentCondition(userId)}
             OR ${commentMentionsUserCondition(userId)}
-            OR NOT ${issueHasUnreadHoldingRunCondition(companyId)}
+            OR NOT ${commentHeldByLiveRunCondition(companyId)}
           )
       )
       OR (
@@ -3296,7 +3303,7 @@ export function deriveIssueUserContext(
     myLastTouchAt &&
     lastExternalCommentAt &&
     lastExternalCommentAt.getTime() > myLastTouchAt.getTime() &&
-    !liveRunHoldsUnread(stats?.liveRunStartedAt, now),
+    !liveRunHoldsUnread(stats?.liveRunStartedAt, now, lastExternalCommentAt),
   );
 
   return {
