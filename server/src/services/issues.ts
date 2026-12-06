@@ -3013,22 +3013,20 @@ const ENDED_RUN_STATUSES = ["succeeded", "interrupted", "failed", "cancelled", "
 
 function missingResultSignalCondition(companyId: string, after: SQL) {
   const endedStatuses = sql.join(ENDED_RUN_STATUSES.map((status) => sql`${status}`), sql`, `);
+  // Drive from this task's progress comments, then their run: starting from
+  // heartbeat_runs scans every ended run in the company for each issue.
   return sql<boolean>`EXISTS (
     SELECT 1
-    FROM heartbeat_runs mr
-    WHERE mr.company_id = ${companyId}
+    FROM issue_comments pc
+    JOIN heartbeat_runs mr ON mr.id = pc.created_by_run_id
+    WHERE pc.issue_id = ${issues.id}
+      AND pc.company_id = ${companyId}
+      AND pc.deleted_at IS NULL
+      AND pc.author_agent_id IS NOT NULL
+      AND pc.notify_kind = 'progress'
+      AND mr.company_id = ${companyId}
       AND mr.status IN (${endedStatuses})
       AND mr.finished_at > ${after}
-      AND EXISTS (
-        SELECT 1
-        FROM issue_comments mc
-        WHERE mc.issue_id = ${issues.id}
-          AND mc.company_id = ${companyId}
-          AND mc.created_by_run_id = mr.id
-          AND mc.deleted_at IS NULL
-          AND mc.author_agent_id IS NOT NULL
-          AND mc.notify_kind = 'progress'
-      )
       AND NOT EXISTS (
         SELECT 1
         FROM issue_comments mc
