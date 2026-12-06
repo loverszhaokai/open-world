@@ -1,6 +1,7 @@
 import { and, asc, eq, isNull } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { goals } from "@paperclipai/db";
+import { agents, goals } from "@paperclipai/db";
+import { unprocessable } from "../errors.js";
 
 type GoalReader = Pick<Db, "select">;
 
@@ -54,6 +55,36 @@ export function goalService(db: Db) {
         .then((rows) => rows[0] ?? null),
 
     getDefaultCompanyGoal: (companyId: string) => getDefaultCompanyGoal(db, companyId),
+
+    /**
+     * A goal's parent and owner must live in the goal's own company. The
+     * foreign keys only prove the rows exist somewhere.
+     */
+    assertLinksBelongToCompany: async (
+      companyId: string,
+      links: { parentId?: string | null; ownerAgentId?: string | null },
+    ) => {
+      if (links.parentId) {
+        const parent = await db
+          .select({ id: goals.id })
+          .from(goals)
+          .where(and(eq(goals.id, links.parentId), eq(goals.companyId, companyId)))
+          .then((rows) => rows[0] ?? null);
+        if (!parent) {
+          throw unprocessable("Parent goal not found in this company", { parentId: links.parentId });
+        }
+      }
+      if (links.ownerAgentId) {
+        const owner = await db
+          .select({ id: agents.id })
+          .from(agents)
+          .where(and(eq(agents.id, links.ownerAgentId), eq(agents.companyId, companyId)))
+          .then((rows) => rows[0] ?? null);
+        if (!owner) {
+          throw unprocessable("Owner agent not found in this company", { ownerAgentId: links.ownerAgentId });
+        }
+      }
+    },
 
     create: (companyId: string, data: Omit<typeof goals.$inferInsert, "companyId">) =>
       db

@@ -31,6 +31,7 @@ const mockGoalService = vi.hoisted(() => ({
   create: vi.fn(),
   update: vi.fn(),
   remove: vi.fn(),
+  assertLinksBelongToCompany: vi.fn(async () => undefined),
 }));
 
 const mockLogActivity = vi.hoisted(() => vi.fn());
