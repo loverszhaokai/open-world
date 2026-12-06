@@ -69,7 +69,7 @@ export const expandedMcpCapabilities: Capability[] = [
   },
   {
     name: "paperclip_block_task", write: true, destructive: true,
-    description: "Block a task with an explicit owner and action needed to unblock it. Existing dependency, approval and execution controls apply; this does not impersonate its assigned agent.",
+    description: "Block a task with an explicit owner, the action needed to unblock it, and the condition that counts as unblocked. Existing dependency, approval and execution controls apply; this does not impersonate its assigned agent.",
     schema: z.object({ ...task, requestId, unblockDescriptor: taskChanges.shape.unblockDescriptor.unwrap().unwrap() }).strict(),
     run: async (p, a, api) => ({ task: pick(await api(p, "PATCH", `/issues/${pathId(a.taskId)}`, { status: "blocked", unblockDescriptor: a.unblockDescriptor }), taskFields) }),
   },
