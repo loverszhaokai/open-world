@@ -51,6 +51,14 @@ export interface ExecutionContinuationEnvelope {
   completedWork: string | null;
   /** Start a new turn from history; never replay prior tool calls automatically. */
   interruptedRunId?: string;
+  /**
+   * Comments and issues the stopped attempts of this resume already published.
+   * They are done; the resumed run must not publish them again.
+   */
+  interruptedRunActions?: Array<
+    | { runId: string; kind: "comment_posted"; commentId: string; createdAt: string; excerpt: string }
+    | { runId: string; kind: "issue_created"; issueId: string; identifier: string | null; title: string | null; createdAt: string }
+  >;
   /** Completed mutations are context, never instructions to replay them. */
   completedActions?: Array<{
     runId: string;

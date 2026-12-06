@@ -151,6 +151,60 @@ export function formatMonitorAbsolute(
   return `${weekday} ${date}, ${time}`;
 }
 
+/**
+ * Clock time for the AI-quota wait label: `14:05` when the reset lands on the
+ * reference day, otherwise `12月11日 14:05` (weekly limits reset days later).
+ * 24-hour and zero-padded so the label reads the same in every locale.
+ */
+export function formatQuotaWaitClock(
+  resetAt: MonitorDate,
+  options: MonitorDateTimeFormatOptions = {},
+  now: MonitorDate = new Date(Date.now()),
+): string {
+  const target = new Date(toTimestamp(resetAt));
+  const parts = new Intl.DateTimeFormat("en-US", {
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZone: options.timeZone,
+  }).formatToParts(target);
+  const pick = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((part) => part.type === type)?.value ?? "";
+  const time = `${pick("hour").padStart(2, "0")}:${pick("minute").padStart(2, "0")}`;
+  const targetYmd = zonedYmd(target, "en-US", options.timeZone);
+  const referenceYmd = zonedYmd(new Date(toTimestamp(now)), "en-US", options.timeZone);
+  if (targetYmd.year === referenceYmd.year && targetYmd.month === referenceYmd.month && targetYmd.day === referenceYmd.day) {
+    return time;
+  }
+  const year = targetYmd.year === referenceYmd.year ? "" : `${targetYmd.year}年`;
+  return `${year}${targetYmd.month}月${targetYmd.day}日 ${time}`;
+}
+
+/** The one label both quota-wait lanes show: `等额度 · 预计 HH:MM 恢复`. */
+export function formatQuotaWaitTitle(
+  resetAt: MonitorDate,
+  options: MonitorDateTimeFormatOptions = {},
+  now: MonitorDate = new Date(Date.now()),
+): string {
+  return `等额度 · 预计 ${formatQuotaWaitClock(resetAt, options, now)} 恢复`;
+}
+
+/** Chinese countdown for the quota wait, e.g. `还有 2 小时 12 分`, `已到点，马上续跑`. */
+export function formatQuotaWaitEta(resetAt: MonitorDate, now: MonitorDate = new Date(Date.now())): string {
+  const deltaMs = toTimestamp(resetAt) - toTimestamp(now);
+  if (deltaMs <= 0) return "已到点，马上续跑";
+  if (deltaMs < MINUTE_MS) return "不到 1 分钟";
+  const days = Math.floor(deltaMs / DAY_MS);
+  const hours = Math.floor((deltaMs % DAY_MS) / HOUR_MS);
+  const minutes = Math.floor((deltaMs % HOUR_MS) / MINUTE_MS);
+  if (days > 0) return hours > 0 ? `还有 ${days} 天 ${hours} 小时` : `还有 ${days} 天`;
+  if (hours > 0) return minutes > 0 ? `还有 ${hours} 小时 ${minutes} 分` : `还有 ${hours} 小时`;
+  return `还有 ${minutes} 分`;
+}
+
 export function formatMonitorAbsoluteFull(
   nextCheckAt: MonitorDate,
   options: MonitorDateTimeFormatOptions = {},

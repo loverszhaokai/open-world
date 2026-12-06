@@ -10,6 +10,9 @@ import {
   formatMonitorEta,
   formatMonitorEtaLabel,
   formatMonitorOffset,
+  formatQuotaWaitClock,
+  formatQuotaWaitEta,
+  formatQuotaWaitTitle,
   useMonitorCountdown,
 } from "./issue-monitor";
 
@@ -231,5 +234,22 @@ describe("useMonitorCountdown", () => {
 
     flushSync(() => root.unmount());
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("formatQuotaWaitTitle (PEN-1075)", () => {
+  const now = new Date("2026-12-11T01:00:00.000Z");
+  it("shows HH:MM for a reset later today", () => {
+    expect(formatQuotaWaitTitle("2026-12-11T03:05:00.000Z", { timeZone: "UTC" }, now)).toBe("等额度 · 预计 03:05 恢复");
+    expect(formatQuotaWaitTitle("2026-12-11T03:05:00.000Z", { timeZone: "Asia/Shanghai" }, now)).toBe("等额度 · 预计 11:05 恢复");
+  });
+  it("adds the date for a reset on another day", () => {
+    expect(formatQuotaWaitTitle("2026-12-14T15:00:00.000Z", { timeZone: "UTC" }, now)).toBe("等额度 · 预计 12月14日 15:00 恢复");
+    expect(formatQuotaWaitClock("2027-01-02T00:00:00.000Z", { timeZone: "UTC" }, now)).toBe("2027年1月2日 00:00");
+  });
+  it("counts down in Chinese", () => {
+    expect(formatQuotaWaitEta("2026-12-11T03:05:00.000Z", now)).toBe("还有 2 小时 5 分");
+    expect(formatQuotaWaitEta("2026-12-13T04:00:00.000Z", now)).toBe("还有 2 天 3 小时");
+    expect(formatQuotaWaitEta("2026-12-11T00:59:00.000Z", now)).toBe("已到点，马上续跑");
   });
 });

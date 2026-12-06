@@ -686,6 +686,8 @@ export interface IssueScheduledRetry {
   scheduledRetryAt: Date | string | null;
   scheduledRetryAttempt: number;
   scheduledRetryReason: string | null;
+  /** Failure family the retry recovers from, e.g. `provider_quota`. */
+  errorFamily?: string | null;
   retryExhaustedReason?: string | null;
   error?: string | null;
   errorCode?: string | null;

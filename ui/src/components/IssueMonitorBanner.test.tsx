@@ -47,12 +47,29 @@ describe("buildMonitorSurfaceCopy", () => {
       attemptCount: 2,
       serviceName: "AI provider quota",
     }), NOW);
-    expect(copy!.bannerTitle).toBe("Waiting for AI quota — resumes in 3h 5m");
-    expect(copy!.stripTitle).toBe("Waiting for AI quota — resumes in 3h 5m");
-    expect(copy!.bannerMeta[0]).toMatch(/^Expected back .+ \(your time\)$/);
-    expect(copy!.bannerMeta.join(" ")).toContain("resumes here automatically");
+    expect(copy!.bannerTitle).toMatch(/^等额度 · 预计 \d{2}:\d{2} 恢复$/);
+    expect(copy!.stripTitle).toBe(copy!.bannerTitle);
+    expect(copy!.bannerMeta[0]).toBe("还有 3 小时 5 分");
+    expect(copy!.bannerMeta.join(" ")).toContain("不会新建任务");
     expect(copy!.bannerMeta.join(" ")).not.toMatch(/Attempt|Watching/);
     expect(copy!.tone).toBe("info");
+  });
+
+  it("gives a scheduled retry of a provider_quota failure the same label as the quota monitor (PEN-1075)", () => {
+    const nextCheckAt = new Date(NOW.getTime() + 45 * 60_000).toISOString();
+    const monitor = buildMonitorSurfaceCopy(derived({ state: "scheduled", nextCheckAt, serviceName: "AI provider quota" }), NOW);
+    const retry = buildMonitorSurfaceCopy(derived({ state: "retrying", source: "scheduled-retry", nextCheckAt, attemptCount: 1 }),
+      NOW, "transient_failure", 0, "provider_quota");
+    expect(retry).toEqual(monitor);
+    expect(retry!.bannerTitle).toMatch(/^等额度 · 预计 \d{2}:\d{2} 恢复$/);
+    expect(retry!.bannerMeta.join(" ")).not.toMatch(/Attempt|terminal limit/);
+  });
+
+  it("keeps a generic scheduled retry on the generic copy", () => {
+    const copy = buildMonitorSurfaceCopy(derived({
+      state: "retrying", source: "scheduled-retry", nextCheckAt: new Date(NOW.getTime() + 60_000).toISOString(), attemptCount: 1,
+    }), NOW, "transient_failure", 0, "transient_upstream");
+    expect(copy!.bannerTitle).toBe("Agent resumes in 1m");
   });
 
   it("leads with two-unit relative time while scheduled", () => {
@@ -240,10 +257,9 @@ describe("IssueMonitorBanner / IssueMonitorComposerStrip rendering", () => {
     } as Issue;
     const root = createRoot(container);
     flushSync(() => root.render(<><IssueMonitorBanner issue={issue} onCheckNow={vi.fn()} /><IssueMonitorComposerStrip issue={issue} onCheckNow={vi.fn()} /></>));
-    expect(container.textContent).toContain("Waiting for AI quota — resumes in 1m");
-    expect(container.textContent).toContain("Usage recheck in 1m");
-    expect(container.textContent).toContain("Tasks with a selected account keep it while waiting.");
-    expect(container.textContent).toContain("Work resumes when usage permits.");
+    expect(container.textContent).toMatch(/等额度 · 预计 \d{2}:\d{2} 恢复/);
+    expect(container.textContent).toMatch(/\d{2}:\d{2} 复查额度/);
+    expect(container.textContent).toContain("已选定账号的任务等待期间保留该账号");
     expect(container.textContent).not.toContain("Attempt 1");
     expect(container.querySelector("button")).not.toBeNull();
     flushSync(() => root.unmount());

@@ -137,6 +137,17 @@ describe("IssueScheduledRetryCard", () => {
     expect(container.textContent).not.toContain("Native session failed");
   });
 
+  it("labels a provider_quota retry with the quota wait and its expected reset (PEN-1075)", () => {
+    renderWithProviders(<IssueScheduledRetryCard issueId="issue-1" scheduledRetry={{ ...baseRetry, scheduledRetryAttempt: 1,
+      scheduledRetryAt: "2026-04-18T22:30:00.000Z", errorFamily: "provider_quota",
+      error: "ACP agent reported a terminal limit failure.", errorCode: "provider_quota" }} />);
+    expect(container.textContent).toMatch(/等额度 · 预计 \d{2}:\d{2} 恢复/);
+    expect(container.textContent).toContain("还有 2 小时 30 分");
+    expect(container.textContent).toContain("不会新建任务");
+    expect(container.textContent).not.toContain("terminal limit failure");
+    expect(getRetryNowButton()).not.toBeNull();
+  });
+
   it("renders nothing when there is no scheduled retry", () => {
     renderWithProviders(<IssueScheduledRetryCard issueId="issue-1" scheduledRetry={null} />);
     expect(getCard()).toBeNull();

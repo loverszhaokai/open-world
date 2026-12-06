@@ -2,7 +2,7 @@ import { Clock, RotateCcw, AlertCircle, Loader2, CheckCircle2 } from "lucide-rea
 import { Link } from "@/lib/router";
 import { Button } from "@/components/ui/button";
 import { cn, formatDateTime } from "@/lib/utils";
-import { formatMonitorOffset } from "@/lib/issue-monitor";
+import { formatMonitorOffset, formatQuotaWaitEta, formatQuotaWaitTitle } from "@/lib/issue-monitor";
 import { formatRetryReason } from "@/lib/runRetryState";
 import type { IssueScheduledRetry } from "@paperclipai/shared";
 import { useRetryNowMutation, type RetryNowError } from "../hooks/useRetryNowMutation";
@@ -41,6 +41,9 @@ export function IssueScheduledRetryCard({
     );
   }
 
+  // A provider usage limit waits for the reported reset; say when, in the same
+  // words as the quota monitor banner (PEN-1075).
+  const providerQuotaWait = scheduledRetry.errorFamily === "provider_quota" && Boolean(scheduledRetry.scheduledRetryAt);
   const continuation = isContinuationReason(scheduledRetry.scheduledRetryReason);
   const dueAtIso = scheduledRetry.scheduledRetryAt
     ? new Date(scheduledRetry.scheduledRetryAt).toISOString()
@@ -57,7 +60,7 @@ export function IssueScheduledRetryCard({
       ? scheduledRetry.scheduledRetryAttempt
       : null;
 
-  const badgeLabel = continuation ? "Continuation scheduled" : "Retry scheduled";
+  const badgeLabel = providerQuotaWait ? "等额度" : continuation ? "Continuation scheduled" : "Retry scheduled";
   const titleAction = continuation ? "Automatic continuation" : "Automatic retry";
   let titleSuffix: string;
   if (relative === "now") {
@@ -67,7 +70,9 @@ export function IssueScheduledRetryCard({
   } else {
     titleSuffix = "pending schedule";
   }
-  const title = `${titleAction} ${titleSuffix}`;
+  const title = providerQuotaWait
+    ? formatQuotaWaitTitle(scheduledRetry.scheduledRetryAt!)
+    : `${titleAction} ${titleSuffix}`;
 
   const helperIdle = continuation
     ? "Pulls continuation forward immediately"
@@ -88,18 +93,20 @@ export function IssueScheduledRetryCard({
               <Clock className="h-3 w-3" aria-hidden="true" />
               {badgeLabel}
             </Badge>
-            {attempt !== null ? (
+            {attempt !== null && !providerQuotaWait ? (
               <span className="text-muted-foreground">Attempt {attempt}</span>
             ) : null}
-            {reason ? (
+            {providerQuotaWait ? (
+              <span className="text-muted-foreground">{formatQuotaWaitEta(scheduledRetry.scheduledRetryAt!)}</span>
+            ) : reason ? (
               <span className="text-muted-foreground">{reason}</span>
             ) : null}
           </div>
           <div className="mt-1 text-sm font-medium text-foreground">{title}</div>
-          {(absolute || scheduledRetry.retryOfRunId) ? (
+          {((absolute && !providerQuotaWait) || scheduledRetry.retryOfRunId) ? (
             <div className="mt-0.5 text-xs text-muted-foreground">
-              {absolute ? <span>{absolute}</span> : null}
-              {absolute && scheduledRetry.retryOfRunId ? <span>{" · "}</span> : null}
+              {absolute && !providerQuotaWait ? <span>{absolute}</span> : null}
+              {absolute && !providerQuotaWait && scheduledRetry.retryOfRunId ? <span>{" · "}</span> : null}
               {scheduledRetry.retryOfRunId ? (
                 <span>
                   Replaces run{" "}
@@ -113,7 +120,11 @@ export function IssueScheduledRetryCard({
               ) : null}
             </div>
           ) : null}
-          {scheduledRetry.error ? (
+          {providerQuotaWait ? (
+            <div className="mt-1 text-xs text-muted-foreground">
+              AI 额度用完了。到点后在本任务里自动续跑，不会新建任务。
+            </div>
+          ) : scheduledRetry.error ? (
             <div className="mt-1 text-xs text-muted-foreground">
               Last attempt failed: {scheduledRetry.error}{/[.!?]$/.test(scheduledRetry.error.trim()) ? "" : "."} Paperclip will retry automatically.
             </div>
