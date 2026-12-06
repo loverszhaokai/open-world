@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, notInArray, sql, type SQL } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
+  activityLog,
   agents,
   approvals,
   assets,
@@ -16,6 +17,7 @@ import {
   invites,
   issueApprovals,
   issueAttachments,
+  issueComments,
   issueDocuments,
   issueRecoveryActions,
   issueRelations,
@@ -29,6 +31,7 @@ import {
 import { deriveProjectUrlKey } from "@paperclipai/shared";
 import type {
   AttentionDecisionVerb,
+  AttentionDeliveryDetail,
   AttentionFeed,
   AttentionFeedQuery,
   AttentionDetailImage,
@@ -48,6 +51,11 @@ import type {
   IssueReviewPolicy,
 } from "@paperclipai/shared";
 import { badRequest } from "../errors.js";
+import {
+  DELIVERY_OVERDUE_MS,
+  extractDeliverySummary,
+  missingDeliveryParts,
+} from "./attention-delivery.js";
 import { listAttentionExhaustedRuns } from "./attention-exhausted-runs.js";
 import { budgetService } from "./budgets.js";
 import {
@@ -640,7 +648,8 @@ async function enrichAttentionItems(db: Db, companyId: string, items: AttentionI
     const retentionDays = overrides.length > 0 ? Math.min(...overrides) : DEFAULT_DECISION_SHELF_DAYS;
     return {
       ...item,
-      shelf: timestamp(item.activityAt) <= now - retentionDays * 86_400_000,
+      // A delivery waiting for acceptance is pinned to the desk, never aged out (PEN-1076).
+      shelf: item.detail?.kind !== "delivery" && timestamp(item.activityAt) <= now - retentionDays * 86_400_000,
       retentionDays,
       keep: retention?.keep ?? false,
       archivedAt: retention?.archivedAt ? toIso(retention.archivedAt) : null,
@@ -945,6 +954,156 @@ async function planDocumentMap(
       readCondition,
     ));
   return new Map(rows.map((row) => [row.issueId, { title: row.title, body: row.body }]));
+}
+
+interface DeliveryContext {
+  assigneeComment: { body: string; createdAt: Date } | null;
+  lastUserCommentAt: Date | null;
+  inReviewSince: Date | null;
+  latestDocument: { key: string; title: string | null } | null;
+  documentTitles: Map<string, string | null>;
+}
+
+/**
+ * Everything a delivery card needs for agent-owned `in_review` issues: the
+ * assignee's latest comment, the latest board comment, when the issue last
+ * entered review, and its documents (PEN-1076). Callers pass issue ids already
+ * filtered through the read condition.
+ */
+async function deliveryContextMap(
+  db: Db,
+  companyId: string,
+  reviewIssues: Array<{ id: string; assigneeAgentId: string | null }>,
+) {
+  const map = new Map<string, DeliveryContext>();
+  if (reviewIssues.length === 0) return map;
+  const ids = reviewIssues.map((issue) => issue.id);
+  for (const id of ids) {
+    map.set(id, {
+      assigneeComment: null,
+      lastUserCommentAt: null,
+      inReviewSince: null,
+      latestDocument: null,
+      documentTitles: new Map(),
+    });
+  }
+  const [assigneeComments, userComments, reviewEntries, documentRows] = await Promise.all([
+    db.selectDistinctOn([issueComments.issueId], {
+      issueId: issueComments.issueId,
+      body: issueComments.body,
+      createdAt: issueComments.createdAt,
+    })
+      .from(issueComments)
+      .innerJoin(issues, and(
+        eq(issueComments.issueId, issues.id),
+        eq(issues.companyId, companyId),
+        eq(issueComments.authorAgentId, issues.assigneeAgentId),
+      ))
+      .where(and(
+        eq(issueComments.companyId, companyId),
+        inArray(issueComments.issueId, ids),
+        isNull(issueComments.deletedAt),
+      ))
+      .orderBy(issueComments.issueId, desc(issueComments.createdAt)),
+    db.selectDistinctOn([issueComments.issueId], {
+      issueId: issueComments.issueId,
+      createdAt: issueComments.createdAt,
+    })
+      .from(issueComments)
+      .where(and(
+        eq(issueComments.companyId, companyId),
+        inArray(issueComments.issueId, ids),
+        isNotNull(issueComments.authorUserId),
+        isNull(issueComments.deletedAt),
+      ))
+      .orderBy(issueComments.issueId, desc(issueComments.createdAt)),
+    db.selectDistinctOn([activityLog.entityId], {
+      issueId: activityLog.entityId,
+      createdAt: activityLog.createdAt,
+    })
+      .from(activityLog)
+      .where(and(
+        eq(activityLog.companyId, companyId),
+        eq(activityLog.entityType, "issue"),
+        inArray(activityLog.entityId, ids),
+        eq(activityLog.action, "issue.updated"),
+        sql`${activityLog.details} ->> 'status' = 'in_review'`,
+      ))
+      .orderBy(activityLog.entityId, desc(activityLog.createdAt)),
+    db.select({
+      issueId: issueDocuments.issueId,
+      key: issueDocuments.key,
+      title: documents.title,
+      updatedAt: issueDocuments.updatedAt,
+    })
+      .from(issueDocuments)
+      .innerJoin(documents, eq(issueDocuments.documentId, documents.id))
+      .where(and(
+        eq(issueDocuments.companyId, companyId),
+        eq(documents.companyId, companyId),
+        inArray(issueDocuments.issueId, ids),
+      ))
+      .orderBy(asc(issueDocuments.issueId), desc(issueDocuments.updatedAt)),
+  ]);
+  for (const row of assigneeComments) {
+    const context = map.get(row.issueId);
+    if (context) context.assigneeComment = { body: row.body, createdAt: row.createdAt };
+  }
+  for (const row of userComments) {
+    const context = map.get(row.issueId);
+    if (context) context.lastUserCommentAt = row.createdAt;
+  }
+  for (const row of reviewEntries) {
+    const context = map.get(row.issueId);
+    if (context) context.inReviewSince = row.createdAt;
+  }
+  for (const row of documentRows) {
+    const context = map.get(row.issueId);
+    if (!context) continue;
+    context.latestDocument ??= { key: row.key, title: row.title };
+    context.documentTitles.set(row.key, row.title);
+  }
+  return map;
+}
+
+function deliveryDetail(input: {
+  prefix: string;
+  issue: IssueSubjectRow;
+  context: DeliveryContext | undefined;
+  reviewerAgentId: string | null;
+  agentName: (agentId: string) => string | null;
+  images: AttentionDetailImage[];
+  now: number;
+}): AttentionDeliveryDetail {
+  const { issue, context } = input;
+  const summary = extractDeliverySummary(context?.assigneeComment?.body);
+  const linkedKey = summary.linkedDocumentKey && context?.documentTitles.has(summary.linkedDocumentKey)
+    ? summary.linkedDocumentKey
+    : null;
+  const documentKey = linkedKey ?? context?.latestDocument?.key ?? null;
+  const document = documentKey ? {
+    key: documentKey,
+    title: context?.documentTitles.get(documentKey) ?? null,
+    href: `${issueHref(input.prefix, issue)}#document-${documentKey}`,
+  } : null;
+  const inReviewSince = context?.inReviewSince ?? issue.updatedAt;
+  const lastUserComment = context?.lastUserCommentAt ?? null;
+  const waitingSince = lastUserComment && lastUserComment > inReviewSince ? lastUserComment : inReviewSince;
+  return {
+    kind: "delivery",
+    conclusionLines: summary.conclusionLines,
+    keyNumbers: summary.keyNumbers,
+    document,
+    missing: missingDeliveryParts({ ...summary, hasDocument: document !== null }),
+    deliveredByAgentId: issue.assigneeAgentId,
+    deliveredByAgentName: issue.assigneeAgentId ? input.agentName(issue.assigneeAgentId) : null,
+    reviewerAgentId: input.reviewerAgentId,
+    reviewerAgentName: input.reviewerAgentId ? input.agentName(input.reviewerAgentId) : null,
+    inReviewSince: toIso(inReviewSince),
+    waitingSince: toIso(waitingSince),
+    overdue: input.now - timestamp(waitingSince) > DELIVERY_OVERDUE_MS,
+    images: input.images,
+  };
 }
 
 async function blockingIssueMap(
@@ -1677,11 +1836,34 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
             eq(approvals.status, "pending"),
           ));
       const pendingApprovalByIssueId = new Map(pendingReviewApprovalRows.map((row) => [row.issueId, row.approvalId]));
-      const [reviewAttentionByIssueId, reviewIssueMap, reviewImageMap] = await Promise.all([
+      // Agent-owned reviews whose board card is already a thread interaction
+      // stay as that card; every other agent-owned review becomes a delivery
+      // card (PEN-1076), so no agent delivery is invisible to the board.
+      const issuesWithBoardInteraction = new Set(visibleInteractionRows.map((row) => row.issueId));
+      const deliveryReviewRows = reviewRows.filter((review) =>
+        review.assigneeAgentId !== null
+        && review.assigneeUserId === null
+        && !pendingApprovalByIssueId.has(review.id)
+        && !issuesWithBoardInteraction.has(review.id)
+        && parseIssueExecutionState(review.executionState)?.currentParticipant?.type !== "user"
+      );
+      const deliveryAgentIds = [...new Set(deliveryReviewRows.flatMap((review) => {
+        const participant = parseIssueExecutionState(review.executionState)?.currentParticipant;
+        return [review.assigneeAgentId, participant?.type === "agent" ? participant.agentId : null];
+      }).filter((value): value is string => Boolean(value)))];
+      const [reviewAttentionByIssueId, reviewIssueMap, reviewImageMap, deliveryContexts, deliveryAgentNames] = await Promise.all([
         issueService(db).listReviewAttention(companyId, reviewRows),
         issueSummaryMap(db, companyId, reviewIssueIds, readCondition),
         issueImageMap(db, companyId, reviewIssueIds, readCondition),
+        deliveryContextMap(db, companyId, deliveryReviewRows),
+        deliveryAgentIds.length === 0
+          ? Promise.resolve(new Map<string, string>())
+          : db.select({ id: agents.id, name: agents.name })
+            .from(agents)
+            .where(and(eq(agents.companyId, companyId), inArray(agents.id, deliveryAgentIds)))
+            .then((rows) => new Map(rows.map((row) => [row.id, row.name]))),
       ]);
+      const deliveryIssueIds = new Set(deliveryReviewRows.map((review) => review.id));
 
       for (const review of reviewRows) {
         const state = parseIssueExecutionState(review.executionState);
@@ -1690,8 +1872,54 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
         const pendingApprovalId = pendingApprovalByIssueId.get(review.id) ?? null;
         const reviewAttention = reviewAttentionByIssueId.get(review.id);
         const stalled = reviewAttention?.state === "stalled";
-        if (!hasHumanParticipant && !review.assigneeUserId && !pendingApprovalId && !stalled) continue;
         const issue = reviewIssueMap.get(review.id);
+        if (deliveryIssueIds.has(review.id)) {
+          if (!issue) continue;
+          const reviewerAgentId = currentParticipant?.type === "agent" ? currentParticipant.agentId ?? null : null;
+          const detail = deliveryDetail({
+            prefix,
+            issue,
+            context: deliveryContexts.get(review.id),
+            reviewerAgentId,
+            agentName: (agentId) => deliveryAgentNames.get(agentId) ?? null,
+            images: issueImages(reviewImageMap, review.id),
+            now,
+          });
+          const reviewSubject = issueSubject(prefix, issue);
+          add(createItem({
+            companyId,
+            sourceKind: "review",
+            subject: {
+              ...reviewSubject,
+              metadata: {
+                ...reviewSubject.metadata,
+                delivery: true,
+                ...(stalled ? { reviewAttentionState: "stalled" } : {}),
+              },
+            },
+            whyNow: detail.overdue
+              ? "Agent delivery has waited more than 24h for acceptance."
+              : "Agent delivery is waiting for acceptance.",
+            decisionVerbs: decisionVerbs(
+              { id: "accept_delivery", label: "通过", description: "Accept the delivery and mark the issue done." },
+              { id: "follow_up", label: "追问一句", description: "Comment and wake the delivering agent." },
+              { id: "reassign", label: "转给…", description: "Reassign the issue to another owner." },
+            ),
+            inlineResolvable: true,
+            entryRule: "issues.status = 'in_review', agent assignee, and no board interaction, approval, or user reviewer.",
+            exitRule: "Issue leaves in_review, is reassigned to a user, or gains its own board card.",
+            dedupKey: `review:${review.id}`,
+            severity: detail.overdue || stalled ? "high" : "medium",
+            activityAt: detail.waitingSince,
+            createdAt: detail.inReviewSince,
+            updatedAt: toIso(review.updatedAt),
+            relatedIssue: null,
+            ...issueContext(issue),
+            detail,
+          }));
+          continue;
+        }
+        if (!hasHumanParticipant && !review.assigneeUserId && !pendingApprovalId && !stalled) continue;
         if (!issue) continue;
         const dedupKey = `review:${review.id}`;
         // A stalled review carries no interaction/approval/monitor to open, so

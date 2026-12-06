@@ -243,6 +243,11 @@ export function attentionDetailLine(item: AttentionItem): string | null {
       return `${Math.round(detail.observedPercent)}% of budget used ($${detail.amountObserved} / $${detail.amountLimit})`;
     case "generic":
       return quote(detail.summaryExcerpt);
+    case "delivery": {
+      const head = detail.conclusionLines[0] ?? null;
+      if (head) return quote(head);
+      return detail.deliveredByAgentName ? `${detail.deliveredByAgentName} delivered — 缺交付摘要` : "缺交付摘要";
+    }
     default:
       return null;
   }
@@ -277,7 +282,9 @@ export function attentionBadgeCount(feed: AttentionFeed | null | undefined): num
 // Today's desk
 //
 // The default ungrouped desk reflects *what came up*, not a judgement about
-// what "can wait". It builds up to three shelves in order:
+// what "can wait". It builds up to four shelves in order:
+//   • "超 24h 未验收" — agent deliveries waiting more than 24h, oldest first
+//     (PEN-1076). Pinned: they never drift into "Earlier" or the aging shelf.
 //   • "Decide now" — only when an item has an explicit decide-by deadline that
 //     is due today/past. No deadline set anywhere → no shelf, no claim.
 //   • "New today"   — decisions that surfaced today (arrival grouping).
@@ -342,18 +349,23 @@ export interface DeskShelf {
  * Build the default (ungrouped) desk layout — the arrival-based grouping that
  * replaced the "Decide now" / "Can wait" split:
  *
+ *   • "超 24h 未验收" — agent deliveries waiting more than 24h, oldest first.
  *   • "Decide now" — items with an explicit decide-by deadline due today/past,
  *     ordered by deadline. Omitted entirely when nothing has a due deadline, so
  *     the desk never leads with a shelf built on unset metadata.
  *   • "New today"  — remaining items that surfaced today, newest arrival first.
  *   • "Earlier"    — remaining older arrivals, newest arrival first.
  *
- * A decide-now item is only ever on the "Decide now" shelf, so the three shelves
- * are disjoint and their sizes sum to `items.length`.
+ * An overdue delivery is only ever on its pinned shelf and a decide-now item only
+ * on the "Decide now" shelf, so the shelves are disjoint and their sizes sum to `items.length`.
  */
 export function buildDeskShelves(items: AttentionItem[], now: number): DeskShelf[] {
+  const overdue = items
+    .filter(attentionIsOverdueDelivery)
+    .sort((a, b) => attentionDeliveryWaitingSince(a) - attentionDeliveryWaitingSince(b));
+  const pinned = new Set(overdue);
   const decideNow = items
-    .filter((item) => attentionIsDecideNow(item, now))
+    .filter((item) => !pinned.has(item) && attentionIsDecideNow(item, now))
     .sort((a, b) => {
       const [, aDeadline] = attentionDecideOrder(a, now);
       const [, bDeadline] = attentionDecideOrder(b, now);
@@ -361,7 +373,7 @@ export function buildDeskShelves(items: AttentionItem[], now: number): DeskShelf
       return a.rank - b.rank;
     });
   const rest = items
-    .filter((item) => !attentionIsDecideNow(item, now))
+    .filter((item) => !pinned.has(item) && !attentionIsDecideNow(item, now))
     .sort((a, b) => {
       const diff = attentionArrivalTimestamp(b) - attentionArrivalTimestamp(a);
       if (diff !== 0) return diff;
@@ -371,10 +383,21 @@ export function buildDeskShelves(items: AttentionItem[], now: number): DeskShelf
   const earlier = rest.filter((item) => !attentionIsNewToday(item, now));
 
   const shelves: DeskShelf[] = [];
+  if (overdue.length > 0) shelves.push({ key: "desk:overdue-delivery", label: "超 24h 未验收", items: overdue });
   if (decideNow.length > 0) shelves.push({ key: "desk:decide-now", label: "Decide now", items: decideNow });
   if (newToday.length > 0) shelves.push({ key: "desk:new-today", label: "New today", items: newToday });
   if (earlier.length > 0) shelves.push({ key: "desk:earlier", label: "Earlier", items: earlier });
   return shelves;
+}
+
+/** Agent delivery waiting more than 24h — pinned above every other shelf (PEN-1076). */
+export function attentionIsOverdueDelivery(item: AttentionItem): boolean {
+  return item.detail?.kind === "delivery" && item.detail.overdue;
+}
+
+function attentionDeliveryWaitingSince(item: AttentionItem): number {
+  const ts = item.detail?.kind === "delivery" ? new Date(item.detail.waitingSince).getTime() : NaN;
+  return Number.isFinite(ts) ? ts : 0;
 }
 
 function attentionArrivalTimestamp(item: AttentionItem): number {

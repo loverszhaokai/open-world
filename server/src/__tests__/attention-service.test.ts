@@ -27,6 +27,7 @@ import {
   invites,
   issueApprovals,
   issueAttachments,
+  issueComments,
   issueDocuments,
   issueRecoveryActions,
   issueRelations,
@@ -77,6 +78,7 @@ describeEmbeddedPostgres("attention service", () => {
     await db.delete(issueThreadInteractions);
     await db.delete(issueApprovals);
     await db.delete(issueAttachments);
+    await db.delete(issueComments);
     await db.delete(issueDocuments);
     await db.delete(heartbeatRunEvents);
     await db.delete(heartbeatRuns);
@@ -688,18 +690,24 @@ describeEmbeddedPostgres("attention service", () => {
     expect(feed.items.find((item) =>
       item.sourceKind === "review" && item.subject.title === "Stalled review blocker"
     )).toMatchObject({
-      whyNow: expect.stringContaining("without a maintained"),
-      // A stalled review resolves in-row on the /decisions card (PAP-16080 §4.4).
+      // An agent-owned review — stalled or not — is a delivery card resolved
+      // in-row with the acceptance verbs (PEN-1076).
+      whyNow: expect.stringContaining("Agent delivery"),
       inlineResolvable: true,
+      severity: "high",
       subject: expect.objectContaining({
         metadata: expect.objectContaining({
+          delivery: true,
           reviewAttentionState: "stalled",
           reviewPolicy: "human_only",
         }),
       }),
-      decisionVerbs: expect.arrayContaining([
-        expect.objectContaining({ id: "choose_review_path", label: "Choose review path" }),
-      ]),
+      decisionVerbs: [
+        expect.objectContaining({ id: "accept_delivery" }),
+        expect.objectContaining({ id: "follow_up" }),
+        expect.objectContaining({ id: "reassign" }),
+      ],
+      detail: expect.objectContaining({ kind: "delivery", missing: ["conclusion", "numbers", "document"] }),
     });
     expect(feed.items.find((item) => item.sourceKind === "failed_run")?.detail).toMatchObject({
       kind: "failed_run",
@@ -2163,5 +2171,169 @@ describeEmbeddedPostgres("attention service", () => {
       expect(byKey.get(key)).toMatchObject({ shelf: true, retentionDays: 30, archivedAt: null });
     }
     expect(byKey.get(`approval:${queueApprovalId}`)).toMatchObject({ shelf: true, retentionDays: 10 });
+  });
+
+  it("surfaces every agent-owned in_review issue as a pinned delivery card with its summary (PEN-1076)", async () => {
+    const { companyId, workerId, reviewerId } = await seedCompany("DLV");
+    const now = Date.parse("2026-08-02T12:00:00.000Z");
+    const longAgo = new Date("2026-06-01T12:00:00.000Z");
+    const deliveredId = await insertIssue({
+      companyId,
+      identifier: "DLV-1",
+      title: "Delivered report",
+      status: "in_review",
+      assigneeAgentId: workerId,
+      createdAt: longAgo,
+      updatedAt: new Date("2026-08-02T11:59:00.000Z"),
+    });
+    const freshId = await insertIssue({
+      companyId,
+      identifier: "DLV-2",
+      title: "Fresh delivery",
+      status: "in_review",
+      assigneeAgentId: workerId,
+      updatedAt: new Date("2026-08-02T11:00:00.000Z"),
+    });
+    const agentReviewedId = await insertIssue({
+      companyId,
+      identifier: "DLV-3",
+      title: "Agent-reviewed delivery",
+      status: "in_review",
+      assigneeAgentId: workerId,
+      executionState: pendingAgentExecutionState(reviewerId),
+      updatedAt: new Date("2026-08-02T11:30:00.000Z"),
+    });
+    const interactionIssueId = await insertIssue({
+      companyId,
+      identifier: "DLV-4",
+      title: "Delivery with a confirmation card",
+      status: "in_review",
+      assigneeAgentId: workerId,
+      updatedAt: new Date("2026-08-02T11:30:00.000Z"),
+    });
+    await db.insert(issueThreadInteractions).values({
+      companyId,
+      issueId: interactionIssueId,
+      kind: "request_confirmation",
+      status: "pending",
+      continuationPolicy: "wake_assignee",
+      title: "Accept the plan?",
+      payload: { version: 1, prompt: "Accept?" },
+    });
+    // Entered review 30 days ago; a later heartbeat only touched updatedAt.
+    await db.insert(activityLog).values([
+      {
+        companyId,
+        actorType: "agent",
+        actorId: workerId,
+        action: "issue.updated",
+        entityType: "issue",
+        entityId: deliveredId,
+        details: { status: "in_review", _previous: { status: "in_progress" } },
+        createdAt: new Date("2026-07-03T12:00:00.000Z"),
+      },
+      {
+        companyId,
+        actorType: "agent",
+        actorId: workerId,
+        action: "issue.updated",
+        entityType: "issue",
+        entityId: freshId,
+        details: { status: "in_review" },
+        createdAt: new Date("2026-08-02T10:00:00.000Z"),
+      },
+    ]);
+    await db.insert(issueComments).values([
+      {
+        companyId,
+        issueId: deliveredId,
+        authorAgentId: workerId,
+        body: "Old draft, superseded.",
+        createdAt: new Date("2026-07-01T12:00:00.000Z"),
+      },
+      {
+        companyId,
+        issueId: deliveredId,
+        authorAgentId: workerId,
+        body: [
+          "**结论：** v3 Android 仍落后，建议止损。",
+          "",
+          "- 关键数字：LT7 −4.5pp，样本 1.1 万",
+          "- 详见 [report](/DLV/issues/DLV-1#document-report)",
+        ].join("\n"),
+        createdAt: new Date("2026-07-03T11:59:00.000Z"),
+      },
+      {
+        companyId,
+        issueId: deliveredId,
+        authorAgentId: reviewerId,
+        body: "A different agent chimed in.",
+        createdAt: new Date("2026-07-04T12:00:00.000Z"),
+      },
+    ]);
+    const documentRows = await db.insert(documents).values([
+      { companyId, title: "Report", latestBody: "# Report" },
+      { companyId, title: "Notes", latestBody: "# Notes" },
+    ]).returning();
+    await db.insert(issueDocuments).values([
+      { companyId, issueId: deliveredId, documentId: documentRows[0]!.id, key: "report", updatedAt: new Date("2026-07-02T12:00:00.000Z") },
+      { companyId, issueId: deliveredId, documentId: documentRows[1]!.id, key: "notes", updatedAt: new Date("2026-07-03T12:00:00.000Z") },
+    ]);
+
+    const feed = await attentionService(db, { now: () => now }).list(companyId, { userId: "board-user", all: true, allowUnscopedAll: true });
+    const reviews = new Map(feed.items
+      .filter((item) => item.sourceKind === "review")
+      .map((item) => [item.subject.id, item]));
+
+    expect([...reviews.keys()].sort()).toEqual([deliveredId, freshId, agentReviewedId].sort());
+    expect(feed.items.filter((item) => item.relatedIssue?.id === interactionIssueId || item.subject.id === interactionIssueId))
+      .toHaveLength(1);
+
+    const delivered = reviews.get(deliveredId)!;
+    expect(delivered).toMatchObject({
+      inlineResolvable: true,
+      severity: "high",
+      shelf: false,
+      createdAt: "2026-07-03T12:00:00.000Z",
+      activityAt: "2026-07-03T12:00:00.000Z",
+      detail: {
+        kind: "delivery",
+        conclusionLines: ["v3 Android 仍落后，建议止损。"],
+        keyNumbers: ["LT7 −4.5pp，样本 1.1 万"],
+        document: { key: "report", title: "Report", href: "/DLV/issues/DLV-1#document-report" },
+        missing: [],
+        deliveredByAgentName: "Worker",
+        reviewerAgentId: null,
+        inReviewSince: "2026-07-03T12:00:00.000Z",
+        overdue: true,
+      },
+    });
+
+    expect(reviews.get(freshId)?.detail).toMatchObject({
+      kind: "delivery",
+      overdue: false,
+      missing: ["conclusion", "numbers", "document"],
+    });
+    // No monitor/run/interaction path → also stalled, which keeps its marker.
+    expect(reviews.get(freshId)?.subject.metadata).toMatchObject({ delivery: true, reviewAttentionState: "stalled" });
+    expect(reviews.get(agentReviewedId)?.detail).toMatchObject({
+      kind: "delivery",
+      reviewerAgentId: reviewerId,
+      reviewerAgentName: expect.any(String),
+    });
+
+    // A board comment counts as handling: the 24h clock restarts from it.
+    await db.insert(issueComments).values({
+      companyId,
+      issueId: deliveredId,
+      authorUserId: "board-user",
+      body: "这个 −4.5pp 是扣过 AA 的吗？",
+      createdAt: new Date("2026-08-02T08:00:00.000Z"),
+    });
+    const afterFollowUp = await attentionService(db, { now: () => now }).list(companyId, { userId: "board-user", all: true, allowUnscopedAll: true });
+    expect(afterFollowUp.items.find((item) => item.subject.id === deliveredId)?.detail).toMatchObject({
+      waitingSince: "2026-08-02T08:00:00.000Z",
+      overdue: false,
+    });
   });
 });

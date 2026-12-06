@@ -41,6 +41,8 @@ export type {
   AttentionFeed,
   AttentionItem,
   AttentionItemDetail,
+  AttentionDeliveryDetail,
+  AttentionDeliverySummaryPart,
   AttentionItemDismissal,
   AttentionFeedQuery,
   AttentionProjectRef,
