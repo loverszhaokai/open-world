@@ -286,9 +286,11 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     // Other channels keep already-resolved semantics; the board route opts in.
     await expect(interactionsSvc.answerQuestions(issue, question.id, input, { userId: "local-board" }))
       .rejects.toMatchObject({ status: 409 });
-    const replay = { replayIdenticalAnswer: true };
+    const onIdenticalReplay = vi.fn();
+    const replay = { replayIdenticalAnswer: true, onIdenticalReplay };
     const replayed = await interactionsSvc.answerQuestions(issue, question.id, input, { userId: "local-board" }, replay);
     expect(replayed).toMatchObject({ id: question.id, resolvedAt: answered.resolvedAt, result: { note } });
+    expect(onIdenticalReplay).toHaveBeenCalledTimes(1);
     expect(await db.select().from(issueQuestionResponseDeliveries)
       .where(eq(issueQuestionResponseDeliveries.interactionId, question.id))).toHaveLength(1);
 
@@ -297,6 +299,37 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       .rejects.toMatchObject({ status: 409 });
     await expect(interactionsSvc.answerQuestions(issue, question.id, input, { userId: "someone-else" }, replay))
       .rejects.toMatchObject({ status: 409 });
+    expect(onIdenticalReplay).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a concurrent identical answer that loses the race as a replay", async () => {
+    const fixture = await seedSourceQuestionFixture({});
+    const issue = { id: fixture.issueId, companyId: fixture.companyId };
+    const question = await interactionsSvc.create(issue, questionCreateInput(fixture.runId), { userId: "local-board" });
+    const answers = [{ questionId: "scope", optionIds: ["phase-1"] }];
+    const note = "先分析，等我决定。";
+    const onIdenticalReplay = vi.fn();
+
+    // This attempt read the question as pending; the identical winner commits
+    // before its conditional update runs.
+    const resolved = await interactionsSvc.answerQuestions(issue, question.id, { answers, note }, { userId: "local-board" }, {
+      replayIdenticalAnswer: true,
+      onIdenticalReplay,
+      beforeResolveInTransaction: async () => {
+        const resolvedAt = new Date();
+        await db.update(issueThreadInteractions).set({
+          status: "answered",
+          result: { version: 1, answers, summaryMarkdown: null, note },
+          resolvedByUserId: "local-board",
+          resolvedAt,
+          updatedAt: resolvedAt,
+        }).where(eq(issueThreadInteractions.id, question.id));
+      },
+    });
+    expect(resolved).toMatchObject({ status: "answered", result: { note } });
+    expect(onIdenticalReplay).toHaveBeenCalledTimes(1);
+    expect(await db.select().from(issueQuestionResponseDeliveries)
+      .where(eq(issueQuestionResponseDeliveries.interactionId, question.id))).toHaveLength(0);
   });
 
   it("leaves the answer unchanged when the note is blank and refuses a note for a live runtime turn", async () => {

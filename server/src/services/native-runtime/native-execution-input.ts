@@ -197,6 +197,11 @@ export function buildNativeExecutionInput(input: BuildNativeExecutionInput): Nat
           questionResponse: {
             interactionId: question.interactionId,
             summaryMarkdown: answerSummary,
+            // Only the latest answer's note gates this continuation; earlier
+            // answers in the chain may carry notes that were already handled.
+            hasNote:
+              typeof answerResult?.note === "string" &&
+              answerResult.note.trim().length > 0,
           },
         }
       : input.wakePayload;

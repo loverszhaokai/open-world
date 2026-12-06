@@ -890,7 +890,7 @@ describe("issue thread interaction routes", () => {
     expect(first.status).toBe(200);
     expect(mockInteractionService.answerQuestions).toHaveBeenCalledWith(
       expect.anything(), "interaction-2", expect.objectContaining({ note: body.note }), expect.anything(),
-      { replayIdenticalAnswer: true },
+      expect.objectContaining({ replayIdenticalAnswer: true }),
     );
     expect(mockLogActivity).toHaveBeenCalledTimes(1);
     expect(mockQuestionResponseDeliveries.deliver).toHaveBeenCalledTimes(1);
@@ -898,13 +898,43 @@ describe("issue thread interaction routes", () => {
     // The retry finds the question already answered by the first attempt.
     const stored = { id: "interaction-2", kind: "ask_user_questions", status: "answered", continuationPolicy: "wake_assignee", payload: { version: 1, questions: [] }, result: { version: 1, answers: body.answers, note: body.note } };
     mockInteractionService.getForIssue.mockResolvedValueOnce(stored);
-    mockInteractionService.answerQuestions.mockResolvedValueOnce(stored);
+    mockInteractionService.answerQuestions.mockImplementationOnce(
+      async (_issue, _id, _input, _actor, options?: { onIdenticalReplay?: () => void }) => {
+        options?.onIdenticalReplay?.();
+        return stored;
+      },
+    );
     const retry = await request(app)
       .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions/interaction-2/respond")
       .send(body);
     expect(retry.status).toBe(200);
     expect(retry.body.result.note).toBe(body.note);
     expect(mockLogActivity).toHaveBeenCalledTimes(1);
+    expect(mockQuestionResponseDeliveries.deliver).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not re-log or re-deliver a concurrent duplicate that read the question as pending", async () => {
+    const app = await createApp();
+    const body = { answers: [{ questionId: "scope", optionIds: ["phase-1"] }], note: "先分析，等我决定。" };
+    // Both requests pass authorization while the question is still pending;
+    // the service resolves the second as a replay of the committed winner.
+    const stored = { id: "interaction-2", kind: "ask_user_questions", status: "answered", continuationPolicy: "wake_assignee", payload: { version: 1, questions: [] }, result: { version: 1, answers: body.answers, note: body.note } };
+    mockInteractionService.answerQuestions
+      .mockResolvedValueOnce(stored)
+      .mockImplementationOnce(async (_issue, _id, _input, _actor, options?: { onIdenticalReplay?: () => void }) => {
+        options?.onIdenticalReplay?.();
+        return stored;
+      });
+
+    const [first, second] = await Promise.all([1, 2].map(() => request(app)
+      .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions/interaction-2/respond")
+      .send(body)));
+    expect([first.status, second.status]).toEqual([200, 200]);
+    expect(mockLogActivity).toHaveBeenCalledTimes(1);
+    expect(mockLogActivity).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      action: "issue.thread_interaction_answered",
+      details: expect.objectContaining({ hasNote: true }),
+    }));
     expect(mockQuestionResponseDeliveries.deliver).toHaveBeenCalledTimes(1);
   });
 
@@ -922,7 +952,7 @@ describe("issue thread interaction routes", () => {
       .send({ answers: [{ questionId: "scope", optionIds: ["phase-1"] }] });
     if (userId === "paperclip-id:chat-owner") {
       expect(response.status).toBe(200);
-      expect(mockInteractionService.answerQuestions).toHaveBeenCalledWith(expect.anything(), "interaction-2", expect.anything(), expect.objectContaining({ userId }), { replayIdenticalAnswer: true });
+      expect(mockInteractionService.answerQuestions).toHaveBeenCalledWith(expect.anything(), "interaction-2", expect.anything(), expect.objectContaining({ userId }), expect.objectContaining({ replayIdenticalAnswer: true }));
       expect(mockQuestionResponseDeliveries.deliver).toHaveBeenCalledWith("interaction-2");
     } else {
       expect(response.status).toBe(403);
@@ -2571,7 +2601,7 @@ describe("issue thread interaction routes", () => {
       "interaction-2",
       expect.anything(),
       expect.objectContaining({ agentId: ASSIGNEE_AGENT_ID, runId: RUN_2, userId: null }),
-      { replayIdenticalAnswer: true },
+      expect.objectContaining({ replayIdenticalAnswer: true }),
     );
     expect(mockQuestionResponseDeliveries.deliver).toHaveBeenCalledWith("interaction-2");
     expect(mockHeartbeatService.wakeup).not.toHaveBeenCalled();
@@ -3151,7 +3181,7 @@ describe("issue thread interaction routes", () => {
       `interaction-${kind}`,
       body,
       expect.objectContaining({ agentId: CREATED_AGENT_ID, runId: RUN_9 }),
-      ...(service === "answerQuestions" ? [{ replayIdenticalAnswer: true }] : []),
+      ...(service === "answerQuestions" ? [expect.objectContaining({ replayIdenticalAnswer: true })] : []),
     );
   });
 

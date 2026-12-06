@@ -18128,6 +18128,7 @@ export function issueRoutes(
       if (current.kind === "ask_user_questions") {
         await validateNativeQuestionResponseInput(current, req.body);
       }
+      let replayed = false;
       const interaction = await interactionSvc.answerQuestions(
         issue,
         interactionId,
@@ -18139,12 +18140,18 @@ export function issueRoutes(
           resolverPolicyRestriction:
             resolutionAuthorization.resolverPolicyRestriction,
         },
-        { replayIdenticalAnswer: true },
+        {
+          replayIdenticalAnswer: true,
+          onIdenticalReplay: () => {
+            replayed = true;
+          },
+        },
       );
       // Answering a resolved question only succeeds as an identical retry. It
       // returns the stored answer; the first attempt owns the activity entry
-      // and the delivery.
-      if (current.status === "answered") {
+      // and the delivery. Ask the service rather than `current`: a concurrent
+      // duplicate reads the question as pending before the winner commits.
+      if (replayed) {
         res.json(interaction);
         return;
       }

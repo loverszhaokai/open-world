@@ -2086,6 +2086,52 @@ describe("renderPaperclipWakePrompt", () => {
     expect(prompt).not.toContain("do not wait for another response");
   });
 
+  it("gates on the latest answer's note, not on an earlier answer in the chain", () => {
+    const renderAnswered = (questionResponse: Record<string, unknown>) => renderPaperclipWakePrompt({
+      reason: "issue_commented",
+      issue: { id: "issue-1", identifier: "PEN-974", title: "Boost winners", status: "in_progress" },
+      interactionKind: "ask_user_questions",
+      interactionStatus: "answered",
+      questionResponse: { interactionId: "interaction-answers", ...questionResponse },
+      commentWindow: { requestedCount: 0, includedCount: 0, missingCount: 0 },
+      comments: [],
+      fallbackFetchNeeded: false,
+    });
+    const earlierWithNote = [
+      "Earlier answer 1:",
+      "Resolved questions and answers:",
+      "- Which data?: Last 90 days",
+      "",
+      QUESTION_RESPONSE_NOTE_HEADING,
+      "先分析，等我决定。",
+    ].join("\n");
+    const latestPlain = ["Latest answered question:", "Resolved questions and answers:", "- Go ahead?: Yes"].join("\n");
+
+    const chain = renderAnswered({ summaryMarkdown: `${earlierWithNote}\n\n${latestPlain}`, hasNote: false });
+    expect(chain).toContain("先分析，等我决定。");
+    expect(chain).toContain("Continue from these answers now; do not wait for another response.");
+    expect(chain).not.toContain("satisfy the user note first");
+
+    // A summary past the 12,000-character prompt limit cuts off the note text,
+    // but the gate must not fall back to "do not wait".
+    const longSummary = [
+      "Resolved questions and answers:",
+      `- Context?: ${"x".repeat(12_500)}`,
+      "",
+      QUESTION_RESPONSE_NOTE_HEADING,
+      "跑之前先分析，等我决定。",
+    ].join("\n");
+    for (const truncated of [
+      renderAnswered({ summaryMarkdown: longSummary, hasNote: true }),
+      renderAnswered({ summaryMarkdown: longSummary }),
+    ]) {
+      expect(truncated).toContain("[question response truncated");
+      expect(truncated).not.toContain("跑之前先分析");
+      expect(truncated).toContain("satisfy the user note first");
+      expect(truncated).not.toContain("do not wait for another response");
+    }
+  });
+
   it("renders the execution workspace branch guard only on non-resumed sessions", () => {
     const payload = {
       reason: "issue_assigned",

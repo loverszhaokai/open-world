@@ -3,7 +3,7 @@ import type { ExecutionContinuationEnvelope, AskUserQuestionsInteraction } from 
 
 import { formatDurableQuestionResponseSummary } from "../question-response-delivery.js";
 import { nativeCompletionSource, buildNativeCompletionContract } from "./completion-contracts.js";
-import { renderPaperclipWakePrompt } from "@paperclipai/adapter-utils/server-utils";
+import { QUESTION_RESPONSE_NOTE_HEADING, renderPaperclipWakePrompt } from "@paperclipai/adapter-utils/server-utils";
 import { buildNativeExecutionInput } from "./native-execution-input.js";
 import { nativeRuntimeContextFixture } from "./runtime-context.test-fixture.js";
 import { buildNativeModelEnvelope, canonicalNativeRuntimeContextDigest } from "../../vendor/paperclip-runner/index.js";
@@ -281,6 +281,41 @@ describe("native execution input external-chat framing", () => {
         ),
       ).toEqual([earlierInteractionId, interactionId]);
       expect(wakePayload).not.toHaveProperty("questionResponse");
+
+      // Only the latest answer's note gates the continuation; an earlier
+      // answer's note stays visible in the chain without re-gating it.
+      const earlierWithNote = {
+        interactionId: earlierInteractionId,
+        kind: "ask_user_questions" as const,
+        response: {
+          status: "answered",
+          result: {
+            version: 1,
+            answers: [{ questionId: "shape", optionIds: ["circle"] }],
+            note: "先分析，等我决定。",
+            summaryMarkdown: `Choose a shape: Circle\n\n${QUESTION_RESPONSE_NOTE_HEADING}\n先分析，等我决定。`,
+          },
+        },
+      };
+      const earlierNoteOnly = buildNativeExecutionInput({
+        ...args,
+        interactionResponses: [earlierWithNote, ...args.interactionResponses!],
+      });
+      expect(earlierNoteOnly.task.prompt).toContain("先分析，等我决定。");
+      expect(earlierNoteOnly.task.prompt).toContain("Continue from these answers now; do not wait for another response.");
+      expect(earlierNoteOnly.task.prompt).not.toContain("satisfy the user note first");
+      const latest = args.interactionResponses![0]!;
+      const latestWithNote = buildNativeExecutionInput({
+        ...args,
+        interactionResponses: [{
+          ...latest,
+          response: {
+            ...latest.response,
+            result: { ...(latest.response.result as Record<string, unknown>), note: "Ask before painting." },
+          },
+        }],
+      });
+      expect(latestWithNote.task.prompt).toContain("satisfy the user note first");
     },
   );
   it.each([false, true])(

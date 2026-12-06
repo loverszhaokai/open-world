@@ -422,6 +422,8 @@ export async function materializeNativeInteractionResponses(input: {
 export type LegacyQuestionResponseWakeProjection = {
   interactionId: string;
   summaryMarkdown: string;
+  /** Whether this answer carries a user note; adapters must not infer it from the summary. */
+  hasNote: boolean;
 };
 
 /**
@@ -448,11 +450,13 @@ export async function materializeLegacyQuestionResponseWakeProjection(input: {
     && candidate.response.status === "answered"
   );
   if (!response) return null;
-  const summaryMarkdown = record(response.response.result).summaryMarkdown;
+  const result = record(response.response.result);
+  const summaryMarkdown = result.summaryMarkdown;
   if (typeof summaryMarkdown !== "string" || summaryMarkdown.trim().length === 0) return null;
   return {
     interactionId: response.interactionId,
     summaryMarkdown: summaryMarkdown.trim(),
+    hasNote: nonEmptyText(result.note) !== null,
   };
 }
 
