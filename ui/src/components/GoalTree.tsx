@@ -2,6 +2,7 @@ import type { Goal } from "@paperclipai/shared";
 import { Link } from "@/lib/router";
 import { StatusBadge } from "./StatusBadge";
 import { GoalKeyResultCells } from "./GoalKeyResultCells";
+import { GoalOverviewCells, GoalOverviewStatusSlot, type GoalOwnerInfo } from "./GoalOverviewCells";
 import { ChevronRight } from "lucide-react";
 import { cn } from "../lib/utils";
 import { sortGoalSiblings, splitGoalTitle } from "../lib/goal-order";
@@ -15,6 +16,12 @@ interface GoalTreeProps {
   bare?: boolean;
   /** Show progress / status / confidence / blocker columns on each row. */
   showKeyResults?: boolean;
+  /**
+   * Overview layout for /goals: progress / latest update / blockers / owner
+   * columns aligned under GoalOverviewColumnHeader. Resolves an owner per goal
+   * from data the caller already loaded (no per-row requests).
+   */
+  overview?: { ownerFor: (goal: Goal) => GoalOwnerInfo | null | undefined };
 }
 
 interface GoalNodeProps {
@@ -25,9 +32,10 @@ interface GoalNodeProps {
   goalLink?: (goal: Goal) => string;
   onSelect?: (goal: Goal) => void;
   showKeyResults?: boolean;
+  overview?: GoalTreeProps["overview"];
 }
 
-function GoalNode({ goal, children, allGoals, depth, goalLink, onSelect, showKeyResults }: GoalNodeProps) {
+function GoalNode({ goal, children, allGoals, depth, goalLink, onSelect, showKeyResults, overview }: GoalNodeProps) {
   const [expanded, setExpanded] = useState(true);
   const hasChildren = children.length > 0;
   const link = goalLink?.(goal);
@@ -56,26 +64,42 @@ function GoalNode({ goal, children, allGoals, depth, goalLink, onSelect, showKey
         <span className="w-4" />
       )}
       <span className="text-xs text-muted-foreground capitalize">{goal.level}</span>
-      <span className="flex-1 min-w-0 truncate" title={goal.title}>
+      <span
+        className={cn("flex-1 min-w-0", overview ? "break-words lg:truncate" : "truncate")}
+        title={goal.title}
+      >
         {label}
         {detail ? (
           <span className="ml-1.5 text-muted-foreground font-normal">{detail}</span>
         ) : null}
       </span>
-      {showKeyResults ? (
+      {overview ? (
+        <GoalOverviewCells
+          goal={goal}
+          owner={overview.ownerFor(goal)}
+          className="order-last basis-full pl-6 lg:order-none lg:basis-auto lg:pl-0"
+        />
+      ) : showKeyResults ? (
         // Narrow screens: the columns drop to their own line under the title.
         <GoalKeyResultCells
           goal={goal}
           className="order-last basis-full pl-6 md:order-none md:basis-auto md:pl-0"
         />
       ) : null}
-      <StatusBadge status={goal.status} />
+      {overview ? (
+        <GoalOverviewStatusSlot>
+          <StatusBadge status={goal.status} />
+        </GoalOverviewStatusSlot>
+      ) : (
+        <StatusBadge status={goal.status} />
+      )}
     </>
   );
 
   const classes = cn(
     "flex items-center gap-2 px-3 py-1.5 text-sm transition-colors cursor-pointer hover:bg-accent/50",
-    showKeyResults && "flex-wrap gap-y-1 md:flex-nowrap",
+    showKeyResults && !overview && "flex-wrap gap-y-1 md:flex-nowrap",
+    overview && "flex-wrap gap-x-3 gap-y-1 lg:flex-nowrap",
   );
 
   return (
@@ -109,6 +133,7 @@ function GoalNode({ goal, children, allGoals, depth, goalLink, onSelect, showKey
               goalLink={goalLink}
               onSelect={onSelect}
               showKeyResults={showKeyResults}
+              overview={overview}
             />
           ))}
         </div>
@@ -117,7 +142,7 @@ function GoalNode({ goal, children, allGoals, depth, goalLink, onSelect, showKey
   );
 }
 
-export function GoalTree({ goals, goalLink, onSelect, bare = false, showKeyResults = false }: GoalTreeProps) {
+export function GoalTree({ goals, goalLink, onSelect, bare = false, showKeyResults = false, overview }: GoalTreeProps) {
   const goalIds = new Set(goals.map((g) => g.id));
   const roots = sortGoalSiblings(goals.filter((g) => !g.parentId || !goalIds.has(g.parentId)));
 
@@ -137,6 +162,7 @@ export function GoalTree({ goals, goalLink, onSelect, bare = false, showKeyResul
           goalLink={goalLink}
           onSelect={onSelect}
           showKeyResults={showKeyResults}
+          overview={overview}
         />
       ))}
     </div>
