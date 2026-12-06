@@ -9,6 +9,8 @@ import { assertNoCaseHandoffMutation } from "../services/heartbeat/case-handoff-
 import {
   assertLegacyRunTaskOwnership,
   legacyAgentSelfHandoffEnabled,
+  cancelSupersededAssignmentWakes,
+  legacyReassignDeferEnabled,
   recordLegacyAgentSelfHandoff,
 } from "../legacy-run-task-ownership.js";
 import { enqueueFastResponse } from "../services/fast-responses.js";
@@ -14247,6 +14249,7 @@ export function issueRoutes(
         resume: resumeRequested,
         interrupt: interruptRequested,
         deferWakeForGoal,
+        reassignReason,
         hiddenAt: hiddenAtRaw,
         expectedExecutionPolicy,
         expectedStatusVersion,
@@ -14877,9 +14880,23 @@ export function issueRoutes(
         }
       }
 
+      // The update rejects two assignees anyway; reject it before stopping the
+      // active run. A hand-off to a person that left the agent assignee set
+      // used to cancel the requesting run and then fail (8 of 124 reassignment
+      // cancellations in the PEN-1040 baseline week).
+      if (assigneeWillChange && nextAssigneeAgentId && nextAssigneeUserId) {
+        throw unprocessable("Issue can only have one assignee");
+      }
+
       // Only this request may finish a mutation that intentionally stops its
       // own run (for example handing work to a signoff reviewer).
       const issueMutationStopId = randomUUID();
+      // What happened to the outgoing run, recorded with the reassignment.
+      let reassignmentHandoff:
+        | "no_active_run" | "self_handoff" | "deferred_until_run_finishes"
+        | "returned_to_running_agent" | "cancelled_active_run" | "interrupted_by_board" | null =
+        assigneeWillChange ? (interruptedRunId ? "interrupted_by_board" : "no_active_run") : null;
+      let reassignmentActiveRunId: string | null = interruptedRunId;
       if (req.actor.source !== "mcp_oauth" && assigneeWillChange && existing.assigneeAgentId) {
         await stopRunnerGoalForOwnershipChange({
           companyId: existing.companyId,
@@ -14923,7 +14940,60 @@ export function issueRoutes(
             issueId: existing.id,
             assigneeAgentId: nextAssigneeAgentId,
           });
-        if (runToStopForReassignment && !isHumanSelfHandoff && !isAgentSelfHandoff) {
+        // Anyone else reassigning (board, manager, another run, stage routing
+        // on someone else's behalf) also lets the running run finish: the run
+        // keeps working, its later writes to this task get 403
+        // issue_handed_off, and the new assignee's wake waits in
+        // deferred_issue_execution until the run releases the task, so it is
+        // woken once. Unassigning or closing the task, native runs, and a
+        // board interrupt keep the immediate stop.
+        // The requesting run's own hand-off stays governed by the self hand-off
+        // rules above (and their kill switch).
+        const runToStopIsLegacyHolder =
+          runToStopForReassignment?.id !== req.actor.runId &&
+          runToStopForReassignment?.runtimeMode === "legacy" &&
+          runToStopForReassignment.status === "running" &&
+          runToStopForReassignment.companyId === existing.companyId &&
+          runToStopForReassignment.contextSnapshot?.issueId === existing.id;
+        const returnsToRunningAgent =
+          !isHumanSelfHandoff && !isAgentSelfHandoff && runToStopIsLegacyHolder &&
+          legacyReassignDeferEnabled() &&
+          runToStopForReassignment.agentId === nextAssigneeAgentId;
+        const isDeferredHandoff =
+          !isHumanSelfHandoff && !isAgentSelfHandoff && !returnsToRunningAgent &&
+          runToStopIsLegacyHolder &&
+          legacyReassignDeferEnabled() &&
+          (nextAssigneeAgentId !== null || nextAssigneeUserId !== null) &&
+          !(typeof updateFields.status === "string" && isClosedIssueStatus(updateFields.status)) &&
+          await recordLegacyAgentSelfHandoff(db, {
+            companyId: existing.companyId,
+            runId: runToStopForReassignment.id,
+            agentId: runToStopForReassignment.agentId,
+            issueId: existing.id,
+            assigneeAgentId: nextAssigneeAgentId,
+            assigneeUserId: nextAssigneeUserId,
+            mode: "deferred",
+            reason: reassignReason ?? null,
+          });
+        // Reassigned again while the run still works: the previous recipient's
+        // assignment wake is still waiting behind the run. It is obsolete now;
+        // left in place it would be promoted first, cancelled at dispatch, and
+        // strand the final assignee's wake. Its comment wakes are kept.
+        if (isDeferredHandoff && existing.assigneeAgentId !== runToStopForReassignment.agentId) {
+          await cancelSupersededAssignmentWakes(db, {
+            companyId: existing.companyId, agentId: existing.assigneeAgentId, issueId: existing.id,
+          });
+        }
+        if (runToStopForReassignment) {
+          reassignmentActiveRunId = runToStopForReassignment.id;
+          reassignmentHandoff = isHumanSelfHandoff || isAgentSelfHandoff
+            ? "self_handoff"
+            : returnsToRunningAgent
+              ? "returned_to_running_agent"
+              : isDeferredHandoff ? "deferred_until_run_finishes" : "cancelled_active_run";
+        }
+        if (runToStopForReassignment && !isHumanSelfHandoff && !isAgentSelfHandoff &&
+            !returnsToRunningAgent && !isDeferredHandoff) {
           const cancelled = await heartbeat.cancelRun(
             runToStopForReassignment.id,
             "Cancelled before issue reassignment",
@@ -14946,6 +15016,32 @@ export function issueRoutes(
           interruptedRunId = cancelled.id;
         }
       }
+
+      // Every assignee change records who it moved from/to, why, and what
+      // happened to the run that was working on it (PEN-1038).
+      const reassignmentDetails = assigneeWillChange
+        ? {
+            // Top-level copy for readers that look up reason keys directly
+            // (PEN-1040 dispatch_week.py).
+            ...(reassignReason ? { reassignReason } : {}),
+            reassignment: {
+              fromAgentId: existing.assigneeAgentId,
+              fromUserId: existing.assigneeUserId,
+              toAgentId: nextAssigneeAgentId,
+              toUserId: nextAssigneeUserId,
+              kind: transition.workflowControlledAssignment
+                ? "stage_routing"
+                : isAgentReturningIssueToCreator
+                  ? "return_to_creator"
+                  : req.actor.type === "agent" && req.actor.agentId === existing.assigneeAgentId
+                    ? "self_handoff"
+                    : "management",
+              reason: reassignReason ?? null,
+              handoff: reassignmentHandoff,
+              activeRunId: reassignmentActiveRunId,
+            },
+          }
+        : {};
 
       const terminalizingIssue =
         typeof updateFields.status === "string" &&
@@ -15119,6 +15215,7 @@ export function issueRoutes(
                 ? { resumeIntent: true, followUpRequested: true }
                 : {}),
               ...(interruptedRunId ? { interruptedRunId } : {}),
+              ...reassignmentDetails,
               _previous: Object.keys(changes).length > 0 ? previous : undefined,
             },
           },
@@ -15519,6 +15616,7 @@ export function issueRoutes(
             ...(interruptedRunId ? { interruptedRunId } : {}),
             ...(cancelledStatusRunId ? { cancelledStatusRunId } : {}),
             ...(workspaceChange ? { workspaceChange } : {}),
+            ...reassignmentDetails,
             _previous: hasFieldChanges ? previous : undefined,
             ...summarizeIssueReferenceActivityDetails(
               updateReferenceDiff
@@ -19365,7 +19463,10 @@ export function issueRoutes(
         currentIssue = txResult.issue;
         // Mirror the normal status-change audit trail: every other in_review -> done path
         // emits an `issue.updated` activity, so emit one here too for the auto-approval path.
-        if (issueBeforeCommentDecision.status !== currentIssue.status) {
+        const commentDecisionReassigned =
+          issueBeforeCommentDecision.assigneeAgentId !== currentIssue.assigneeAgentId ||
+          issueBeforeCommentDecision.assigneeUserId !== currentIssue.assigneeUserId;
+        if (issueBeforeCommentDecision.status !== currentIssue.status || commentDecisionReassigned) {
           await logActivity(db, {
             companyId: currentIssue.companyId,
             actorType: actor.actorType,
@@ -19380,6 +19481,22 @@ export function issueRoutes(
               status: currentIssue.status,
               identifier: currentIssue.identifier,
               source: "auto_approval_comment",
+              // The approval comment routes the task to the next stage; the
+              // previous run is not stopped here (PEN-1038).
+              ...(commentDecisionReassigned
+                ? {
+                    reassignment: {
+                      fromAgentId: issueBeforeCommentDecision.assigneeAgentId,
+                      fromUserId: issueBeforeCommentDecision.assigneeUserId,
+                      toAgentId: currentIssue.assigneeAgentId,
+                      toUserId: currentIssue.assigneeUserId,
+                      kind: "stage_routing",
+                      reason: "approval comment",
+                      handoff: "not_stopped",
+                      activeRunId: null,
+                    },
+                  }
+                : {}),
               _previous: { status: issueBeforeCommentDecision.status },
             },
           });

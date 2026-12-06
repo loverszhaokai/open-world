@@ -1,5 +1,5 @@
 import { and, eq, sql } from "drizzle-orm";
-import { heartbeatRuns, type Db } from "@paperclipai/db";
+import { agentWakeupRequests, heartbeatRuns, type Db } from "@paperclipai/db";
 import { forbidden } from "./errors.js";
 
 /**
@@ -15,11 +15,26 @@ export function legacyAgentSelfHandoffEnabled() {
   return process.env.PAPERCLIP_AGENT_SELF_HANDOFF_ENABLED !== "false";
 }
 
+/**
+ * A reassignment made by someone other than the running run (board, manager,
+ * another run) lets that run finish its turn too, with the same record and
+ * fence as a self hand-off (PEN-1038). Board users can still stop it at once
+ * with an interrupting comment.
+ */
+export function legacyReassignDeferEnabled() {
+  return process.env.PAPERCLIP_REASSIGN_DEFER_ENABLED !== "false";
+}
+
 export async function recordLegacyAgentSelfHandoff(db: Db, input: {
-  companyId: string; runId: string; agentId: string; issueId: string; assigneeAgentId: string;
+  companyId: string; runId: string; agentId: string; issueId: string;
+  assigneeAgentId: string | null; assigneeUserId?: string | null;
+  mode?: "self" | "deferred"; reason?: string | null;
 }): Promise<boolean> {
   const record = {
     issueId: input.issueId, fromAgentId: input.agentId, assigneeAgentId: input.assigneeAgentId,
+    ...(input.assigneeUserId ? { assigneeUserId: input.assigneeUserId } : {}),
+    mode: input.mode ?? "self",
+    ...(input.reason ? { reason: input.reason } : {}),
     recordedAt: new Date().toISOString(),
   };
   const updated = await db.update(heartbeatRuns)
@@ -31,6 +46,32 @@ export async function recordLegacyAgentSelfHandoff(db: Db, input: {
       sql`${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${input.issueId}`))
     .returning({ id: heartbeatRuns.id });
   return updated.length > 0;
+}
+
+/**
+ * When a task is reassigned again while the outgoing run still works, the
+ * previous recipient's assignment wake is still waiting behind that run. It is
+ * obsolete: promoted first, it would be cancelled at dispatch and strand the
+ * final assignee's wake. Comment-carrying wakes are kept.
+ */
+export async function cancelSupersededAssignmentWakes(db: Db, input: {
+  companyId: string; agentId: string; issueId: string;
+}): Promise<number> {
+  const now = new Date();
+  const cancelled = await db.update(agentWakeupRequests)
+    .set({ status: "cancelled", finishedAt: now, updatedAt: now,
+      error: "Superseded: the task was reassigned again before this wake could run" })
+    .where(and(
+      eq(agentWakeupRequests.companyId, input.companyId),
+      eq(agentWakeupRequests.agentId, input.agentId),
+      eq(agentWakeupRequests.status, "deferred_issue_execution"),
+      sql`${agentWakeupRequests.payload} ->> 'issueId' = ${input.issueId}`,
+      sql`${agentWakeupRequests.payload} #>> '{_paperclipWakeContext,wakeReason}' = 'issue_assigned'`,
+      sql`not coalesce(jsonb_typeof(${agentWakeupRequests.payload} #> '{_paperclipWakeContext,wakeCommentIds}') = 'array'
+        and ${agentWakeupRequests.payload} #> '{_paperclipWakeContext,wakeCommentIds}' <> '[]'::jsonb, false)`,
+    ))
+    .returning({ id: agentWakeupRequests.id });
+  return cancelled.length;
 }
 
 function handedOffToAnotherAgent(

@@ -2620,6 +2620,23 @@ export function createHeartbeatLifecycle(db: Db, dependencies: HeartbeatLifecycl
       return { outcome: "not_applicable" as const, queuedRun: null };
     }
 
+    // The task was handed to someone else while this run worked (PEN-1038).
+    // A prose-only retry for the former owner would take the execution lock
+    // ahead of the new assignee's deferred wake and then be cancelled, leaving
+    // that wake stranded.
+    const [currentIssue] = await db
+      .select({ assigneeAgentId: issues.assigneeAgentId })
+      .from(issues)
+      .where(and(eq(issues.companyId, run.companyId), eq(issues.id, issueId)));
+    if (currentIssue && currentIssue.assigneeAgentId !== run.agentId) {
+      await patchRunIssueCommentStatus(run.id, {
+        issueCommentStatus: "not_applicable",
+        issueCommentSatisfiedByCommentId: null,
+        issueCommentRetryQueuedAt: null,
+      });
+      return { outcome: "not_applicable" as const, queuedRun: null };
+    }
+
     if (
       readNonEmptyString(contextSnapshot.retryReason) ===
       "missing_issue_comment"

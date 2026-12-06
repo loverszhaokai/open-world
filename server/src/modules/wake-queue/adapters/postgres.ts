@@ -1156,7 +1156,13 @@ export function createPostgresWakeQueueAdapter(db: Db, deps: WakeQueuePostgresAd
           issueStatus: issueRow?.status ?? "",
           hasAssigneeUser: Boolean(issueRow?.assigneeUserId),
           assigneeAgentMatchesRunAgent: issueRow?.assigneeAgentId === run.agentId,
-          legacyExecutionNeedsReconciliation: await legacyExecutionNeedsReconciliationWithEvidence(tx as unknown as Db, run),
+          // Reconciliation stops the same owner from blindly replaying a
+          // failed turn. Once the task belongs to another agent (it was handed
+          // off while this run worked), no one owns that hold and the new
+          // assignee's wake would stay deferred forever (PEN-1038).
+          legacyExecutionNeedsReconciliation:
+            !(issueRow?.assigneeAgentId && issueRow.assigneeAgentId !== run.agentId) &&
+            await legacyExecutionNeedsReconciliationWithEvidence(tx as unknown as Db, run),
           // An operator stop never promotes old queued work by itself. The
           // next explicit wake adopts those messages atomically when it
           // queues a run.
