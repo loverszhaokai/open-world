@@ -2516,6 +2516,80 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
       expect(await unreadIds(companyId)).toEqual([resultIssueId]);
     });
 
+    it("③-D lights once when a run ends with only progress comments", async () => {
+      const companyId = randomUUID();
+      const agentId = randomUUID();
+      const progressOnlyIssueId = randomUUID();
+      const progressAndRoutineIssueId = randomUUID();
+      const progressAndResultIssueId = randomUUID();
+      const stillRunningIssueId = randomUUID();
+      const receiptIssueId = randomUUID();
+      const readAfterEndIssueId = randomUUID();
+      const readDuringRunIssueId = randomUUID();
+      const failedRunIssueId = randomUUID();
+      const retryingIssueId = randomUUID();
+      const ids = [
+        progressOnlyIssueId, progressAndRoutineIssueId, progressAndResultIssueId, stillRunningIssueId,
+        receiptIssueId, readAfterEndIssueId, readDuringRunIssueId, failedRunIssueId, retryingIssueId,
+      ];
+      await seedIssueCompany(db, companyId);
+      await seedCodexCoder(db, companyId, agentId);
+      await db.insert(issues).values(ids.map((id, index) => ({
+        id,
+        companyId,
+        title: `Missing result ${index}`,
+        status: "in_progress",
+        priority: "medium",
+        createdByUserId: userId,
+        assigneeAgentId: agentId,
+        createdAt: hourAgo(),
+      })));
+      const now = Date.now();
+      const startedAt = new Date(now - 30 * 60_000);
+      const progressAt = new Date(now - 20 * 60_000);
+      const laterAt = new Date(now - 15 * 60_000);
+      const finishedAt = new Date(now - 10 * 60_000);
+      const runIds = new Map(ids.map((issueId) => [issueId, randomUUID()]));
+      await db.insert(heartbeatRuns).values(ids.map((issueId) => {
+        const running = issueId === stillRunningIssueId;
+        return {
+          id: runIds.get(issueId)!,
+          companyId,
+          agentId,
+          issueId,
+          // A run waiting to retry has not ended its round, even if an attempt stamped finished_at.
+          status: running ? "running"
+            : issueId === failedRunIssueId ? "failed"
+            : issueId === retryingIssueId ? "scheduled_retry"
+            : "succeeded",
+          startedAt: running ? new Date(now - 5 * 60_000) : startedAt,
+          finishedAt: running ? null : finishedAt,
+        };
+      }));
+      const fromRun = (issueId: string, notifyKind: "result" | "progress" | "routine" | null, createdAt: Date) => ({
+        companyId, issueId, authorAgentId: agentId, createdByRunId: runIds.get(issueId)!,
+        body: "Update.", notifyKind, createdAt,
+      });
+      await db.insert(issueComments).values([
+        ...ids.map((issueId) => fromRun(issueId, "progress", issueId === stillRunningIssueId ? new Date(now - 60_000) : progressAt)),
+        fromRun(progressAndRoutineIssueId, "routine", laterAt),
+        fromRun(progressAndResultIssueId, "result", laterAt),
+        // A platform receipt from the same run is not the agent reporting a result.
+        { ...fromRun(receiptIssueId, null, laterAt), origin: "fast_response" as const },
+      ]);
+      await svc.markRead(companyId, readAfterEndIssueId, userId, new Date(now - 5 * 60_000));
+      // Read the progress comment mid-run; the run ending without a result is still news.
+      await svc.markRead(companyId, readDuringRunIssueId, userId, laterAt);
+
+      expect(await unreadIds(companyId)).toEqual([
+        progressOnlyIssueId, progressAndResultIssueId, receiptIssueId, readDuringRunIssueId, failedRunIssueId,
+      ].sort());
+
+      // Once read, the signal does not come back on its own.
+      await svc.markRead(companyId, progressOnlyIssueId, userId, new Date(now + 1000));
+      expect(await unreadIds(companyId)).not.toContain(progressOnlyIssueId);
+    });
+
     it("② brings a task you never touched into Mine when someone @mentions you", async () => {
       const companyId = randomUUID();
       const agentId = randomUUID();
