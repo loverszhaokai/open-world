@@ -827,6 +827,39 @@ describe("issue update comment wakeups", () => {
     );
   });
 
+  it.each(["post", "patch"] as const)("passes notifyKind through %s comments", async (method) => {
+    const existing = makeIssue({ assigneeAgentId: ASSIGNEE_AGENT_ID, assigneeUserId: null, status: "in_progress" });
+    mockIssueService.getById.mockResolvedValue(existing);
+    mockIssueService.update.mockResolvedValue({ ...existing });
+    mockIssueService.addComment.mockResolvedValue({
+      id: "comment-notify-kind", issueId: existing.id, companyId: existing.companyId, body: "Nothing new.",
+    });
+
+    const app = await createApp();
+    const res = method === "post"
+      ? await request(app).post(`/api/issues/${existing.id}/comments`).send({ body: "Nothing new.", notifyKind: "routine" })
+      : await request(app).patch(`/api/issues/${existing.id}`).send({ comment: "Nothing new.", notifyKind: "routine" });
+
+    expect(res.status).toBe(method === "post" ? 201 : 200);
+    expect(mockIssueService.addComment).toHaveBeenCalledWith(existing.id, "Nothing new.", expect.anything(),
+      expect.objectContaining({ notifyKind: "routine" }), expect.anything());
+    expect(mockIssueService.update.mock.calls.every(([, patch]) => !("notifyKind" in (patch ?? {})))).toBe(true);
+  });
+
+  it("rejects notifyKind without a comment and unknown kinds", async () => {
+    const existing = makeIssue({ assigneeAgentId: ASSIGNEE_AGENT_ID, assigneeUserId: null, status: "in_progress" });
+    mockIssueService.getById.mockResolvedValue(existing);
+    const app = await createApp();
+
+    const bare = await request(app).patch(`/api/issues/${existing.id}`).send({ status: "in_review", notifyKind: "result" });
+    expect(bare.status).toBe(400);
+    expect(bare.body.error).toBe("notifyKind requires a comment");
+    const unknown = await request(app).post(`/api/issues/${existing.id}/comments`).send({ body: "x", notifyKind: "fyi" });
+    expect(unknown.status).toBe(400);
+    expect(mockIssueService.update).not.toHaveBeenCalled();
+    expect(mockIssueService.addComment).not.toHaveBeenCalled();
+  });
+
   it("tags the wake when a board comment supersedes the last review interaction", async () => {
     const existing = makeIssue({
       assigneeAgentId: ASSIGNEE_AGENT_ID,

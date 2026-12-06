@@ -233,6 +233,13 @@ export type SummarySlotStatus = (typeof SUMMARY_SLOT_STATUSES)[number];
 export const ISSUE_COMMENT_AUTHOR_TYPES = ["user", "agent", "system"] as const;
 export type IssueCommentAuthorType = (typeof ISSUE_COMMENT_AUTHOR_TYPES)[number];
 
+/**
+ * How an agent comment should notify. `result` (and an unset kind) lights the
+ * inbox as before; `progress` and `routine` (no change, nothing new) do not.
+ */
+export const ISSUE_COMMENT_NOTIFY_KINDS = ["result", "progress", "routine"] as const;
+export type IssueCommentNotifyKind = (typeof ISSUE_COMMENT_NOTIFY_KINDS)[number];
+
 export const ISSUE_COMMENT_PRESENTATION_KINDS = ["message", "system_notice"] as const;
 export type IssueCommentPresentationKind = (typeof ISSUE_COMMENT_PRESENTATION_KINDS)[number];
 

@@ -2449,6 +2449,73 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
       expect(await unreadIds(companyId)).toEqual([commentIssueId]);
     });
 
+    it("③ agent progress and routine comments stay dark; result and unmarked light", async () => {
+      const companyId = randomUUID();
+      const agentId = randomUUID();
+      const kinds = ["result", null, "progress", "routine"] as const;
+      const kindIssueIds = kinds.map(() => randomUUID());
+      const humanRoutineIssueId = randomUUID();
+      const mentionRoutineIssueId = randomUUID();
+      const resultThenRoutineIssueId = randomUUID();
+      const ids = [...kindIssueIds, humanRoutineIssueId, mentionRoutineIssueId, resultThenRoutineIssueId];
+      await seedIssueCompany(db, companyId);
+      await seedCodexCoder(db, companyId, agentId);
+      await db.insert(issues).values(ids.map((id, index) => ({
+        id,
+        companyId,
+        title: `Notify kind ${index}`,
+        status: "in_progress",
+        priority: "medium",
+        createdByUserId: userId,
+        assigneeAgentId: agentId,
+        createdAt: hourAgo(),
+      })));
+      const now = Date.now();
+      await db.insert(issueComments).values([
+        ...kinds.map((notifyKind, index) => ({
+          companyId, issueId: kindIssueIds[index], authorAgentId: agentId, body: "Update.", notifyKind,
+        })),
+        // Human comments and @mentions are not governed by the agent's marker.
+        { companyId, issueId: humanRoutineIssueId, authorUserId: otherUserId, body: "FYI.", notifyKind: "routine" },
+        { companyId, issueId: mentionRoutineIssueId, authorAgentId: agentId, notifyKind: "routine",
+          body: `[@Board](user://${userId}) nothing new, but you asked to be told.` },
+        // A later routine check-in does not darken an unread result.
+        { companyId, issueId: resultThenRoutineIssueId, authorAgentId: agentId, body: "Done, see report.",
+          notifyKind: "result", createdAt: new Date(now - 10 * 60_000) },
+        { companyId, issueId: resultThenRoutineIssueId, authorAgentId: agentId, body: "No change.",
+          notifyKind: "routine", createdAt: new Date(now - 5 * 60_000) },
+      ]);
+
+      expect(await unreadIds(companyId)).toEqual([
+        kindIssueIds[0], kindIssueIds[1], humanRoutineIssueId, mentionRoutineIssueId, resultThenRoutineIssueId,
+      ].sort());
+    });
+
+    it("③ addComment persists notifyKind and a routine agent comment stays dark", async () => {
+      const companyId = randomUUID();
+      const agentId = randomUUID();
+      const routineIssueId = randomUUID();
+      const resultIssueId = randomUUID();
+      await seedIssueCompany(db, companyId);
+      await seedCodexCoder(db, companyId, agentId);
+      await db.insert(issues).values([routineIssueId, resultIssueId].map((id, index) => ({
+        id,
+        companyId,
+        title: `Persisted kind ${index}`,
+        status: "in_progress",
+        priority: "medium",
+        createdByUserId: userId,
+        assigneeAgentId: agentId,
+        createdAt: hourAgo(),
+      })));
+
+      const routine = await svc.addComment(routineIssueId, "Nothing new.", { agentId }, { notifyKind: "routine" });
+      const result = await svc.addComment(resultIssueId, "Done, see report.", { agentId }, { notifyKind: "result" });
+      expect(routine.notifyKind).toBe("routine");
+      expect(result.notifyKind).toBe("result");
+      expect(await unreadIds(companyId)).toEqual([resultIssueId]);
+    });
+
     it("② brings a task you never touched into Mine when someone @mentions you", async () => {
       const companyId = randomUUID();
       const agentId = randomUUID();

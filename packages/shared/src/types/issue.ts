@@ -3,6 +3,7 @@ import type { TaskWorkspaceIntent, TaskWorkspacePendingSelection } from "./task-
 import type { ExecutionProjection, ExecutionBlocker, TaskInterruptionPresentation } from "./execution-projection.js";
 import type {
   IssueCommentAuthorType,
+  IssueCommentNotifyKind,
   IssueCommentMetadataRowType,
   IssueCommentPresentationKind,
   IssueCommentPresentationTone,
@@ -1061,6 +1062,8 @@ export interface IssueComment {
   /** Server-generated receipt provenance; not writable by comment callers. */
   origin?: "comment" | "fast_response";
   fastResponseRequestId?: string | null;
+  /** Agent-declared notify intent; null/absent behaves like `result`. */
+  notifyKind?: IssueCommentNotifyKind | null;
   authorAgentId: string | null;
   authorUserId: string | null;
   /** Responsible user attribution. Legacy and plugin-provided comment values may omit it. */
