@@ -423,6 +423,29 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     expect(row?.status).toBe("blocked");
   });
 
+  it("keeps a system-blocked task blocked when an unrelated question is answered", async () => {
+    const { companyId, issueId, agentId } = await seedSourceQuestionFixture({});
+    const issue = { id: issueId, companyId };
+    const created = await interactionsSvc.create(issue, {
+      kind: "ask_user_questions",
+      idempotencyKey: "blocked:system",
+      continuationPolicy: "wake_assignee",
+      payload: { version: 1, questions: [{ id: "scope", prompt: "Which scope?", selectionMode: "single", options: [{ id: "phase-1", label: "Phase 1" }] }] },
+    }, { userId: "local-board" });
+    await db.update(issues).set({
+      status: "blocked",
+      assigneeAgentId: agentId,
+      unblockDescriptor: { owner: "board", action: "Model rejected by provider; pick another model" },
+    }).where(eq(issues.id, issueId));
+
+    await interactionsSvc.answerQuestions(issue, created.id, {
+      answers: [{ questionId: "scope", optionIds: ["phase-1"] }],
+    }, { userId: "local-board" });
+
+    const [row] = await db.select({ status: issues.status }).from(issues).where(eq(issues.id, issueId));
+    expect(row?.status).toBe("blocked");
+  });
+
   it("rejects canonical text and custom answers that violate constraints before resolution", async () => {
     const { companyId, issueId } = await seedSourceQuestionFixture({});
     const issue = { id: issueId, companyId };

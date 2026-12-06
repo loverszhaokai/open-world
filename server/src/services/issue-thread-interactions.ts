@@ -2216,6 +2216,15 @@ export function issueThreadInteractionService(
     resolvedInteractionId: string,
   ) {
     if (issue.status !== "blocked" || !issue.assigneeAgentId) return false;
+    // System-generated blocks (native provider rejection/overload, recovery)
+    // store a board-owned descriptor without `condition`; answering an
+    // unrelated card must not resume them onto a model already known to fail.
+    const descriptor = await tx
+      .select({ unblockDescriptor: issues.unblockDescriptor })
+      .from(issues)
+      .where(eq(issues.id, issue.id))
+      .then((rows) => rows[0]?.unblockDescriptor ?? null);
+    if (descriptor && descriptor.owner === "board" && !descriptor.condition) return false;
     const readiness = await issueService(db).getDependencyReadiness(issue.id, tx);
     if (readiness.unresolvedBlockerCount > 0) return false;
     const [otherPending, pendingApproval] = await Promise.all([
@@ -2229,6 +2238,8 @@ export function issueThreadInteractionService(
           activeIssueInteractionCondition(),
         ))
         .limit(1),
+      // Only `pending` holds the task; `revision_requested` intentionally
+      // resumes it so the agent can revise.
       tx.select({ id: approvals.id })
         .from(issueApprovals)
         .innerJoin(approvals, eq(issueApprovals.approvalId, approvals.id))
