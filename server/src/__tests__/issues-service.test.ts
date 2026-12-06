@@ -2205,7 +2205,7 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
     const now = Date.now();
     await db.insert(heartbeatRuns).values([
       { companyId, agentId, issueId: runningIssueId, status: "running", startedAt: new Date(now - 5 * 60_000) },
-      { companyId, agentId, issueId: queuedIssueId, status: "queued" },
+      { companyId, agentId, issueId: queuedIssueId, status: "queued", createdAt: new Date(now - 5 * 60_000) },
       {
         companyId,
         agentId,
@@ -2381,6 +2381,72 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
       ]);
 
       expect(await unreadIds(companyId)).toEqual([humanIssueId, mentionIssueId].sort());
+    });
+
+    it("② holds only agent comments posted since the live run started (#33)", async () => {
+      const companyId = randomUUID();
+      const agentId = randomUUID();
+      const earlierRoundIssueId = randomUUID();
+      const thisRoundIssueId = randomUUID();
+      const queuedIssueId = randomUUID();
+      const ids = [earlierRoundIssueId, thisRoundIssueId, queuedIssueId];
+      await seedIssueCompany(db, companyId);
+      await seedCodexCoder(db, companyId, agentId);
+      await db.insert(issues).values(ids.map((id, index) => ({
+        id,
+        companyId,
+        title: `Next round ${index}`,
+        status: "in_progress",
+        priority: "medium",
+        createdByUserId: userId,
+        assigneeAgentId: agentId,
+        createdAt: hourAgo(),
+      })));
+      const now = Date.now();
+      const runStart = new Date(now - 10 * 60_000);
+      // The previous round's result lit the task before the next round started.
+      await db.insert(issueComments).values([
+        { companyId, issueId: earlierRoundIssueId, authorAgentId: agentId, body: "Done, see report.",
+          createdAt: new Date(now - 20 * 60_000) },
+        { companyId, issueId: thisRoundIssueId, authorAgentId: agentId, body: "Picked this up.",
+          createdAt: new Date(now - 5 * 60_000) },
+        { companyId, issueId: queuedIssueId, authorAgentId: agentId, body: "Done, see report.",
+          createdAt: new Date(now - 20 * 60_000) },
+      ]);
+      expect(await unreadIds(companyId)).toEqual(ids.slice().sort());
+
+      await db.insert(heartbeatRuns).values([
+        { companyId, agentId, issueId: earlierRoundIssueId, status: "running", startedAt: runStart },
+        { companyId, agentId, issueId: thisRoundIssueId, status: "running", startedAt: runStart },
+        { companyId, agentId, issueId: queuedIssueId, status: "queued", createdAt: runStart },
+      ]);
+      expect(await unreadIds(companyId)).toEqual([earlierRoundIssueId, queuedIssueId].sort());
+    });
+
+    it("② never lights fast-response receipts", async () => {
+      const companyId = randomUUID();
+      const agentId = randomUUID();
+      const receiptIssueId = randomUUID();
+      const commentIssueId = randomUUID();
+      await seedIssueCompany(db, companyId);
+      await seedCodexCoder(db, companyId, agentId);
+      await db.insert(issues).values([receiptIssueId, commentIssueId].map((id, index) => ({
+        id,
+        companyId,
+        title: `Receipt ${index}`,
+        status: "in_progress",
+        priority: "medium",
+        createdByUserId: userId,
+        assigneeAgentId: agentId,
+        createdAt: hourAgo(),
+      })));
+      await db.insert(issueComments).values([
+        { companyId, issueId: receiptIssueId, authorAgentId: agentId, origin: "fast_response",
+          body: `Got it [@Board](user://${userId}), looking now.` },
+        { companyId, issueId: commentIssueId, authorAgentId: agentId, body: "Done, see report." },
+      ]);
+
+      expect(await unreadIds(companyId)).toEqual([commentIssueId]);
     });
 
     it("② brings a task you never touched into Mine when someone @mentions you", async () => {

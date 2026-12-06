@@ -142,6 +142,9 @@ describe("deriveIssueUserContext", () => {
     // A run older than the cap is treated as stuck and no longer holds unread.
     expect(deriveIssueUserContext(issue, "user-1", { ...stats, liveRunStartedAt: "2026-03-06T10:00:00.000Z" }, now)
       .isUnreadForMe).toBe(true);
+    // A comment from before the run started already lit the task and stays lit (#33).
+    expect(deriveIssueUserContext(issue, "user-1", { ...stats, liveRunStartedAt: "2026-03-06T13:01:00.000Z" }, now)
+      .isUnreadForMe).toBe(true);
   });
 
   it("keeps an explicit server unread result over the fallback", () => {
