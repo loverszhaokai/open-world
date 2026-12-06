@@ -5,8 +5,8 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage:
-  scripts/paperclip-issue-update.sh [--issue-id ID] [--status STATUS] [--comment TEXT] [--dry-run]
-  scripts/paperclip-issue-update.sh [--issue-id ID] --comment-only [--dry-run]
+  scripts/paperclip-issue-update.sh [--issue-id ID] [--status STATUS] [--comment TEXT] [--notify-kind KIND] [--dry-run]
+  scripts/paperclip-issue-update.sh [--issue-id ID] --comment-only [--notify-kind KIND] [--dry-run]
 
 Reads a multiline markdown comment from stdin when stdin is piped. This preserves
 newlines when building the JSON payload for PATCH /api/issues/{issueId}.
@@ -19,6 +19,11 @@ curl -d command for a short comment.
 Always quote the heredoc delimiter (<<'MD'). An unquoted <<MD, or body text in
 any double-quoted argument ("--comment \"...\"", python3 -c "...", node -e "...",
 curl -d "..."), lets bash run `backticks` and $(...) inside the text.
+
+--notify-kind result|progress|routine tags the comment so the inbox lights it
+only when it matters: result = conclusion, delivery, or something a person must
+handle; progress = started / still working; routine = nothing new, no change.
+Only result (or no tag) lights the inbox. It needs a comment.
 
 Examples:
   scripts/paperclip-issue-update.sh --issue-id "$PAPERCLIP_TASK_ID" --status in_progress <<'MD'
@@ -34,7 +39,7 @@ Examples:
   - Fixed the issue update helper
   MD
 
-  scripts/paperclip-issue-update.sh --issue-id "$PAPERCLIP_TASK_ID" --comment-only <<'MD'
+  scripts/paperclip-issue-update.sh --issue-id "$PAPERCLIP_TASK_ID" --comment-only --notify-kind progress <<'MD'
   Checked `git diff` on `PEN-123`; nothing else changed.
   MD
 EOF
@@ -51,6 +56,7 @@ issue_id="${PAPERCLIP_TASK_ID:-}"
 status=""
 comment_arg=""
 comment_only=0
+notify_kind=""
 dry_run=0
 
 while [[ $# -gt 0 ]]; do
@@ -70,6 +76,10 @@ while [[ $# -gt 0 ]]; do
     --comment-only)
       comment_only=1
       shift
+      ;;
+    --notify-kind)
+      notify_kind="${2:-}"
+      shift 2
       ;;
     --dry-run)
       dry_run=1
@@ -101,6 +111,18 @@ fi
 
 require_command jq
 
+case "$notify_kind" in
+  ""|result|progress|routine) ;;
+  *)
+    printf -- '--notify-kind must be result, progress or routine (got %s).\n' "$notify_kind" >&2
+    exit 1
+    ;;
+esac
+if [[ -n "$notify_kind" && -z "$comment" ]]; then
+  printf -- '--notify-kind needs a comment.\n' >&2
+  exit 1
+fi
+
 if [[ "$comment_only" == "1" ]]; then
   if [[ -n "$status" ]]; then
     printf -- '--comment-only cannot be combined with --status.\n' >&2
@@ -112,7 +134,10 @@ if [[ "$comment_only" == "1" ]]; then
   fi
   method=POST
   url_path="/api/issues/$issue_id/comments"
-  payload="$(jq -nc --arg body "$comment" '{body: $body}')"
+  payload="$(
+    jq -nc --arg body "$comment" --arg notifyKind "$notify_kind" \
+      '{body: $body} + (if $notifyKind == "" then {} else {notifyKind: $notifyKind} end)'
+  )"
 else
   method=PATCH
   url_path="/api/issues/$issue_id"
@@ -120,9 +145,11 @@ else
     jq -nc \
       --arg status "$status" \
       --arg comment "$comment" \
+      --arg notifyKind "$notify_kind" \
       '
         (if $status == "" then {} else {status: $status} end) +
-        (if $comment == "" then {} else {comment: $comment} end)
+        (if $comment == "" then {} else {comment: $comment} end) +
+        (if $notifyKind == "" then {} else {notifyKind: $notifyKind} end)
       '
   )"
 fi

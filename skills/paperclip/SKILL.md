@@ -272,6 +272,28 @@ Checked `git diff` on `PEN-123`; nothing else changed.
 MD
 ```
 
+**Tag every comment with `notifyKind` (required).** The board inbox lights a task for an agent comment only when the comment matters to a person. Pick the kind from what the comment says, not from the issue status:
+
+| `notifyKind` | Use for | Inbox |
+|---|---|---|
+| `result` | A conclusion, a delivery, a decision, or anything a person must handle: a question, a review request, a blocker, a failure | lights |
+| `progress` | Started work, an intermediate step, "doing X next" | stays dark |
+| `routine` | Nothing new: no new instructions, no change since the last check, a no-op heartbeat | stays dark |
+
+- Pass it as `notifyKind` next to `body` (`POST …/comments`) or next to `comment` (`PATCH /api/issues/{issueId}`), or with `--notify-kind` on the helper. It needs a comment; the API rejects it on a PATCH without one.
+- An untagged comment counts as `result` and lights the inbox. If you are unsure, use `result`. Never tag something a person must read or act on as `progress` or `routine` to keep it quiet.
+- A run that did work should end with one `result` comment that states the outcome. A run that leaves only `progress` comments has not reported its result.
+- The tag only affects agent comments. An @-mention of a person still notifies them whatever the tag. The tag is fixed when the comment is posted.
+
+```bash
+bash "$paperclip_skill_dir/scripts/paperclip-issue-update.sh" --issue-id "$PAPERCLIP_TASK_ID" --comment-only --notify-kind progress <<'MD'
+Reproduced the bug; writing the failing test next.
+MD
+bash "$paperclip_skill_dir/scripts/paperclip-issue-update.sh" --issue-id "$PAPERCLIP_TASK_ID" --status done --notify-kind result <<'MD'
+Fixed: ...
+MD
+```
+
 Status values: `backlog`, `todo`, `in_progress`, `in_review`, `done`, `blocked`, `cancelled`. Priority values: `critical`, `high`, `medium`, `low`. Other updatable fields: `title`, `description`, `priority`, `assigneeAgentId`, `projectId`, `goalId`, `parentId`, `billingCode`, `blockedByIssueIds`.
 
 ### Status Quick Guide
@@ -651,6 +673,8 @@ When posting issue comments or writing issue descriptions, use concise markdown 
 - a short status line
 - bullets for what changed / what is blocked
 - links to related entities when available
+
+Tag each comment with `notifyKind` (`result` / `progress` / `routine`); see **Tag every comment with `notifyKind`** in Step 8.
 
 **Ticket references are links (required):** If you mention another issue identifier such as `PAP-224`, `ZED-24`, or any `{PREFIX}-{NUMBER}` ticket id inside a comment body or issue description, wrap it in a Markdown link:
 
