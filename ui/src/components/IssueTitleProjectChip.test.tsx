@@ -119,4 +119,17 @@ describe("IssueTitleProjectChip", () => {
     act(() => option("No project")!.click());
     expect(onChange).not.toHaveBeenCalled();
   });
+  it("allows retrying the same project with subtasks and resets the checkbox on reopen", () => {
+    const onChange = vi.fn();
+    act(() => root.render(<IssueTitleProjectChip projectId="project-alpha" project={projects[0]!} projects={projects} hasSubtasks onChange={onChange} />));
+    act(() => chip(container).click());
+    const checkbox = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(checkbox.checked).toBe(false);
+    act(() => checkbox.click());
+    act(() => option("Alpha")!.click());
+    expect(onChange).toHaveBeenLastCalledWith("project-alpha", true);
+    act(() => chip(container).click());
+    expect(document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false);
+  });
+
 });

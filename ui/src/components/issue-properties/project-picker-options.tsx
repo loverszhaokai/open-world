@@ -16,12 +16,15 @@ export function ProjectPickerOptions({
   selectedProjectId,
   onSelect,
   autoFocus = true,
+  hasSubtasks = false,
 }: {
   projects: Project[];
   selectedProjectId: string | null;
-  onSelect: (projectId: string | null) => void;
+  onSelect: (projectId: string | null, includeSubtasks?: boolean) => void;
   autoFocus?: boolean;
+  hasSubtasks?: boolean;
 }) {
+  const [includeSubtasks, setIncludeSubtasks] = useState(false);
   const [search, setSearch] = useState("");
   const recentProjectIds = useMemo(() => getRecentProjectIds(), []);
   const options = orderItemsBySelectedAndRecent(
@@ -41,6 +44,12 @@ export function ProjectPickerOptions({
 
   return (
     <>
+      {hasSubtasks && (
+        <label className="flex items-center gap-2 px-2 py-1.5 text-xs">
+          <input type="checkbox" checked={includeSubtasks} onChange={(event) => setIncludeSubtasks(event.target.checked)} />
+          Also update all subtasks (including nested tasks)
+        </label>
+      )}
       <input
         className="w-full px-2 py-1.5 text-xs bg-transparent outline-none border-b border-border mb-1 placeholder:text-muted-foreground/50"
         placeholder="Search projects..."
@@ -59,7 +68,11 @@ export function ProjectPickerOptions({
                 "flex items-center gap-2 w-full px-2 py-1.5 text-xs rounded hover:bg-accent/50 whitespace-nowrap",
                 option.id === (selectedProjectId ?? "") && "bg-accent",
               )}
-              onClick={() => onSelect(option.kind === "project" ? option.project.id : null)}
+              onClick={() => {
+                const projectId = option.kind === "project" ? option.project.id : null;
+                if (hasSubtasks && includeSubtasks) onSelect(projectId, true);
+                else onSelect(projectId);
+              }}
             >
               {option.kind === "project" ? (
                 <ProjectTile

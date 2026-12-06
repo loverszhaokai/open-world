@@ -125,6 +125,14 @@ from the visible filter chips. Matching tasks are fetched and paginated from the
 server; label/project filtering does not depend on which tasks were already loaded.
 Existing visibility, search, and other filters still apply.
 
+When changing a task’s project from its header or properties panel, tasks with
+subtasks offer an unchecked **Also update all subtasks (including nested tasks)**
+option. Selecting it updates readable descendants, including completed and
+automated tasks, through the normal permission-checked task API. Clearing the
+project works the same way. Updates are sequential; a failure reports partial
+progress and the failed task, and selecting the project again retries the
+remaining changes. Without the checkbox, only the selected task changes.
+
 ### Task collection creation filters
 
 Tasks and project lists hide agent-created and system-created tasks by default.

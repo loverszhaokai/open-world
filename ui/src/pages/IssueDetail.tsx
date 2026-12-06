@@ -1,3 +1,4 @@
+import { updateIssueWithSubtaskProjects } from "../lib/update-issue-project";
 import { IssueLabelChips } from "../components/IssueLabelChips";
 import { useTaskRetry } from "../hooks/useTaskRetry";
 import { grokBotApi } from "@/api/grokBot";
@@ -4422,7 +4423,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
 
   const updateIssue = useMutation({
     mutationFn: (data: Record<string, unknown>) =>
-      issuesApi.update(issueId!, data),
+      updateIssueWithSubtaskProjects(issue!, data),
     onMutate: async (data) => {
       await queryClient.cancelQueries({
         queryKey: queryKeys.issues.detail(issueId!),
@@ -4494,7 +4495,10 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         tone: "error",
       });
     },
-    onSettled: () => {
+    onSettled: (_result, _error, data) => {
+      if (data.includeSubtasks) {
+        void queryClient.invalidateQueries({ queryKey: ["issues"] });
+      }
       queryClient.invalidateQueries({
         queryKey: queryKeys.issues.detail(issueId!),
       });
@@ -7584,10 +7588,12 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         {issueArtifactChips}
 
         <IssueTitleProjectChip
+          key={issue.id}
           projectId={issue.projectId ?? null}
           project={resolvedProject ?? issue.project ?? null}
           projects={orderedProjects}
-          onChange={(projectId) => updateIssue.mutate({ projectId })}
+          hasSubtasks={childIssues.length > 0}
+          onChange={(projectId, includeSubtasks) => updateIssue.mutate({ projectId, ...(includeSubtasks ? { includeSubtasks: true } : {}) })}
         />
 
         <IssueAttributionByline
