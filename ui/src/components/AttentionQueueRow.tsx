@@ -49,6 +49,7 @@ import {
 } from "./ui/dropdown-menu";
 import { AttentionInteractionResolver } from "./AttentionInteractionResolver";
 import { DecisionResolver } from "./DecisionResolver";
+import { DeliveryReviewActions } from "./DeliveryReviewActions";
 import { StalledReviewActions } from "./StalledReviewActions";
 import { readIssueReviewPolicyMetadata } from "../lib/review-policy";
 
@@ -280,6 +281,25 @@ export const AttentionQueueRow = memo(function AttentionQueueRow({
                 title="Open downstream tasks waiting on this decision"
               >
                 Blocks {item.blockedWorkCount} {item.blockedWorkCount === 1 ? "task" : "tasks"}
+              </span>
+            </>
+          )}
+          {item.detail?.kind === "delivery" && item.detail.overdue && (
+            <>
+              <EyebrowSeparator />
+              <span className="text-(length:--text-nano) font-medium text-amber-700 dark:text-amber-400">
+                超 24h 未验收
+              </span>
+            </>
+          )}
+          {item.detail?.kind === "delivery" && item.detail.missing.length > 0 && (
+            <>
+              <EyebrowSeparator />
+              <span
+                className="text-(length:--text-nano) font-medium text-destructive"
+                data-attention-delivery-missing={item.detail.missing.join(",")}
+              >
+                缺交付摘要
               </span>
             </>
           )}
@@ -812,6 +832,18 @@ function InlineResolver({
 
   if (item.sourceKind === "join_request") {
     return <JoinRequestResolver item={item} companyId={companyId} toggle={toggle} />;
+  }
+
+  if (item.sourceKind === "review" && item.detail?.kind === "delivery") {
+    return (
+      <DeliveryReviewActions
+        issueId={item.subject.id}
+        companyId={companyId}
+        detail={item.detail}
+        agentMap={agentMap}
+        footerSlot={toggle}
+      />
+    );
   }
 
   if (item.sourceKind === "review") {

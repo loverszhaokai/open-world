@@ -184,7 +184,37 @@ export type AttentionItemDetail =
       kind: "generic";
       summaryExcerpt: string | null;
       images: AttentionDetailImage[];
-    };
+    }
+  | AttentionDeliveryDetail;
+
+export type AttentionDeliverySummaryPart = "conclusion" | "numbers" | "document";
+
+/**
+ * Delivery card (PEN-1076): an agent-owned `in_review` issue, summarised from
+ * the assignee's latest comment and the issue's latest document. Parts that
+ * could not be found are listed in `missing`; they never block the status change.
+ */
+export interface AttentionDeliveryDetail {
+  kind: "delivery";
+  /** Up to three plain-text conclusion lines. */
+  conclusionLines: string[];
+  /** Up to three lines that carry the key numbers. */
+  keyNumbers: string[];
+  document: { key: string; title: string | null; href: string } | null;
+  missing: AttentionDeliverySummaryPart[];
+  deliveredByAgentId: string | null;
+  deliveredByAgentName: string | null;
+  /** Current execution-policy reviewer when it is an agent; board cannot approve over it. */
+  reviewerAgentId: string | null;
+  reviewerAgentName: string | null;
+  /** When the issue entered `in_review` (falls back to `updatedAt`). */
+  inReviewSince: string;
+  /** Last time the delivery was handled: entering review or a later board comment. */
+  waitingSince: string;
+  /** Waiting for more than 24h — pinned to the top of the desk instead of aging out. */
+  overdue: boolean;
+  images: AttentionDetailImage[];
+}
 
 /**
  * Who may resolve an issue-thread interaction, as the server evaluated it

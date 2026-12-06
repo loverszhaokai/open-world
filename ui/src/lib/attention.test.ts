@@ -177,6 +177,44 @@ describe("buildDeskShelves", () => {
   it("returns no shelves for an empty desk", () => {
     expect(buildDeskShelves([], NOW)).toEqual([]);
   });
+
+  it("pins overdue agent deliveries above every other shelf, oldest wait first (PEN-1076)", () => {
+    const delivery = (id: string, waitingSince: string, overdue: boolean, decideBy: string | null = null) => buildItem({
+      id,
+      sourceKind: "review",
+      createdAt: waitingSince,
+      decideBy,
+      detail: {
+        kind: "delivery",
+        conclusionLines: [],
+        keyNumbers: [],
+        document: null,
+        missing: ["conclusion", "numbers", "document"],
+        deliveredByAgentId: null,
+        deliveredByAgentName: null,
+        reviewerAgentId: null,
+        reviewerAgentName: null,
+        inReviewSince: waitingSince,
+        waitingSince,
+        overdue,
+        images: [],
+      },
+    });
+    const items = [
+      buildItem({ id: "due", decideBy: "today", createdAt: todayIso }),
+      delivery("late-2d", "2026-07-07T09:00:00Z", true),
+      delivery("late-8d", earlierIso, true, "today"),
+      delivery("fresh", todayIso, false),
+      buildItem({ id: "old", createdAt: earlierIso }),
+    ];
+    const shelves = buildDeskShelves(items, NOW);
+    expect(shelves.map((s) => s.key)).toEqual(["desk:overdue-delivery", "desk:decide-now", "desk:new-today", "desk:earlier"]);
+    expect(shelves[0]!.label).toBe("超 24h 未验收");
+    expect(shelves[0]!.items.map((i) => i.id)).toEqual(["late-8d", "late-2d"]);
+    expect(shelves[1]!.items.map((i) => i.id)).toEqual(["due"]);
+    expect(shelves[2]!.items.map((i) => i.id)).toEqual(["fresh"]);
+    expect(shelves.reduce((n, s) => n + s.items.length, 0)).toBe(items.length);
+  });
 });
 
 describe("attentionIsNewToday", () => {
