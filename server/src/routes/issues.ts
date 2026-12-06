@@ -2474,6 +2474,8 @@ async function queueResolvedInteractionContinuationWakeup(input: {
   workspaceRefreshReason?: string | null;
   newlyResolvedItemIds?: string[];
   idempotencyKey?: string | null;
+  /** The resolution moved a blocked task back to todo; its owner must resume. */
+  resumedFromBlocked?: boolean;
 }) {
   if (!input.issue.assigneeAgentId || isClosedIssueStatus(input.issue.status))
     return;
@@ -2512,6 +2514,7 @@ async function queueResolvedInteractionContinuationWakeup(input: {
         return false;
       }));
   const continuationPolicyAllowsWake =
+    input.resumedFromBlocked === true ||
     input.interaction.continuationPolicy === "wake_assignee" ||
     (input.interaction.continuationPolicy === "wake_assignee_on_accept" &&
       // Question interactions resolve as `answered`, not `accepted`. An
@@ -17856,6 +17859,8 @@ export function issueRoutes(
         workspaceRefreshReason: acceptedPlanConfirmation
           ? "accepted_plan_confirmation"
           : null,
+        resumedFromBlocked:
+          issue.status === "blocked" && continuationIssue?.status === "todo",
       });
 
       res.json(continuationInteraction);

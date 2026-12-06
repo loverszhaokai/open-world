@@ -207,7 +207,7 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
   }
 
   async function seedSourceQuestionFixture(contextSnapshot: Record<string, unknown>) {
-    const { companyId, issueId } = await seedConfirmationIssue("Source question race");
+    const { companyId, goalId, issueId } = await seedConfirmationIssue("Source question race");
     const agentId = randomUUID();
     const runId = randomUUID();
     await db.insert(agents).values(activeCodexAgentRow(agentId, companyId, "Questioner", "engineer"));
@@ -221,7 +221,7 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       startedAt: new Date("2026-07-25T12:00:01.000Z"),
       contextSnapshot: { issueId, ...contextSnapshot },
     });
-    return { companyId, issueId, agentId, runId };
+    return { companyId, goalId, issueId, agentId, runId };
   }
 
   function questionCreateInput(sourceRunId: string) {
@@ -322,6 +322,72 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       answers: [{ questionId: "scope", optionIds: ["phase-1"] }], note: "wait for me",
     }, { userId: "local-board" })).rejects.toMatchObject({ status: 422, details: { code: "question_note_unsupported" } });
     expect(await interactionsSvc.getForIssue(issue, live.id)).toMatchObject({ status: "pending" });
+  });
+
+  it("returns a blocked task to todo when its question is answered", async () => {
+    const { companyId, issueId, agentId } = await seedSourceQuestionFixture({});
+    const issue = { id: issueId, companyId };
+    const created = await interactionsSvc.create(issue, {
+      kind: "ask_user_questions",
+      idempotencyKey: "blocked:resume",
+      continuationPolicy: "wake_assignee",
+      payload: { version: 1, questions: [{ id: "scope", prompt: "Which scope?", selectionMode: "single", options: [{ id: "phase-1", label: "Phase 1" }] }] },
+    }, { userId: "local-board" });
+    await db.update(issues).set({
+      status: "blocked",
+      assigneeAgentId: agentId,
+      unblockDescriptor: { owner: { agentId }, action: "Answer the scope question", condition: "Scope chosen" },
+    }).where(eq(issues.id, issueId));
+
+    await interactionsSvc.answerQuestions(issue, created.id, {
+      answers: [{ questionId: "scope", optionIds: ["phase-1"] }],
+    }, { userId: "local-board" });
+
+    const [row] = await db.select().from(issues).where(eq(issues.id, issueId));
+    expect(row).toMatchObject({ status: "todo", assigneeAgentId: agentId, unblockDescriptor: null });
+    const activity = await db.select().from(activityLog).where(eq(activityLog.entityId, issueId));
+    expect(activity.map((entry) => entry.action)).toContain("issue.blocked_resumed_by_interaction");
+  });
+
+  it("returns a blocked task to todo when its confirmation is accepted", async () => {
+    const { companyId, goalId, issueId, agentId } = await seedSourceQuestionFixture({});
+    const created = await interactionsSvc.create({ id: issueId, companyId }, {
+      kind: "request_confirmation",
+      continuationPolicy: "none",
+      payload: { version: 1, prompt: "Grant the export?" },
+    }, { agentId });
+    await db.update(issues).set({ status: "blocked", assigneeAgentId: agentId }).where(eq(issues.id, issueId));
+
+    const accepted = await interactionsSvc.acceptInteraction(acceptIssueScope(issueId, companyId, goalId), created.id, {}, {
+      userId: "local-board",
+    });
+
+    expect(accepted.continuationIssue).toMatchObject({ id: issueId, status: "todo", assigneeAgentId: agentId });
+    const [row] = await db.select({ status: issues.status }).from(issues).where(eq(issues.id, issueId));
+    expect(row?.status).toBe("todo");
+  });
+
+  it("keeps a task blocked when an unresolved blocker issue still holds it", async () => {
+    const { companyId, issueId, agentId } = await seedSourceQuestionFixture({});
+    const blockerId = randomUUID();
+    const [source] = await db.select({ goalId: issues.goalId }).from(issues).where(eq(issues.id, issueId));
+    await db.insert(issues).values({ ...parentIssueRow(blockerId, companyId, source!.goalId!), title: "Open blocker", status: "todo" });
+    await db.insert(issueRelations).values({ companyId, issueId: blockerId, relatedIssueId: issueId, type: "blocks" });
+    const issue = { id: issueId, companyId };
+    const created = await interactionsSvc.create(issue, {
+      kind: "ask_user_questions",
+      idempotencyKey: "blocked:held",
+      continuationPolicy: "wake_assignee",
+      payload: { version: 1, questions: [{ id: "scope", prompt: "Which scope?", selectionMode: "single", options: [{ id: "phase-1", label: "Phase 1" }] }] },
+    }, { userId: "local-board" });
+    await db.update(issues).set({ status: "blocked", assigneeAgentId: agentId }).where(eq(issues.id, issueId));
+
+    await interactionsSvc.answerQuestions(issue, created.id, {
+      answers: [{ questionId: "scope", optionIds: ["phase-1"] }],
+    }, { userId: "local-board" });
+
+    const [row] = await db.select({ status: issues.status }).from(issues).where(eq(issues.id, issueId));
+    expect(row?.status).toBe("blocked");
   });
 
   it("rejects canonical text and custom answers that violate constraints before resolution", async () => {

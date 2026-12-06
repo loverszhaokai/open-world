@@ -300,7 +300,7 @@ describe("issue dependency wakeups in issue routes", () => {
       .send({
         status: "blocked",
         blockedByIssueIds: [childIssueId],
-        unblockDescriptor: { owner: "board", action: "Review the restored dependency" },
+        unblockDescriptor: { owner: "board", action: "Review the restored dependency", condition: "Dependency review recorded" },
       });
 
     expect(res.status).toBe(200);
@@ -647,7 +647,7 @@ describe("issue dependency wakeups in issue routes", () => {
       .send({
         status: "blocked",
         blockedByIssueIds: [childIssueId],
-        unblockDescriptor: { owner: "board", action: "Review the restored dependency" },
+        unblockDescriptor: { owner: "board", action: "Review the restored dependency", condition: "Dependency review recorded" },
       });
 
     expect(res.status).toBe(200);
