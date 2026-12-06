@@ -530,10 +530,12 @@ export function IssueFiltersPopover({
                 {enableAgentCreatedVisibilityFilter ? (
                   <label className="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1 hover:bg-accent/50">
                     <Checkbox
-                      checked={state.showAgentCreatedTasks}
-                      onCheckedChange={(checked) => onChange({ showAgentCreatedTasks: checked === true })}
+                      checked={defaultShowAgentCreatedTasks ? !state.showAgentCreatedTasks : state.showAgentCreatedTasks}
+                      onCheckedChange={(checked) => onChange({
+                        showAgentCreatedTasks: defaultShowAgentCreatedTasks ? checked !== true : checked === true,
+                      })}
                     />
-                    <span className="text-sm">show agent-created tasks</span>
+                    <span className="text-sm">{defaultShowAgentCreatedTasks ? "Hide agent-created tasks" : "show agent-created tasks"}</span>
                   </label>
                 ) : null}
               </div>

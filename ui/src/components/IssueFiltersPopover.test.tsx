@@ -29,7 +29,9 @@ vi.mock("@/components/ui/button", () => ({
 }));
 
 vi.mock("@/components/ui/checkbox", () => ({
-  Checkbox: ({ checked }: { checked?: boolean }) => <input type="checkbox" checked={checked} readOnly />,
+  Checkbox: ({ checked, onCheckedChange }: { checked?: boolean; onCheckedChange?: (checked: boolean) => void }) => (
+    <input type="checkbox" checked={checked ?? false} onChange={(event) => onCheckedChange?.(event.target.checked)} />
+  ),
 }));
 
 vi.mock("./StatusIcon", () => ({
@@ -89,6 +91,40 @@ describe("IssueFiltersPopover", () => {
     const creationToggle = Array.from(popoverContent?.querySelectorAll("label") ?? []).find((label) => label.textContent?.includes("show agent-created tasks"));
     expect(creationToggle?.textContent).toBe("show agent-created tasks");
     expect(creationToggle?.querySelector("input")?.checked).toBe(false);
+  });
+
+  it.each(["legacy", "streamlined"] as const)("shows the project visibility filter as checked in %s and clears it to the page default", (presentation) => {
+    const root = createRoot(container);
+    const onChange = vi.fn();
+    const render = (showAgentCreatedTasks: boolean) => act(() => {
+      root.render(
+        <IssueFiltersPopover
+          presentation={presentation}
+          state={{ ...defaultIssueFilterState, showAgentCreatedTasks }}
+          onChange={onChange}
+          activeFilterCount={showAgentCreatedTasks ? 0 : 1}
+          enableAgentCreatedVisibilityFilter
+          defaultShowAgentCreatedTasks
+        />,
+      );
+    });
+    render(false);
+    const getToggle = () => Array.from(container.querySelectorAll("label"))
+      .find((label) => label.textContent === "Hide agent-created tasks")?.querySelector("input");
+    expect(getToggle()?.checked).toBe(true);
+    act(() => getToggle()?.click());
+    expect(onChange).toHaveBeenLastCalledWith({ showAgentCreatedTasks: true });
+
+    const clear = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "Clear");
+    act(() => clear?.click());
+    expect(onChange).toHaveBeenLastCalledWith({ ...defaultIssueFilterState, showAgentCreatedTasks: true });
+
+    render(true);
+    expect(getToggle()?.checked).toBe(false);
+    expect(Array.from(container.querySelectorAll("button")).some((button) => button.textContent === "Clear")).toBe(false);
+    act(() => getToggle()?.click());
+    expect(onChange).toHaveBeenLastCalledWith({ showAgentCreatedTasks: false });
+    act(() => root.unmount());
   });
 
   it("searches long option lists while the popover remains the only scroll owner", () => {
