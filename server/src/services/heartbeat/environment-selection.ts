@@ -491,7 +491,11 @@ export async function selectHeartbeatEnvironment(db: Db, input: HeartbeatEnviron
     && requestedShouldReuseExisting && requestedExecutionWorkspaceMode === "isolated_workspace"
     && !workspaceProjectContext?.hasWorkspace && !issueRef.projectWorkspaceId
     && configuredWorkspaceStrategies.every((value) => Object.keys(parseObject(value)).length === 0)
-    && await isRetainedIsolatedTaskDirectory({ workspace: reusableExistingExecutionWorkspace, companyId: agent.companyId, issueId: issueRef.id });
+    && await isRetainedIsolatedTaskDirectory({ workspace: reusableExistingExecutionWorkspace, companyId: agent.companyId, issueId: issueRef.id,
+      // A subtask created under a fresh-attempt parent inherits the parent's
+      // directory (sourceIssueId = parent) but never the parent's override.
+      ancestorIssueIds: reusableExistingExecutionWorkspace?.sourceIssueId && reusableExistingExecutionWorkspace.sourceIssueId !== issueRef.id
+        ? await loadIssueAncestorIds(db, agent.companyId, issueRef.id) : [] });
   return {
     persistedRunnerProfile,
     persistedNativeExecutionInput,
@@ -516,4 +520,19 @@ export async function selectHeartbeatEnvironment(db: Db, input: HeartbeatEnviron
     useIsolatedTaskDirectory,
     reuseIsolatedTaskDirectory,
   };
+}
+
+const MAX_ISSUE_ANCESTOR_DEPTH = 32;
+
+async function loadIssueAncestorIds(db: Db, companyId: string, issueId: string): Promise<string[]> {
+  const ancestors: string[] = [];
+  let currentId: string | null = issueId;
+  while (currentId && ancestors.length < MAX_ISSUE_ANCESTOR_DEPTH) {
+    const [row] = await db.select({ parentId: issues.parentId }).from(issues)
+      .where(and(eq(issues.id, currentId), eq(issues.companyId, companyId)));
+    currentId = row?.parentId ?? null;
+    if (!currentId || currentId === issueId || ancestors.includes(currentId)) break;
+    ancestors.push(currentId);
+  }
+  return ancestors;
 }

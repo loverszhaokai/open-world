@@ -23,8 +23,9 @@ export function shouldUseIsolatedTaskDirectory(input: {
 
 /**
  * A later turn reusing a task directory that Paperclip created for this task
- * (for example by a fresh attempt). It has no Git base, so an implicit
- * isolated-mode default must not turn it into a git_worktree request.
+ * (for example by a fresh attempt), or that a subtask inherited from one of its
+ * ancestors. It has no Git base, so an implicit isolated-mode default must not
+ * turn it into a git_worktree request.
  */
 export async function isRetainedIsolatedTaskDirectory(input: {
   workspace: {
@@ -33,9 +34,13 @@ export async function isRetainedIsolatedTaskDirectory(input: {
   } | null;
   companyId: string;
   issueId: string;
+  /** Same-company parent chain of issueId; a subtask may reuse an ancestor's directory. */
+  ancestorIssueIds?: readonly string[];
 }): Promise<boolean> {
   const workspace = input.workspace;
-  if (!workspace?.cwd || workspace.companyId !== input.companyId || workspace.sourceIssueId !== input.issueId
+  const ownerIssueId = workspace?.sourceIssueId ?? null;
+  if (!workspace?.cwd || workspace.companyId !== input.companyId || !ownerIssueId
+    || (ownerIssueId !== input.issueId && !(input.ancestorIssueIds ?? []).includes(ownerIssueId))
     || workspace.mode !== "isolated_workspace" || workspace.strategyType !== "project_primary"
     || workspace.providerType !== "local_fs" || workspace.repoUrl || workspace.branchName || workspace.projectWorkspaceId) {
     return false;
@@ -43,8 +48,8 @@ export async function isRetainedIsolatedTaskDirectory(input: {
   const root = await realpath(resolvePaperclipInstanceRoot()).catch(() => null);
   if (!root) return false;
   const cwd = path.resolve(workspace.cwd);
-  if (cwd === path.join(root, "isolated-workspaces", input.companyId, input.issueId)) return true;
-  return path.dirname(cwd) === path.join(root, "isolated-workspace-attempts", input.companyId, input.issueId)
+  if (cwd === path.join(root, "isolated-workspaces", input.companyId, ownerIssueId)) return true;
+  return path.dirname(cwd) === path.join(root, "isolated-workspace-attempts", input.companyId, ownerIssueId)
     && /^[a-zA-Z0-9_-]+$/.test(path.basename(cwd));
 }
 
