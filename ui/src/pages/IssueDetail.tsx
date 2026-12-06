@@ -5358,15 +5358,16 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
           assigneeAgentId: reassignment.assigneeAgentId,
           assigneeUserId: reassignment.assigneeUserId,
         } : {}),
-        ...(runSettings || reassignment ? {
-          assigneeAdapterOverrides: runSettings
-            ? mergeComposerRunSettings(
-                issue?.assigneeAdapterOverrides,
-                agentMap.get(reassignment?.assigneeAgentId ?? issue?.assigneeAgentId ?? "")?.adapterType,
-                runSettings,
-                Boolean(reassignment),
-              )
-            : null,
+        // Without run settings a reassignment leaves overrides to the server,
+        // which keeps the task's workspace binding and drops adapter settings
+        // that belonged to a different agent (PEN-1047).
+        ...(runSettings ? {
+          assigneeAdapterOverrides: mergeComposerRunSettings(
+            issue?.assigneeAdapterOverrides,
+            agentMap.get(reassignment?.assigneeAgentId ?? issue?.assigneeAgentId ?? "")?.adapterType,
+            runSettings,
+            Boolean(reassignment),
+          ),
         } : {}),
         ...(reopen ? { status: "todo" } : {}),
         ...(interrupt ? { interrupt } : {}),
