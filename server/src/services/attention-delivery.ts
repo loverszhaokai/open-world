@@ -12,10 +12,14 @@ const SECTION_HEADING = /^#{1,6}\s+/;
 const CONCLUSION_HEADING = /^(?:结论|conclusion|summary|tl;?dr)\s*$/i;
 const NUMBERS_HEADING = /^(?:关键数字|关键数据|key numbers?|metrics?)\s*$/i;
 
-// A number that means something to a reader: a percentage, a unit, a currency
-// or a signed delta. Bare digits (dates, ids, SHAs, issue keys) do not count.
-const KEY_NUMBER =
-  /(?:[$¥€]\s?\d[\d,.]*|(?<![\w.])[+\-−±]\d[\d,.]*\s*(?:%|pp)?|(?<![\w.\-])\d[\d,.]*\s*(?:%|pp|bp|万|亿|千|k\b|K\b|M\b|B\b|x\b|倍|人|个|张|条|次|单|天|小时|分钟|ms\b|s\b|h\b|美元|元|刀))/;
+// A number that means something to a reader: a currency amount, or a number
+// with a strong unit (percentage, magnitude, multiple, latency). Bare digits
+// (dates, ids, SHAs, issue keys), counters (1 个提交 / 2 条评论 / 3 天) and
+// unit-less deltas (+1106/-14) do not count (PEN-1096).
+const STRONG_UNIT = String.raw`(?:%|pp\b|bp\b|万|亿|千|k\b|K\b|M\b|B\b|x\b|倍|ms\b|美元|元|刀)`;
+const KEY_NUMBER = new RegExp(
+  String.raw`(?:[$¥€]\s?\d[\d,.]*|(?<![\w.])[+\-−±]\d[\d,.]*\s*${STRONG_UNIT}|(?<![\w.\-])\d[\d,.]*\s*${STRONG_UNIT})`,
+);
 
 function plainLine(line: string) {
   return line

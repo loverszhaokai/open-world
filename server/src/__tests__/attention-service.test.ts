@@ -2336,4 +2336,86 @@ describeEmbeddedPostgres("attention service", () => {
       overdue: false,
     });
   });
+
+  it("keeps the delivery clock on real review entries, skips agent-reviewed pins, and defers to another user's card (PEN-1096)", async () => {
+    const { companyId, workerId, reviewerId } = await seedCompany("DLW");
+    const now = Date.parse("2026-08-02T12:00:00.000Z");
+    const repatchedId = await insertIssue({
+      companyId,
+      identifier: "DLW-1",
+      title: "Re-patched delivery",
+      status: "in_review",
+      assigneeAgentId: workerId,
+      updatedAt: new Date("2026-08-02T11:59:00.000Z"),
+    });
+    const agentReviewedId = await insertIssue({
+      companyId,
+      identifier: "DLW-2",
+      title: "Agent-reviewed old delivery",
+      status: "in_review",
+      assigneeAgentId: workerId,
+      executionState: pendingAgentExecutionState(reviewerId),
+      updatedAt: new Date("2026-08-02T11:59:00.000Z"),
+    });
+    const otherUsersCardId = await insertIssue({
+      companyId,
+      identifier: "DLW-3",
+      title: "Delivery awaiting another user",
+      status: "in_review",
+      assigneeAgentId: workerId,
+      updatedAt: new Date("2026-08-02T11:30:00.000Z"),
+    });
+    await db.insert(issueThreadInteractions).values({
+      companyId,
+      issueId: otherUsersCardId,
+      kind: "request_confirmation",
+      status: "pending",
+      continuationPolicy: "wake_assignee",
+      title: "Accept the plan?",
+      payload: { version: 1, prompt: "Accept?" },
+      addresseeUserId: "other-user",
+    });
+    const entered = (entityId: string, createdAt: string) => ({
+      companyId,
+      actorType: "agent" as const,
+      actorId: workerId,
+      action: "issue.updated",
+      entityType: "issue",
+      entityId,
+      details: { status: "in_review", _previous: { status: "in_progress" }, changes: { status: { from: "in_progress", to: "in_review" } } },
+      createdAt: new Date(createdAt),
+    });
+    await db.insert(activityLog).values([
+      entered(repatchedId, "2026-07-30T12:00:00.000Z"),
+      // Already in review: the repeated PATCH logs the requested status but no change.
+      {
+        companyId,
+        actorType: "agent",
+        actorId: workerId,
+        action: "issue.updated",
+        entityType: "issue",
+        entityId: repatchedId,
+        details: { status: "in_review", changes: {} },
+        createdAt: new Date("2026-08-02T11:00:00.000Z"),
+      },
+      entered(agentReviewedId, "2026-07-30T12:00:00.000Z"),
+    ]);
+
+    const feed = await attentionService(db, { now: () => now }).list(companyId, { userId: "board-user", all: true, allowUnscopedAll: true });
+    const reviews = new Map(feed.items
+      .filter((item) => item.sourceKind === "review")
+      .map((item) => [item.subject.id, item]));
+
+    expect(reviews.get(repatchedId)?.detail).toMatchObject({
+      kind: "delivery",
+      inReviewSince: "2026-07-30T12:00:00.000Z",
+      overdue: true,
+    });
+    expect(reviews.get(agentReviewedId)).toMatchObject({
+      whyNow: "Agent delivery is waiting for acceptance.",
+      detail: { kind: "delivery", reviewerAgentId: reviewerId, overdue: false },
+    });
+    expect(feed.items.filter((item) => item.subject.id === otherUsersCardId || item.relatedIssue?.id === otherUsersCardId))
+      .toHaveLength(0);
+  });
 });

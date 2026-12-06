@@ -57,6 +57,7 @@ import {
   missingDeliveryParts,
 } from "./attention-delivery.js";
 import { listAttentionExhaustedRuns } from "./attention-exhausted-runs.js";
+import { issueEnteredInReviewActivity } from "./issue-review-policy.js";
 import { budgetService } from "./budgets.js";
 import {
   BLOCKER_ATTENTION_MAX_DEPTH,
@@ -1027,7 +1028,9 @@ async function deliveryContextMap(
         eq(activityLog.entityType, "issue"),
         inArray(activityLog.entityId, ids),
         eq(activityLog.action, "issue.updated"),
-        sql`${activityLog.details} ->> 'status' = 'in_review'`,
+        // Only real transitions: a repeated `status: in_review` PATCH must not
+        // restart the waiting clock (PEN-1096).
+        issueEnteredInReviewActivity(),
       ))
       .orderBy(activityLog.entityId, desc(activityLog.createdAt)),
     db.select({
@@ -1101,7 +1104,9 @@ function deliveryDetail(input: {
     reviewerAgentName: input.reviewerAgentId ? input.agentName(input.reviewerAgentId) : null,
     inReviewSince: toIso(inReviewSince),
     waitingSince: toIso(waitingSince),
-    overdue: input.now - timestamp(waitingSince) > DELIVERY_OVERDUE_MS,
+    // While an agent reviewer owns the verdict the board cannot 通过, so the
+    // card is not pinned for acceptance (PEN-1096).
+    overdue: input.reviewerAgentId === null && input.now - timestamp(waitingSince) > DELIVERY_OVERDUE_MS,
     images: input.images,
   };
 }
@@ -1431,10 +1436,12 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
           .where(eq(agents.companyId, companyId))
         : [];
       const companyAgentMap = new Map(companyAgentRows.map((agent) => [agent.id, agent]));
-      const boardInteractionRows = interactionRows.filter((row) =>
-        (row.addresseeAgentId === null ||
-          !evaluateAgentInvokability(companyAgentMap.get(row.addresseeAgentId), companyAgentRows).invokable)
-        && (row.addresseeUserId === null || row.addresseeUserId === options.userId)
+      const boardFacingInteractionRows = interactionRows.filter((row) =>
+        row.addresseeAgentId === null ||
+          !evaluateAgentInvokability(companyAgentMap.get(row.addresseeAgentId), companyAgentRows).invokable
+      );
+      const boardInteractionRows = boardFacingInteractionRows.filter((row) =>
+        row.addresseeUserId === null || row.addresseeUserId === options.userId
       );
       const visibleInteractionRows = collapsePendingConfirmationsToNewest(boardInteractionRows);
       const [interactionIssueMap, interactionImageMap, interactionPlanDocumentMap] = await Promise.all([
@@ -1838,8 +1845,10 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
       const pendingApprovalByIssueId = new Map(pendingReviewApprovalRows.map((row) => [row.issueId, row.approvalId]));
       // Agent-owned reviews whose board card is already a thread interaction
       // stay as that card; every other agent-owned review becomes a delivery
-      // card (PEN-1076), so no agent delivery is invisible to the board.
-      const issuesWithBoardInteraction = new Set(visibleInteractionRows.map((row) => row.issueId));
+      // card (PEN-1076), so no agent delivery is invisible to the board. An
+      // interaction addressed to another user still counts: that user owns the
+      // decision, so nobody else gets a delivery card to 通过 over it (PEN-1096).
+      const issuesWithBoardInteraction = new Set(boardFacingInteractionRows.map((row) => row.issueId));
       const deliveryReviewRows = reviewRows.filter((review) =>
         review.assigneeAgentId !== null
         && review.assigneeUserId === null

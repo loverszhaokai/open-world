@@ -20,6 +20,27 @@ interface ReviewPolicyIssue {
   createdByUserId?: string | null;
 }
 
+/**
+ * `issue.updated` activity rows that record an actual transition into
+ * `in_review`. A repeated `status: in_review` PATCH logs the requested status
+ * but no previous/changed status, so it does not match.
+ */
+export function issueEnteredInReviewActivity() {
+  return sql`(
+    (
+      ${activityLog.details} ->> 'status' = 'in_review'
+      AND ${activityLog.details} -> '_previous' ->> 'status' IS NOT NULL
+      AND ${activityLog.details} -> '_previous' ->> 'status' <> 'in_review'
+    )
+    OR
+    (
+      ${activityLog.details} -> 'changes' -> 'status' ->> 'to' = 'in_review'
+      AND ${activityLog.details} -> 'changes' -> 'status' ->> 'from' IS NOT NULL
+      AND ${activityLog.details} -> 'changes' -> 'status' ->> 'from' <> 'in_review'
+    )
+  )`;
+}
+
 export async function resolveIssueReviewRequester(
   db: Db,
   issue: ReviewPolicyIssue,
@@ -36,19 +57,7 @@ export async function resolveIssueReviewRequester(
       eq(activityLog.entityType, "issue"),
       eq(activityLog.entityId, issue.id),
       eq(activityLog.action, "issue.updated"),
-      sql`(
-        (
-          ${activityLog.details} ->> 'status' = 'in_review'
-          AND ${activityLog.details} -> '_previous' ->> 'status' IS NOT NULL
-          AND ${activityLog.details} -> '_previous' ->> 'status' <> 'in_review'
-        )
-        OR
-        (
-          ${activityLog.details} -> 'changes' -> 'status' ->> 'to' = 'in_review'
-          AND ${activityLog.details} -> 'changes' -> 'status' ->> 'from' IS NOT NULL
-          AND ${activityLog.details} -> 'changes' -> 'status' ->> 'from' <> 'in_review'
-        )
-      )`,
+      issueEnteredInReviewActivity(),
     ))
     .orderBy(desc(activityLog.createdAt), desc(activityLog.id))
     .limit(1)

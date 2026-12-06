@@ -49,6 +49,20 @@ describe("extractDeliverySummary", () => {
     ]);
   });
 
+  it("ignores counters and unit-less deltas as key numbers", () => {
+    const summary = extractDeliverySummary([
+      "做完了，1 个提交。",
+      "共 2 条评论，3 次重试，等了 2 天。",
+      "12 files +1106/-14",
+      "延迟 p95 从 820ms 降到 410ms，成本省 $1,200。",
+      "留存 +0.8pp，规模 2.3 倍。",
+    ].join("\n"));
+    expect(summary.keyNumbers).toEqual([
+      "延迟 p95 从 820ms 降到 410ms，成本省 $1,200。",
+      "留存 +0.8pp，规模 2.3 倍。",
+    ]);
+  });
+
   it("finds the first in-app document link", () => {
     expect(extractDeliverySummary("见 [报告](/PEN/issues/PEN-627#document-report) §8").linkedDocumentKey).toBe("report");
     expect(extractDeliverySummary("见 [外链](https://example.com/x#document-report)").linkedDocumentKey).toBeNull();
