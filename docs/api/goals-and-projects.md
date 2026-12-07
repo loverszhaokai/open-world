@@ -45,6 +45,13 @@ PATCH /api/goals/{goalId}
 
 Valid status values: `planned`, `active`, `achieved`, `cancelled`.
 
+Changing `status` or `ownerAgentId`, and `DELETE /api/goals/{goalId}`, are allowed
+only for the board, the goal's current owner, or an agent in the owner's chain of
+command (terminated agents don't count). A goal without an owner is board-only.
+Re-sending the current owner is not a change; sending `null` to clear it is.
+Other actors get `403`, and the request writes nothing. Other fields are open to
+any agent in the company.
+
 #### Key-result tracking fields
 
 Goals also carry optional key-result tracking fields, shown as columns in the

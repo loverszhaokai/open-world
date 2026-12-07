@@ -43,7 +43,32 @@ export async function getDefaultCompanyGoal(db: GoalReader, companyId: string) {
     .then((rows) => rows[0] ?? null);
 }
 
+type GoalLinks = { parentId?: string | null; ownerAgentId?: string | null };
+
 export function goalService(db: Db) {
+  async function assertLinksBelongToCompany(companyId: string, links: GoalLinks) {
+    if (links.parentId) {
+      const parent = await db
+        .select({ id: goals.id })
+        .from(goals)
+        .where(and(eq(goals.id, links.parentId), eq(goals.companyId, companyId)))
+        .then((rows) => rows[0] ?? null);
+      if (!parent) {
+        throw unprocessable("Parent goal not found in this company", { parentId: links.parentId });
+      }
+    }
+    if (links.ownerAgentId) {
+      const owner = await db
+        .select({ id: agents.id })
+        .from(agents)
+        .where(and(eq(agents.id, links.ownerAgentId), eq(agents.companyId, companyId)))
+        .then((rows) => rows[0] ?? null);
+      if (!owner) {
+        throw unprocessable("Owner agent not found in this company", { ownerAgentId: links.ownerAgentId });
+      }
+    }
+  }
+
   return {
     list: (companyId: string) => db.select().from(goals).where(eq(goals.companyId, companyId)),
 
@@ -58,48 +83,39 @@ export function goalService(db: Db) {
 
     /**
      * A goal's parent and owner must live in the goal's own company. The
-     * foreign keys only prove the rows exist somewhere.
+     * foreign keys only prove the rows exist somewhere. `create` and `update`
+     * enforce this themselves so every caller (routes, plugin host) gets it.
      */
-    assertLinksBelongToCompany: async (
-      companyId: string,
-      links: { parentId?: string | null; ownerAgentId?: string | null },
-    ) => {
-      if (links.parentId) {
-        const parent = await db
-          .select({ id: goals.id })
-          .from(goals)
-          .where(and(eq(goals.id, links.parentId), eq(goals.companyId, companyId)))
-          .then((rows) => rows[0] ?? null);
-        if (!parent) {
-          throw unprocessable("Parent goal not found in this company", { parentId: links.parentId });
-        }
-      }
-      if (links.ownerAgentId) {
-        const owner = await db
-          .select({ id: agents.id })
-          .from(agents)
-          .where(and(eq(agents.id, links.ownerAgentId), eq(agents.companyId, companyId)))
-          .then((rows) => rows[0] ?? null);
-        if (!owner) {
-          throw unprocessable("Owner agent not found in this company", { ownerAgentId: links.ownerAgentId });
-        }
-      }
-    },
+    assertLinksBelongToCompany: (companyId: string, links: GoalLinks) => assertLinksBelongToCompany(companyId, links),
 
-    create: (companyId: string, data: Omit<typeof goals.$inferInsert, "companyId">) =>
-      db
+    create: async (companyId: string, data: Omit<typeof goals.$inferInsert, "companyId">) => {
+      await assertLinksBelongToCompany(companyId, data);
+      return db
         .insert(goals)
         .values({ ...data, companyId })
         .returning()
-        .then((rows) => rows[0]),
+        .then((rows) => rows[0]);
+    },
 
-    update: (id: string, data: Partial<typeof goals.$inferInsert>) =>
-      db
+    update: async (id: string, data: Partial<typeof goals.$inferInsert>) => {
+      // A goal never moves between companies, and its id is fixed.
+      const { companyId: _companyId, id: _id, ...patch } = data;
+      if (patch.parentId || patch.ownerAgentId) {
+        const existing = await db
+          .select({ companyId: goals.companyId })
+          .from(goals)
+          .where(eq(goals.id, id))
+          .then((rows) => rows[0] ?? null);
+        if (!existing) return null;
+        await assertLinksBelongToCompany(existing.companyId, patch);
+      }
+      return db
         .update(goals)
-        .set({ ...data, updatedAt: new Date() })
+        .set({ ...patch, updatedAt: new Date() })
         .where(eq(goals.id, id))
         .returning()
-        .then((rows) => rows[0] ?? null),
+        .then((rows) => rows[0] ?? null);
+    },
 
     remove: (id: string) =>
       db
