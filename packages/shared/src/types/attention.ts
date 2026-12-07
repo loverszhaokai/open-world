@@ -211,7 +211,10 @@ export interface AttentionDeliveryDetail {
   inReviewSince: string;
   /** Last time the delivery was handled: entering review or a later board comment. */
   waitingSince: string;
-  /** Waiting for more than 24h — pinned to the top of the desk instead of aging out. */
+  /**
+   * Waiting for more than 24h with no agent reviewer in place — pinned to the
+   * top of the desk instead of aging out.
+   */
   overdue: boolean;
   images: AttentionDetailImage[];
 }

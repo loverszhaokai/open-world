@@ -7,7 +7,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AttentionDeliveryDetail } from "@paperclipai/shared";
 import { issuesApi } from "../api/issues";
-import { ToastProvider } from "../context/ToastContext";
+import { ToastProvider, useToastState } from "../context/ToastContext";
 import { DeliveryReviewActions } from "./DeliveryReviewActions";
 
 vi.mock("@/lib/router", () => ({
@@ -45,6 +45,11 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+function ToastTitles() {
+  const toasts = useToastState();
+  return <ul data-testid="toasts">{toasts.map((toast) => <li key={toast.id}>{toast.title}</li>)}</ul>;
+}
+
 function render(element: ReactElement) {
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -54,6 +59,7 @@ function render(element: ReactElement) {
     root?.render(
       <ToastProvider>
         <QueryClientProvider client={client}>{element}</QueryClientProvider>
+        <ToastTitles />
       </ToastProvider>,
     ),
   );
@@ -131,6 +137,26 @@ describe("DeliveryReviewActions", () => {
     await flush();
     expect(issuesApi.addComment).toHaveBeenCalledWith("i1", "这个 +12% 是哪天的？");
     expect(issuesApi.update).not.toHaveBeenCalled();
+  });
+
+  it("words the 通过 toast from the status the server returned", async () => {
+    vi.mocked(issuesApi.update).mockResolvedValueOnce({ status: "in_review" } as never);
+    const el = render(<DeliveryReviewActions issueId="i1" companyId="c1" detail={detail()} />);
+    act(() => button(el, "delivery-accept").click());
+    await flush();
+    await flush();
+    const toasts = el.querySelector('[data-testid="toasts"]')!.textContent;
+    expect(toasts).toContain("已进入审查阶段");
+    expect(toasts).not.toContain("marked done");
+  });
+
+  it("says marked done only when the issue is done", async () => {
+    vi.mocked(issuesApi.update).mockResolvedValueOnce({ status: "done" } as never);
+    const el = render(<DeliveryReviewActions issueId="i1" companyId="c1" detail={detail()} />);
+    act(() => button(el, "delivery-accept").click());
+    await flush();
+    await flush();
+    expect(el.querySelector('[data-testid="toasts"]')!.textContent).toContain("marked done");
   });
 
   it("disables 通过 while an agent reviewer owns the execution stage", () => {

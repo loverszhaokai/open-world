@@ -63,14 +63,14 @@ export function DeliveryReviewActions({ issueId, companyId, detail, agentMap, fo
         ...(trimmed ? { comment: trimmed } : {}),
       });
     },
-    onSuccess: (_result, { action, agent }) => {
+    onSuccess: (result, { action, agent }) => {
       queryClient.invalidateQueries({ queryKey: queryKeys.attention(companyId) });
       queryClient.invalidateQueries({ queryKey: queryKeys.issues.detail(issueId) });
       queryClient.invalidateQueries({ queryKey: queryKeys.issues.activity(issueId) });
       setNote("");
       pushToast({
         title: action === "accept"
-          ? "已通过 — issue marked done."
+          ? acceptToastTitle(result)
           : action === "follow_up"
             ? `已追问 — ${detail.deliveredByAgentName ?? "the assignee"} will be woken.`
             : `已转给 ${agent?.name ?? "the new owner"}.`,
@@ -173,6 +173,17 @@ export function DeliveryReviewActions({ issueId, companyId, detail, agentMap, fo
       </div>
     </div>
   );
+}
+
+/**
+ * The execution policy may turn a `done` PATCH into the start of a review stage,
+ * so the toast follows the status the server actually returned (PEN-1096).
+ */
+function acceptToastTitle(result: unknown) {
+  const status = result && typeof result === "object" && "status" in result ? result.status : null;
+  if (status === "done") return "已通过 — issue marked done.";
+  if (status === "in_review") return "已通过 — 已进入审查阶段，等审查人给结论。";
+  return typeof status === "string" ? `已提交 — issue 当前状态 ${status}。` : "已提交。";
 }
 
 function DeliverySummary({ detail }: { detail: AttentionDeliveryDetail }) {
