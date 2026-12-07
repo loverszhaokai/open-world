@@ -208,7 +208,7 @@ export async function readClaudeToken(options: { allowKeychain?: boolean } = {})
   return null;
 }
 
-interface AnthropicUsageWindow {
+export interface AnthropicUsageWindow {
   utilization?: number | null;
   resets_at?: string | null;
 }
@@ -221,7 +221,7 @@ interface AnthropicExtraUsage {
   currency?: string | null;
 }
 
-interface AnthropicUsageResponse {
+export interface AnthropicUsageResponse {
   five_hour?: AnthropicUsageWindow | null;
   seven_day?: AnthropicUsageWindow | null;
   seven_day_sonnet?: AnthropicUsageWindow | null;
@@ -271,7 +271,8 @@ export async function fetchWithTimeout(url: string, init: RequestInit, ms = 8000
   }
 }
 
-export async function fetchClaudeQuota(token: string, signal?: AbortSignal): Promise<QuotaWindow[]> {
+/** Raw OAuth usage response. Errors carry only the HTTP status, never the token. */
+export async function fetchClaudeUsage(token: string, signal?: AbortSignal): Promise<AnthropicUsageResponse> {
   const resp = await fetchWithTimeout("https://api.anthropic.com/api/oauth/usage", {
     signal,
     headers: {
@@ -280,7 +281,11 @@ export async function fetchClaudeQuota(token: string, signal?: AbortSignal): Pro
     },
   });
   if (!resp.ok) throw new Error(`anthropic usage api returned ${resp.status}`);
-  const body = (await resp.json()) as AnthropicUsageResponse;
+  return (await resp.json()) as AnthropicUsageResponse;
+}
+
+export async function fetchClaudeQuota(token: string, signal?: AbortSignal): Promise<QuotaWindow[]> {
+  const body = await fetchClaudeUsage(token, signal);
   const windows: QuotaWindow[] = [];
 
   if (body.five_hour != null) {
