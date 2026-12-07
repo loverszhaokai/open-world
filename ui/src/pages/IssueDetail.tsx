@@ -4423,7 +4423,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
 
   const updateIssue = useMutation({
     mutationFn: (data: Record<string, unknown>) =>
-      updateIssueWithSubtaskProjects(issue!, data),
+      updateIssueWithSubtaskProjects(issueId!, issue, data),
     onMutate: async (data) => {
       await queryClient.cancelQueries({
         queryKey: queryKeys.issues.detail(issueId!),

@@ -1,11 +1,19 @@
 import type { Issue } from "@paperclipai/shared";
 import { issuesApi } from "../api/issues";
 
-/** Keep every mutation on the standard permission-checked and audited API path. */
-export async function updateIssueWithSubtaskProjects(issue: Issue, data: Record<string, unknown>) {
+/**
+ * Keep every mutation on the standard permission-checked and audited API path.
+ * `issueRef` is the caller's route reference (identifier or id) and is used for
+ * the parent update so ordinary edits behave exactly as before.
+ */
+export async function updateIssueWithSubtaskProjects(
+  issueRef: string,
+  issue: Issue | undefined,
+  data: Record<string, unknown>,
+) {
   const { includeSubtasks, ...patch } = data;
-  if (!includeSubtasks || !(typeof patch.projectId === "string" || patch.projectId === null)) {
-    return issuesApi.update(issue.id, patch);
+  if (!issue || !includeSubtasks || !(typeof patch.projectId === "string" || patch.projectId === null)) {
+    return issuesApi.update(issueRef, patch);
   }
 
   // Snapshot all readable descendants before changing projects. listAll uses an
@@ -15,7 +23,7 @@ export async function updateIssueWithSubtaskProjects(issue: Issue, data: Record<
     includeAgentCreatedTasks: true,
     includeRoutineExecutions: true,
   });
-  const result = await issuesApi.update(issue.id, patch);
+  const result = await issuesApi.update(issueRef, patch);
   let updated = 0;
   for (const child of descendants) {
     if (child.id === issue.id || child.projectId === patch.projectId) continue;
