@@ -736,6 +736,8 @@ type PaperclipWakeQuestionResponse = {
   interactionId: string;
   summaryMarkdown: string;
   truncated: boolean;
+  /** The latest answer carries a user note that must be satisfied first. */
+  hasNote: boolean;
 };
 
 type PaperclipWakeExternalChatQuestionResponse = {
@@ -1802,6 +1804,13 @@ export function normalizePaperclipWakePayload(
           truncated:
             asBoolean(questionResponseValue.truncated, false) ||
             rawQuestionResponseSummary.length > maxQuestionResponseSummaryChars,
+          // Producers state this explicitly for the latest answer. The heading
+          // fallback covers payloads without the field and reads the summary
+          // before truncation so a long answer cannot drop the note gate.
+          hasNote: asBoolean(
+            questionResponseValue.hasNote,
+            rawQuestionResponseSummary.includes(QUESTION_RESPONSE_NOTE_HEADING),
+          ),
         }
       : null;
   const executionWorkspace = normalizePaperclipWakeExecutionWorkspace(
@@ -3142,9 +3151,7 @@ function renderPaperclipWakePromptBody(
 
   const appendQuestionResponse = () => {
     if (!normalized.questionResponse) return;
-    const hasNote = normalized.questionResponse.summaryMarkdown.includes(
-      QUESTION_RESPONSE_NOTE_HEADING,
-    );
+    const { hasNote } = normalized.questionResponse;
     lines.push(
       "## Answered questions",
       "",

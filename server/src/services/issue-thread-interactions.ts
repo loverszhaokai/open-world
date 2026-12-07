@@ -217,6 +217,12 @@ type InteractionResolutionMutationOptions = {
    * answer and return it, instead of failing with already-resolved.
    */
   replayIdenticalAnswer?: boolean;
+  /**
+   * Called when `replayIdenticalAnswer` returned the stored answer instead of
+   * resolving. A concurrent duplicate can read the question as pending before
+   * the winner commits, so callers must not infer this from their own read.
+   */
+  onIdenticalReplay?: () => void;
 };
 
 const GITHUB_PULL_REQUEST_URL_PATTERN =
@@ -5168,6 +5174,7 @@ export function issueThreadInteractionService(
         isSameQuestionResponseReplay(row, actor, normalizedAnswers, note);
       if (current.status !== "pending") {
         if (isReplay(current)) {
+          mutationOptions.onIdenticalReplay?.();
           return hydrateInteraction(current);
         }
         throw interactionTerminalError(current);
@@ -5264,7 +5271,10 @@ export function issueThreadInteractionService(
         return { row, replayed: false as const };
       });
 
-      if (updated.replayed) return hydrateInteraction(updated.row);
+      if (updated.replayed) {
+        mutationOptions.onIdenticalReplay?.();
+        return hydrateInteraction(updated.row);
+      }
       await touchIssue(db, issue.id);
       const answered = hydrateInteraction(updated.row);
       await emitInteractionResolvedTelemetry(db, answered);

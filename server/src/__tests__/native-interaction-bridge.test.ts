@@ -288,6 +288,7 @@ describe("P6-19 native interaction bridge", () => {
         "Resolved questions and answers:",
         "- Which path?: Safe",
       ].join("\n"),
+      hasNote: false,
     });
   });
 
