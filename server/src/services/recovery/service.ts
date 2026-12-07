@@ -4473,7 +4473,7 @@ export function recoveryService(
       input.issue.executionPolicy ?? null,
     );
     const retryTargetDescription =
-      input.issue.status === "in_review"
+      input.issue.status === "in_review" && targetAgentId !== input.issue.assigneeAgentId
         ? "the active review participant"
         : "the original assignee";
     const policy = {

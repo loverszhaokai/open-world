@@ -290,6 +290,42 @@ describeEmbeddedPostgres("provider limit release (PEN-1260)", () => {
     }
   }, 60_000);
 
+  it("releases a wait that cannot start only once, and does not let it hold the probe slot (r2 review)", async () => {
+    const f = await seed();
+    const ago = (minutes: number) => new Date(Date.now() - minutes * MIN);
+    // A quota monitor whose dispatch is refused: its source run is B's, the task is A's,
+    // so the monitor path answers 409 and keeps monitorNextCheckAt.
+    const blocked = await f.issueFor(f.a);
+    await quotaMonitor(f, f.b, blocked, ago(120));
+    await success(f, f.a, ago(20), ago(18));
+
+    const tick = (at = new Date()) => heartbeat.tickProviderLimitReleases(at, { companyId: f.companyId });
+    expect(await tick()).toEqual({ released: 1, probes: 0 });
+    expect(await tick()).toEqual({ released: 0, probes: 0 });
+    expect(await tick()).toEqual({ released: 0, probes: 0 });
+    const [kept] = await db.select().from(issues).where(eq(issues.id, blocked));
+    expect(kept!.monitorNextCheckAt).not.toBeNull();
+    const releases = await db.select().from(activityLog)
+      .where(and(eq(activityLog.companyId, f.companyId), eq(activityLog.action, PROVIDER_LIMIT_RELEASE_ACTION)));
+    expect(releases).toHaveLength(1);
+    expect((releases[0]!.details as { outcome?: string }).outcome).toBe("failed");
+
+    // Probe mode: the refused monitor takes one probe, then the next hour's probe goes to the real retry.
+    const g = await seed();
+    const gBlocked = await g.issueFor(g.a);
+    await quotaMonitor(g, g.b, gBlocked, ago(120));
+    const gRetryIssue = await g.issueFor(g.b);
+    await waitingRetry(g, g.b, gRetryIssue, ago(119));
+    const gTick = (at: Date) => heartbeat.tickProviderLimitReleases(at, { companyId: g.companyId });
+    const now = new Date();
+    expect(await gTick(now)).toEqual({ released: 0, probes: 1 });
+    expect(await gTick(new Date(now.getTime() + 61 * MIN))).toEqual({ released: 0, probes: 1 });
+    expect(await gTick(new Date(now.getTime() + 122 * MIN))).toEqual({ released: 0, probes: 0 });
+    const gReleases = await db.select().from(activityLog)
+      .where(and(eq(activityLog.companyId, g.companyId), eq(activityLog.action, PROVIDER_LIMIT_RELEASE_ACTION)));
+    expect(gReleases.map(row => row.entityId).sort()).toEqual([gBlocked, gRetryIssue].sort());
+  }, 60_000);
+
   describe("a provider quota failure with no retry arms the quota monitor (PEN-605 gap)", () => {
     const recovery = () => recoveryService(db, { enqueueWakeup: vi.fn(async () => null) as never });
 

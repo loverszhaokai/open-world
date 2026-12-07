@@ -167,6 +167,32 @@ export function createProviderLimitRelease(db: Db, deps: ProviderLimitReleaseDep
     return { latestLimitAt: latestLimit, recovered, probeInFlight, lastProbeAt };
   }
 
+  const waitKey = (wait: Pick<ProviderLimitWaitItem, "issueId" | "sourceRunId" | "dueAt">) =>
+    `${wait.issueId}\u0000${wait.sourceRunId}\u0000${wait.dueAt.toISOString()}`;
+
+  /** The waits on these tasks that an earlier tick already released. */
+  async function releasedWaitKeys(companyId: string, issueIds: string[]) {
+    if (issueIds.length === 0) return new Set<string>();
+    const rows = await db
+      .select({ entityId: activityLog.entityId, details: activityLog.details })
+      .from(activityLog)
+      .where(and(
+        eq(activityLog.companyId, companyId),
+        eq(activityLog.action, PROVIDER_LIMIT_RELEASE_ACTION),
+        eq(activityLog.entityType, "issue"),
+        inArray(activityLog.entityId, [...new Set(issueIds)]),
+      ));
+    const keys = new Set<string>();
+    for (const row of rows) {
+      const details = (row.details ?? {}) as { sourceRunId?: unknown; dueAt?: unknown };
+      if (typeof details.sourceRunId !== "string" || typeof details.dueAt !== "string") continue;
+      const dueAt = new Date(details.dueAt);
+      if (Number.isNaN(dueAt.getTime())) continue;
+      keys.add(waitKey({ issueId: row.entityId, sourceRunId: details.sourceRunId, dueAt }));
+    }
+    return keys;
+  }
+
   async function releaseWait(item: ProviderLimitWaitItem, mode: ProviderLimitReleaseMode, accountKey: string, now: Date) {
     const actor = { actorType: "system" as const, actorId: RELEASE_ACTOR_ID };
     let outcome: string;
@@ -226,9 +252,14 @@ export function createProviderLimitRelease(db: Db, deps: ProviderLimitReleaseDep
       const mode = decideProviderLimitRelease(
         await readAccountEvidence(group.companyId, group.accountKey, poolAgentIds, now), now);
       if (!mode) continue;
+      // Each wait is released once. A wait that could not start (a monitor
+      // whose dispatch was refused keeps its nextCheckAt) must not be retried
+      // on every tick, nor take the account's probe slot again.
+      const alreadyReleased = await releasedWaitKeys(group.companyId, group.waits.map((wait) => wait.issueId));
       // One release per task; a task with both a monitor and a retry needs one start.
       const seen = new Set<string>();
-      const targets = group.waits.filter((wait) => !seen.has(wait.issueId) && Boolean(seen.add(wait.issueId)));
+      const targets = group.waits.filter((wait) => !alreadyReleased.has(waitKey(wait))
+        && !seen.has(wait.issueId) && Boolean(seen.add(wait.issueId)));
       for (const wait of mode === "probe" ? targets.slice(0, 1) : targets) {
         await releaseWait(wait, mode, group.accountKey, now);
         if (mode === "probe") probes += 1;
