@@ -1766,11 +1766,13 @@ export function IssueProperties({
   );
   const projectContent = (
     <ProjectPickerOptions
+      key={issue.id}
+      hasSubtasks={childIssues.length > 0}
       projects={orderedProjects}
       selectedProjectId={issue.projectId ?? null}
       autoFocus={!inline}
-      onSelect={(projectId) => {
-        onUpdate({ projectId });
+      onSelect={(projectId, includeSubtasks) => {
+        onUpdate({ projectId, ...(includeSubtasks ? { includeSubtasks: true } : {}) });
         setProjectOpen(false);
       }}
     />

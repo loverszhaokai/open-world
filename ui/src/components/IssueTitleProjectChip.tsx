@@ -22,12 +22,14 @@ export function IssueTitleProjectChip({
   project,
   projects,
   onChange,
+  hasSubtasks = false,
 }: {
   projectId: string | null;
   /** Display fields for the current project; falls back to a generic label. */
   project: Pick<Project, "id" | "name" | "icon" | "urlKey"> | null;
   projects: Project[];
-  onChange: (projectId: string | null) => void;
+  onChange: (projectId: string | null, includeSubtasks?: boolean) => void;
+  hasSubtasks?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const name = projectId ? (project?.name ?? "Project") : "No project";
@@ -56,11 +58,13 @@ export function IssueTitleProjectChip({
         </PopoverTrigger>
         <PopoverContent className="p-1 w-fit min-w-(--sz-11rem)" align="start" collisionPadding={16}>
           <ProjectPickerOptions
+            hasSubtasks={hasSubtasks}
             projects={projects}
             selectedProjectId={projectId}
-            onSelect={(nextProjectId) => {
+            onSelect={(nextProjectId, includeSubtasks) => {
               setOpen(false);
-              if (nextProjectId !== projectId) onChange(nextProjectId);
+              if (includeSubtasks) onChange(nextProjectId, true);
+              else if (nextProjectId !== projectId) onChange(nextProjectId);
             }}
           />
         </PopoverContent>
