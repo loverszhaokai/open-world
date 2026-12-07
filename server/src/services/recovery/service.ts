@@ -4534,6 +4534,51 @@ export function recoveryService(
     return updated;
   }
 
+  /**
+   * A provider quota failure whose bounded retry was not scheduled (for
+   * example a comment reply held while a question is pending) has no other
+   * path back once the quota returns: the stranded sweep skips tasks with a
+   * pending question or a plain in_review status. Arm the quota monitor for
+   * it at settlement, as the sweep does for an exhausted retry (PEN-1260).
+   * Never replaces another monitor, and only for the task's current target.
+   */
+  async function armProviderQuotaMonitorForUnretriedRun(runId: string, now = new Date()) {
+    const run = await db
+      .select({
+        id: heartbeatRuns.id,
+        companyId: heartbeatRuns.companyId,
+        agentId: heartbeatRuns.agentId,
+        status: heartbeatRuns.status,
+        error: heartbeatRuns.error,
+        errorCode: heartbeatRuns.errorCode,
+        contextSnapshot: heartbeatRuns.contextSnapshot,
+        livenessState: heartbeatRuns.livenessState,
+        resultJson: heartbeatRuns.resultJson,
+        startedAt: heartbeatRuns.startedAt,
+        createdAt: heartbeatRuns.createdAt,
+      })
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.id, runId))
+      .then((rows) => rows[0] ?? null);
+    if (!run || !isUnsuccessfulTerminalIssueRun(run)) return null;
+    const issueId = readNonEmptyString(parseObject(run.contextSnapshot).issueId);
+    if (!issueId) return null;
+    const classification = classifyAdapterFailureForRecovery(run, now);
+    if (classification?.kind !== "provider_quota") return null;
+    const issue = await db
+      .select()
+      .from(issues)
+      .where(and(eq(issues.id, issueId), eq(issues.companyId, run.companyId)))
+      .then((rows) => rows[0] ?? null);
+    if (!issue || issue.assigneeUserId || issue.hiddenAt || issue.monitorNextCheckAt) return null;
+    // A newer run of this agent on the task owns what happens next.
+    const latest = await getLatestIssueRunForAgent(issue.companyId, issue.id, run.agentId);
+    if (latest && latest.id !== run.id) return null;
+    const monitored = await scheduleProviderQuotaRecoveryMonitor({ issue, latestRun: run, classification });
+    if (monitored) await persistAdapterFailureRecoveryClassification(run, classification);
+    return monitored;
+  }
+
   function getAdapterFailureRecoveryTargetAgentId(
     issue: typeof issues.$inferSelect,
   ) {
@@ -4542,10 +4587,10 @@ export function recoveryService(
     const pendingExecutionState = parseIssueExecutionState(
       issue.executionState,
     );
-    const participant =
-      pendingExecutionState?.status === "pending"
-        ? pendingExecutionState.currentParticipant
-        : null;
+    // A plain in_review task with no execution stage still belongs to its
+    // assignee, who keeps answering comments on it (PEN-1260).
+    if (pendingExecutionState?.status !== "pending") return issue.assigneeAgentId;
+    const participant = pendingExecutionState.currentParticipant;
     return participant?.type === "agent" ? participant.agentId : null;
   }
 
@@ -6634,5 +6679,6 @@ export function recoveryService(
     sweepStaleIssueLocks,
     reconcileResolvedDependencyWakeBackstop,
     readRecoveryTimerIntervalMs,
+    armProviderQuotaMonitorForUnretriedRun,
   };
 }
