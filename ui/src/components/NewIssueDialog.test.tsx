@@ -590,6 +590,90 @@ describe("NewIssueDialog", () => {
     act(() => root.unmount());
   });
 
+  describe("project owner default (PEN-1387)", () => {
+    const orgAgents = [
+      { id: "ceo", companyId: "company-1", name: "CEO", role: "ceo", status: "idle", reportsTo: null, adapterType: "claude_local", adapterConfig: {}, runtimeConfig: {}, permissions: {} },
+      { id: "worker", companyId: "company-1", name: "Worker", role: "engineer", status: "idle", reportsTo: "ceo", adapterType: "codex_local", adapterConfig: {}, runtimeConfig: {}, permissions: {} },
+      { id: "organic-lead", companyId: "company-1", name: "Head of Organic Growth", role: "general", status: "idle", reportsTo: "ceo", adapterType: "claude_local", adapterConfig: {}, runtimeConfig: {}, permissions: {} },
+      { id: "paid-lead", companyId: "company-1", name: "Head of Paid Growth", role: "general", status: "idle", reportsTo: "ceo", adapterType: "claude_local", adapterConfig: {}, runtimeConfig: {}, permissions: {} },
+      { id: "paused-lead", companyId: "company-1", name: "Paused Lead", role: "general", status: "paused", reportsTo: "ceo", adapterType: "claude_local", adapterConfig: {}, runtimeConfig: {}, permissions: {} },
+    ];
+    const ownedProjects = [
+      { id: "project-share", companyId: "company-1", name: "growth-organic-share", description: null, archivedAt: null, color: null, leadAgentId: "organic-lead" },
+      { id: "project-paid", companyId: "company-1", name: "growth-paid-campaign", description: null, archivedAt: null, color: null, leadAgentId: "paid-lead" },
+      { id: "project-plain", companyId: "company-1", name: "others", description: null, archivedAt: null, color: null, leadAgentId: null },
+      { id: "project-paused", companyId: "company-1", name: "paused-owner", description: null, archivedAt: null, color: null, leadAgentId: "paused-lead" },
+    ];
+    const assigneeLabel = () => container.querySelector('[data-testid="task-chat-composer-assignee-label"]')?.textContent;
+    const projectControl = () => container.querySelector<HTMLElement>('[data-slot="new-issue-compact-control"]')!;
+    async function selectProject(projectId: string) {
+      for (let i = 0; i <= ownedProjects.length && !projectControl().textContent?.includes(projectId); i += 1) {
+        act(() => projectControl().click());
+        await flush();
+      }
+      expect(projectControl().textContent).toContain(projectId);
+    }
+
+    beforeEach(() => {
+      mockAgentsApi.list.mockResolvedValue(orgAgents);
+      mockProjectsApi.list.mockResolvedValue(ownedProjects);
+      // The reported bug: the last-used agent (paid) was preselected in the
+      // organic project.
+      trackRecentAssignee("paid-lead", "company-1");
+    });
+
+    it("preselects the project owner instead of the last-used agent", async () => {
+      dialogState.newIssueDefaults = { projectId: "project-share" };
+      const { root } = renderDialog(container);
+      await waitForAssertion(() => expect(assigneeLabel()).toBe("Head of Organic Growth"));
+      await typeTextareaValue(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Describe a task…"]')!, "Fix share copy");
+      act(() => container.querySelector<HTMLButtonElement>('[aria-label="Create task"]')!.click());
+      await waitForAssertion(() => expect(mockIssuesApi.create).toHaveBeenCalled());
+      expect(mockIssuesApi.create.mock.calls[0][1]).toMatchObject({ projectId: "project-share", assigneeAgentId: "organic-lead" });
+      act(() => root.unmount());
+    });
+
+    it("follows the owner when the project changes and falls back without one", async () => {
+      trackRecentAssignee("worker", "company-1");
+      const { root } = renderDialog(container);
+      await waitForAssertion(() => expect(assigneeLabel()).toBe("Worker"));
+      await selectProject("project-share");
+      await waitForAssertion(() => expect(assigneeLabel()).toBe("Head of Organic Growth"));
+      await selectProject("project-paid");
+      await waitForAssertion(() => expect(assigneeLabel()).toBe("Head of Paid Growth"));
+      // No owner: back to the company default, not the previous project's owner.
+      await selectProject("project-plain");
+      await waitForAssertion(() => expect(assigneeLabel()).toBe("Worker"));
+      // Paused owner: same fallback the server uses.
+      await selectProject("project-paused");
+      await waitForAssertion(() => expect(assigneeLabel()).toBe("Worker"));
+      act(() => root.unmount());
+    });
+
+    it("keeps an assignee the user picked when the project changes", async () => {
+      dialogState.newIssueDefaults = { projectId: "project-share" };
+      const { root } = renderDialog(container);
+      await waitForAssertion(() => expect(assigneeLabel()).toBe("Head of Organic Growth"));
+      act(() => container.querySelector<HTMLButtonElement>('[aria-label="Select assignee"]')!.click());
+      const ceo = [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((button) => button.textContent?.includes("CEO"))!;
+      act(() => ceo.click());
+      await selectProject("project-paid");
+      await flush();
+      expect(assigneeLabel()).toBe("CEO");
+      act(() => root.unmount());
+    });
+
+    it("keeps an assignee passed in by the launcher", async () => {
+      dialogState.newIssueDefaults = { projectId: "project-share", assigneeAgentId: "worker" };
+      const { root } = renderDialog(container);
+      await waitForAssertion(() => expect(assigneeLabel()).toBe("Worker"));
+      await selectProject("project-paid");
+      await flush();
+      expect(assigneeLabel()).toBe("Worker");
+      act(() => root.unmount());
+    });
+  });
+
   it("shows sub-issue context only when opened from a sub-issue action", async () => {
     dialogState.newIssueDefaults = {
       parentId: "issue-1",

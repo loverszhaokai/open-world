@@ -3,6 +3,7 @@ import { useWorkspaceIsolationControls } from "@/hooks/useWorkspaceIsolationCont
 import { useState, useEffect, useRef, useCallback, useMemo, type CSSProperties, type DragEvent } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import type { AgentEnvConfig, EnvBinding, IssueWorkMode } from "@paperclipai/shared";
+import { resolveProjectOwnerDefault } from "@paperclipai/shared";
 import { useDialog } from "../context/DialogContext";
 import { useCompany } from "../context/CompanyContext";
 import { executionWorkspacesApi } from "../api/execution-workspaces";
@@ -316,6 +317,10 @@ export function NewIssueDialog() {
   const executionWorkspaceDefaultProjectId = useRef<string | null>(null);
   const initializationKeyRef = useRef<string | null>(null);
   const defaultAssigneePendingRef = useRef(false);
+  // True while the assignee is a default the dialog picked, not one the user
+  // chose or a draft restored. Only then does it follow the project owner.
+  const assigneeAutoRef = useRef(false);
+  const baseDefaultAssigneeRef = useRef("");
   const defaultProjectPendingRef = useRef(false);
   const createRequestRef = useRef<{ fingerprint: string; idempotencyKey: string } | null>(null);
 
@@ -612,6 +617,8 @@ export function NewIssueDialog() {
     const draft = loadDraft();
     defaultProjectPendingRef.current = newIssueDefaults.projectId === undefined && !newIssueDefaults.parentId;
     defaultAssigneePendingRef.current = !newIssueDefaults.assigneeAgentId && !newIssueDefaults.assigneeUserId;
+    assigneeAutoRef.current = false;
+    baseDefaultAssigneeRef.current = "";
     setComposerSettings(null);
     setIsPrivate(false);
     createIssue.reset();
@@ -966,6 +973,10 @@ export function NewIssueDialog() {
     Boolean(parentExecutionWorkspaceId) &&
     !isUsingParentExecutionWorkspace;
   const recentAssigneeIds = useMemo(() => getRecentAssigneeIds(), [newIssueOpen]);
+  const projectOwnerAssigneeValue = useMemo(() => {
+    const owner = resolveProjectOwnerDefault({ project: currentProject, agents: agents ?? [] });
+    return owner.kind === "owner" ? assigneeValueFromSelection({ assigneeAgentId: owner.agentId }) : "";
+  }, [currentProject, agents]);
   const recentProjectIds = useMemo(() => getRecentProjectIds(), [newIssueOpen]);
   const assigneeOptions = useMemo<InlineEntityOption[]>(
     () => [
@@ -995,8 +1006,17 @@ export function NewIssueDialog() {
     const targets = agents.filter(isAgentTaskTarget);
     const fallback = targets.find((agent) => agent.id === primaryAgent?.primaryAgentId)
       ?? targets.find((agent) => agent.role === "ceo") ?? targets[0];
-    setAssigneeValue(recent ?? (fallback ? assigneeValueFromSelection({ assigneeAgentId: fallback.id }) : ""));
-  }, [newIssueOpen, effectiveCompanyId, agents, assigneeOptions, sessionFetched, membersFetched, primaryAgent?.loading, primaryAgent?.primaryAgentId]);
+    baseDefaultAssigneeRef.current = recent ?? (fallback ? assigneeValueFromSelection({ assigneeAgentId: fallback.id }) : "");
+    assigneeAutoRef.current = true;
+    setAssigneeValue(projectOwnerAssigneeValue || baseDefaultAssigneeRef.current);
+  }, [newIssueOpen, effectiveCompanyId, agents, assigneeOptions, sessionFetched, membersFetched, primaryAgent?.loading, primaryAgent?.primaryAgentId, projectOwnerAssigneeValue]);
+  // PEN-1387: a task in a project defaults to the project owner, the same rule
+  // the server applies. Switching projects moves a dialog-picked default to the
+  // new owner, or back to the company default when that project has none.
+  useEffect(() => {
+    if (!newIssueOpen || !assigneeAutoRef.current) return;
+    setAssigneeValue(projectOwnerAssigneeValue || baseDefaultAssigneeRef.current);
+  }, [newIssueOpen, projectOwnerAssigneeValue]);
   useEffect(() => {
     if (!newIssueOpen || !effectiveCompanyId || !defaultProjectPendingRef.current || !projects) return;
     defaultProjectPendingRef.current = false;
@@ -1170,6 +1190,7 @@ export function NewIssueDialog() {
               onPendingAssigneeChange={(value) => {
                 if (value === null) return;
                 defaultAssigneePendingRef.current = false;
+                assigneeAutoRef.current = false;
                 const next = parseAssigneeValue(value);
                 if (next.assigneeAgentId) trackRecentAssignee(next.assigneeAgentId, effectiveCompanyId ?? undefined);
                 if (next.assigneeUserId) trackRecentAssigneeUser(next.assigneeUserId, effectiveCompanyId ?? undefined);

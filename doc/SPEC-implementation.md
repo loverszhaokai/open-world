@@ -378,6 +378,7 @@ Invariant: at least one root `company` level goal per company.
 Invariant:
 
 - project env is merged into run environment for issues in that project and overrides conflicting agent env keys before Paperclip runtime-owned keys are injected
+- `lead_agent_id` is the project owner. It must be a non-terminated agent of the same company. An issue created in the project with neither `assigneeAgentId` nor `assigneeUserId` in the request is assigned to the owner. If the owner cannot run (paused, pending, terminated or broken org chain) or the caller could not assign the owner explicitly, the issue stays unassigned. An explicit `null` or chosen assignee is kept. While a project has an owner, agent-made assignments to other agents follow the team-leader rule. Ordinary members of another team are reached through their leader. The current assignee agent may send the issue back with `PATCH { challengeAssignment: true, reassignReason }`. The same challenger cannot send it to the same person twice. Logic lives in `packages/shared/src/project-task-routing.ts` and `server/src/services/project-task-routing.ts`.
 
 Routine execution issues add a routine-scoped env overlay after project env and before Paperclip runtime-owned keys. Routine env uses the same secret-aware binding format, is stored on `routines.env`, is snapshotted in routine revisions, and resolves secret refs against the routine binding target so routine-owned secrets do not require direct bindings on the executing agent.
 

@@ -77,6 +77,11 @@ Manual: Create a uniquely named task with an agent and project. Open its resulti
 Creation is request-first: enter **Describe a task…**, choose the assignee and
 project, and submit **Create task**. A standalone title field is not always shown.
 Use a human/unassigned task to verify persistence without invoking a model.
+In a project with an owner (`leadAgentId`), the assignee defaults to that owner
+and follows it when the project changes. A manual pick is kept. Without an owner
+the old company default applies.
+Automated: [project owner default](../../ui/src/components/NewIssueDialog.test.tsx)
+and [route routing](../../server/src/__tests__/project-task-routing-routes.test.ts).
 
 ### `task-list`
 

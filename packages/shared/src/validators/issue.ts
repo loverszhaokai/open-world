@@ -954,6 +954,11 @@ export const updateIssueSchema = objectWithoutDefaults(
     deferWakeForGoal: z.boolean().optional(),
     /** Why the assignee changes; recorded on the reassignment activity. */
     reassignReason: z.string().trim().min(1).max(500).optional().nullable(),
+    /**
+     * The current assignee agent challenges the assignment. The server returns
+     * the task to whoever handed it over and records `reassignReason`.
+     */
+    challengeAssignment: z.literal(true).optional(),
     hiddenAt: z.string().datetime().nullable().optional(),
   });
 

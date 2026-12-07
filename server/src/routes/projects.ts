@@ -282,6 +282,20 @@ export function projectRoutes(db: Db) {
       ? { ...row, parentProjectId: null } : row);
   }
 
+  // PEN-1387: the owner receives the project's new tasks by default, so it must
+  // be an agent of the same company that is not terminated.
+  async function assertProjectLeadAgent(companyId: string, leadAgentId?: string | null) {
+    if (!leadAgentId) return;
+    const [lead] = await db.select({ id: agents.id, status: agents.status }).from(agents)
+      .where(and(eq(agents.id, leadAgentId), eq(agents.companyId, companyId)));
+    if (!lead || lead.status === "terminated") {
+      throw unprocessable("The project owner must be an active agent of this company", {
+        code: "project_lead_agent_invalid",
+        leadAgentId,
+      });
+    }
+  }
+
   async function assertParentProjectReadable(req: Request, res: Response, companyId: string, parentProjectId?: string | null) {
     if (!parentProjectId) return true;
     const parent = await svc.getById(parentProjectId);
@@ -391,6 +405,7 @@ export function projectRoutes(db: Db) {
 
     const { workspace, repositoryIds, repositoryUrls, idempotencyKey, ...projectData } = req.body as CreateProjectPayload & { idempotencyKey?: string; repositoryUrls?: string[] };
     if (!(await assertParentProjectReadable(req, res, companyId, projectData.parentProjectId))) return;
+    await assertProjectLeadAgent(companyId, projectData.leadAgentId);
     projectData.privacyOwnerUserId = req.actor.type === "board" ? req.actor.userId ?? null : req.actor.type === "agent" ? req.actor.onBehalfOfUserId ?? null : null;
     const runContext = req.actor.type === "agent" && req.actor.source === "agent_jwt" && req.actor.runId
       ? await projectToolContext(db, req.actor, true) : null;
@@ -507,6 +522,7 @@ export function projectRoutes(db: Db) {
     if (!(await assertProjectReadAllowed(req, res, existing))) return;
     const body = { ...req.body };
     if (!(await assertParentProjectReadable(req, res, existing.companyId, body.parentProjectId))) return;
+    if (body.leadAgentId !== existing.leadAgentId) await assertProjectLeadAgent(existing.companyId, body.leadAgentId);
     if (body.visibility !== undefined) {
       if (!(await assertCanManageProjectPrivacy(req, res, existing))) return;
     }
