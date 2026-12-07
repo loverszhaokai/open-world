@@ -1,9 +1,26 @@
+import type { InboxOrderPin } from "./inboxOrderPin";
+import { INBOX_ARCHIVE_CONFIRMATION_GRACE_MS } from "./inboxArchiveCache";
 import {
   buildGroupedInboxSections, getInboxWorkItemKey,
   type InboxGroupedSection, type InboxWorkItem, type InboxWorkItemGroupBy,
   type InboxWorkspaceGroupingOptions,
 } from "./inbox";
 import { taskPriorityRank } from "./task-priority";
+
+/** Preserve tier membership for roots and nested rows until the next attention commit. */
+export function pinnedInboxAttentionTiers(pin: InboxOrderPin, nowMs: number): Map<string, number> {
+  const tiers = new Map<string, number>();
+  for (const section of pin.sections) {
+    const tier = ["unread", "needs-me", "read"].indexOf(section.key.split(":")[0]!);
+    if (tier < 0) continue;
+    for (const row of [...section.rows, ...[...section.childrenByIssueId.values()].flat()]) {
+      if (row.missingSince === null || nowMs - row.missingSince < INBOX_ARCHIVE_CONFIRMATION_GRACE_MS) {
+        tiers.set(row.key, tier);
+      }
+    }
+  }
+  return tiers;
+}
 
 /** Unread wins when a task is both unread and waiting on the viewer. */
 export function buildAttentionInboxSections(
@@ -13,6 +30,7 @@ export function buildAttentionInboxSections(
   workspaceGrouping: InboxWorkspaceGroupingOptions,
   nestingEnabled: boolean,
   readItems: ReadonlySet<string>,
+  pinnedTiers: ReadonlyMap<string, number> = new Map(),
 ): InboxGroupedSection[] {
   const needsKeys = new Set(needsMe?.displayItems.map(getInboxWorkItemKey));
   const unique = new Map(items.map((item) => [getInboxWorkItemKey(item), item]));
@@ -24,7 +42,8 @@ export function buildAttentionInboxSections(
       : item.kind === "approval" && !["pending", "revision_requested"].includes(item.approval.status)
         ? false : !readItems.has(key);
     const needs = needsKeys.has(key) || (item.kind === "issue" && item.issue.hasPendingRequestForMe === true);
-    buckets[unread ? 0 : needs ? 1 : 2]!.push(item);
+    const pinnedKey = item.kind === "issue" ? item.issue.id : key;
+    buckets[pinnedTiers.get(pinnedKey) ?? (unread ? 0 : needs ? 1 : 2)]!.push(item);
   }
   const rank = (item: InboxWorkItem) => item.kind === "issue" ? taskPriorityRank(item.issue.priority) : 4;
   const keys = ["unread", "needs-me", "read"];

@@ -9,7 +9,6 @@ import {
   ISSUE_ATTENTION_DONE_PAGE_SIZE,
   ISSUE_ATTENTION_OPEN_LIMIT,
   snapshotIssueAttention,
-  sortAttentionSegment,
   type IssueAttentionArrangement,
   type IssueAttentionSnapshot,
 } from "../lib/issue-attention";
@@ -120,7 +119,8 @@ export function useIssueAttentionLists(
   const doneIssues = useMemo(() => {
     const openIds = new Set(openIssues.map((issue) => issue.id));
     // A root that reopened while the done pages were cached belongs above.
-    return sortAttentionSegment("done", dedupeIssues(doneQuery.data?.pages.flat() ?? []).filter((issue) => !openIds.has(issue.id)));
+    // Preserve the API priority/activity order across appended pages.
+    return dedupeIssues(doneQuery.data?.pages.flat() ?? []).filter((issue) => !openIds.has(issue.id));
   }, [doneQuery.data, openIssues]);
 
   const [snapshot, setSnapshot] = useState<IssueAttentionSnapshot | null>(null);

@@ -1,4 +1,4 @@
-import { buildAttentionInboxSections } from "../lib/inbox-attention";
+import { buildAttentionInboxSections, pinnedInboxAttentionTiers } from "../lib/inbox-attention";
 import { issueFacetPath } from "../lib/issue-facet-filters";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "@/lib/router";
@@ -1586,13 +1586,22 @@ function StreamlinedInbox({
       orderPinRef.current = captureInboxOrderPin(freshGroupedSections);
       return freshGroupedSections;
     }
-    const { sections, pin } = reconcileInboxOrderPin(orderPinRef.current, freshGroupedSections, nowMs);
+    // Rebuild only tier membership against the existing pin. Row content stays live;
+    // freshGroupedSections above remains the unfrozen order for the next commit.
+    const stableTierSections = [
+      ...buildAttentionInboxSections(
+        filteredWorkItems, needsMeSection, groupBy, inboxWorkspaceGrouping, nestingEnabled, readItems,
+        pinnedInboxAttentionTiers(orderPinRef.current, nowMs),
+      ),
+      ...freshGroupedSections.filter((section) => section.searchSection !== "none"),
+    ];
+    const { sections, pin } = reconcileInboxOrderPin(orderPinRef.current, stableTierSections, nowMs);
     orderPinRef.current = pin;
     return sections;
     // orderCommitToken forces re-adoption at a commit boundary; inboxSortViewIdentity
     // forces it on a view change even when the fresh sections keep their identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [freshGroupedSections, inboxSortViewIdentity, orderCommitToken]);
+  }, [freshGroupedSections, inboxSortViewIdentity, orderCommitToken, filteredWorkItems, needsMeSection, groupBy, inboxWorkspaceGrouping, nestingEnabled, readItems]);
 
   const inboxSortAttention = useInboxSortAttention({
     viewIdentity: inboxSortViewIdentity,

@@ -1,6 +1,7 @@
+import { captureInboxOrderPin, reconcileInboxOrderPin } from "./inboxOrderPin";
 import { describe, expect, it } from "vitest";
 import type { Issue } from "@paperclipai/shared";
-import { buildAttentionInboxSections } from "./inbox-attention";
+import { buildAttentionInboxSections, pinnedInboxAttentionTiers } from "./inbox-attention";
 import { getInboxWorkItems } from "./inbox";
 import { buildNeedsMeInboxSection } from "./inbox-needs-me";
 
@@ -31,6 +32,23 @@ describe("Inbox attention ordering", () => {
         ["read", ["read-p0"]],
       ]);
   });
+  it("freezes both read transitions and non-task read state until a new pin", () => {
+    const b = issue("b", "medium", { isUnreadForMe: true });
+    const c = issue("c", "critical");
+    const run = { kind: "failed_run" as const, run: { id: "run" }, timestamp: 1 } as import("./inbox").InboxWorkItem;
+    const build = (rows: Issue[], read: Set<string>, pin = captureInboxOrderPin([])) => buildAttentionInboxSections(
+      [...getInboxWorkItems({ issues: rows, approvals: [] }), run], null, "none", {}, false, read,
+      pinnedInboxAttentionTiers(pin, 100),
+    );
+    const pin = captureInboxOrderPin(build([b, c], new Set()));
+    const rows = [{ ...b, isUnreadForMe: false }, { ...c, isUnreadForMe: true }];
+    const stable = reconcileInboxOrderPin(pin, build(rows, new Set(["run:run"]), pin), 100).sections;
+    expect(stable.map((section) => [section.key, section.displayItems.map((item) => item.kind === "issue" ? item.issue.id : "run")]))
+      .toEqual([["unread", ["b", "run"]], ["read", ["c"]]]);
+    expect(build(rows, new Set(["run:run"])).map((section) => section.displayItems.map((item) => item.kind === "issue" ? item.issue.id : "run")))
+      .toEqual([["c"], ["b", "run"]]);
+  });
+
   it("keeps priority order after nesting and explicit project grouping", () => {
     const issues = [
       issue("parent-low", "low", { projectId: "p" }),

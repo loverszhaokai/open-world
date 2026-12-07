@@ -487,7 +487,7 @@ export function IssueRow({
             {issue.title}{titleSuffix}
           </span>
           <PriorityIcon priority={issue.priority} showCode onChange={onPriorityChange} />
-              {recoveryIndicator}
+          {recoveryIndicator}
           {labelChips}
         </span>
         {checklistDependencyChips ? (

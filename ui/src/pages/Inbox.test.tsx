@@ -510,6 +510,46 @@ describe("Inbox toolbar", () => {
     }
   });
 
+  it("keeps an unread row in place after r, removes its dot, and retiers at an attention boundary", async () => {
+    routerMock.location.pathname = "/inbox/mine";
+    localStorage.setItem("paperclip:inbox:group-by", "none");
+    const b = createIssue({ id: "b", title: "Pinned B", priority: "medium", isUnreadForMe: true });
+    const a = createIssue({ id: "a", title: "Pinned A", priority: "low", isUnreadForMe: true });
+    const c = createIssue({ id: "c", title: "Pinned C", priority: "critical" });
+    apiMocks.issuesList.mockResolvedValue([b, a, c]);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    const root = createRoot(container);
+    const titles = () => [...container.querySelectorAll('[data-slot="task-row-title"]')].map((row) => row.textContent);
+    const visibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    const now = vi.spyOn(Date, "now");
+    try {
+      await act(async () => root.render(<QueryClientProvider client={client}><Inbox /></QueryClientProvider>));
+      await vi.waitFor(() => expect(titles()).toEqual(["Pinned B", "Pinned A", "Pinned C"]));
+      // First j selects the section header, the second selects its first row.
+      for (const key of ["j", "j"]) await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })); });
+      apiMocks.issuesList.mockResolvedValue([{ ...b, isUnreadForMe: false }, a, c]);
+      await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true })); });
+      const { issuesApi } = await import("../api/issues");
+      await vi.waitFor(() => {
+        expect(issuesApi.markRead).toHaveBeenCalledWith("b");
+        const row = [...container.querySelectorAll('[data-inbox-item]')].find((row) => row.textContent?.includes("Pinned B"))!;
+        expect(row.querySelector('button[aria-label="Mark as read"]')).toBeNull();
+        expect(titles()).toEqual(["Pinned B", "Pinned A", "Pinned C"]);
+      });
+      now.mockReturnValue(1000);
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      now.mockReturnValue(32000);
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      await vi.waitFor(() => expect(titles()).toEqual(["Pinned A", "Pinned C", "Pinned B"]));
+    } finally {
+      act(() => root.unmount()); client.clear(); now.mockRestore();
+      if (visibility) Object.defineProperty(document, "visibilityState", visibility);
+      else Reflect.deleteProperty(document, "visibilityState");
+    }
+  });
+
   it("shows Needs me above Mine without repeating its rows (PEN-698)", async () => {
     routerMock.location.pathname = "/inbox/mine";
     const waiting = createIssue({ id: "waiting-row", identifier: "PAP-698", title: "Card waits on me", status: "in_review" });
