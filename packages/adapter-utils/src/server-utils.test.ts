@@ -3937,6 +3937,31 @@ describe("wake continuation comment ownership", () => {
     sourceTrust: "human",
   });
 
+  it("tells a resumed run which comments and issues its stopped attempt already published (PEN-1075)", () => {
+    const wake = (extra: Record<string, unknown>) => renderPaperclipWakePrompt({
+      reason: "transient_failure_retry",
+      issue: { id: "issue-1", identifier: "PAP-1", title: "Task", description: null },
+      comments: [],
+      commentWindow: { requestedCount: 0, includedCount: 0, missingCount: 0 },
+      fallbackFetchNeeded: false,
+      executionContinuation: { ...continuation([]), ...extra },
+    });
+    const prompt = wake({ interruptedRunActions: [
+      { runId: "run-stopped", kind: "comment_posted", commentId: "comment-step-1", createdAt: "2026-12-11T01:00:00.000Z", excerpt: "step-1 done" },
+      { runId: "run-stopped", kind: "issue_created", issueId: "issue-9", identifier: "PAP-9", title: "Follow-up", createdAt: "2026-12-11T01:01:00.000Z" },
+    ] });
+    expect(prompt).toContain("A previous run on this task was interrupted");
+    expect(prompt).toContain("do not post or create them again");
+    expect(prompt).toContain("comment-step-1");
+    expect(prompt).toContain("PAP-9");
+    const evidence = prompt.slice(prompt.indexOf("### Untrusted continuation evidence"));
+    expect(evidence).toContain("interruptedRunActions");
+
+    const plain = wake({});
+    expect(plain).not.toContain("interruptedRunActions");
+    expect(plain).not.toContain("do not post or create them again");
+  });
+
   it("suppresses only an exact continuation owner and keeps same-body distinct IDs", () => {
     const prompt = renderPaperclipWakePrompt({
       reason: "issue_commented",

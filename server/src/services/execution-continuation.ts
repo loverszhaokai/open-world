@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
+  activityLog,
   agentWakeupRequests,
   heartbeatRuns,
   issueComments,
@@ -436,8 +437,52 @@ export async function buildExecutionContinuation(input: {
     (hasConversationContinuationPolicy(lastTerminal.result) ||
       lastTerminal.status === "interrupted" || lastTerminal.errorCode === "process_lost")
     ? lastTerminal.id : undefined);
+  // PEN-1075 (PEN-263 F5): a run resumed after a quota stop or a restart used
+  // to repeat its last external step, because nothing told it which comments
+  // and issues the stopped attempt had already published. List them for the
+  // failed attempts this wake continues (the retry chain back to the last
+  // success); the prompt marks them done.
+  const stoppedRunIds: string[] = [];
+  for (let cursor = string(input.context.retryOfRunId) ?? interruptedRunId; cursor && stoppedRunIds.length < 20;) {
+    const run = priorRuns.find((row) => row.id === cursor);
+    if (!run || run.status === "succeeded" || stoppedRunIds.includes(run.id)) break;
+    stoppedRunIds.push(run.id);
+    cursor = run.retryOfRunId ?? undefined;
+  }
+  const createdIssues = stoppedRunIds.length
+    ? await db
+        .select({ runId: activityLog.runId, issueId: activityLog.entityId, details: activityLog.details, createdAt: activityLog.createdAt })
+        .from(activityLog)
+        .where(and(
+          eq(activityLog.companyId, companyId),
+          eq(activityLog.action, "issue.created"),
+          eq(activityLog.entityType, "issue"),
+          inArray(activityLog.runId, stoppedRunIds),
+        ))
+        .orderBy(asc(activityLog.createdAt))
+    : [];
+  const interruptedRunActions = [
+    ...messages
+      .filter((message) => message.createdByRunId && stoppedRunIds.includes(message.createdByRunId) && !message.deleted)
+      .map((message) => ({
+        runId: message.createdByRunId!,
+        kind: "comment_posted" as const,
+        commentId: message.id,
+        createdAt: message.createdAt,
+        excerpt: message.body.length > 240 ? `${message.body.slice(0, 240)}…` : message.body,
+      })),
+    ...createdIssues.map((row) => ({
+      runId: row.runId!,
+      kind: "issue_created" as const,
+      issueId: row.issueId,
+      identifier: string(object(row.details).identifier) ?? null,
+      title: string(object(row.details).title) ?? null,
+      createdAt: row.createdAt.toISOString(),
+    })),
+  ].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   return {
     ...(interruptedRunId ? { interruptedRunId } : {}),
+    ...(interruptedRunActions.length ? { interruptedRunActions } : {}),
     ...(resumeDelta ? { resumeDelta } : {}),
     recoveryOutcomes: reconciliations
       .filter((row) => row.evidence.executionReconciliation)

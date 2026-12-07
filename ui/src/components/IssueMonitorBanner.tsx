@@ -21,6 +21,9 @@ import {
   deriveMonitorState,
   formatMonitorAbsolute,
   formatMonitorEta,
+  formatQuotaWaitClock,
+  formatQuotaWaitEta,
+  formatQuotaWaitTitle,
   useMonitorCountdown,
   type DerivedMonitorState,
   type MonitorDisplayState,
@@ -79,6 +82,7 @@ export function buildMonitorSurfaceCopy(
   now: MonitorDate,
   scheduledRetryReason?: string | null,
   pendingPullRequestReviews = 0,
+  scheduledRetryErrorFamily?: string | null,
 ): MonitorSurfaceCopy | null {
   if (!isWaitingMonitorState(derived.state) || !derived.nextCheckAt) return null;
 
@@ -105,24 +109,29 @@ export function buildMonitorSurfaceCopy(
       pullRequestReview: true,
     };
   }
-  if (derived.source === "monitor" && derived.serviceName === PROVIDER_QUOTA_MONITOR_SERVICE_NAME) {
-    const resumesLead = derived.state === "scheduled" || derived.state === "retrying" ? `resumes ${eta}` : eta;
+  // Both quota lanes — the provider-quota issue monitor and a scheduled retry
+  // of a provider_quota failure (PEN-1075) — show one label with the reset time.
+  const providerQuotaWait =
+    (derived.source === "monitor" && derived.serviceName === PROVIDER_QUOTA_MONITOR_SERVICE_NAME) ||
+    (derived.source === "scheduled-retry" && scheduledRetryErrorFamily === "provider_quota");
+  if (providerQuotaWait) {
+    const title = formatQuotaWaitTitle(derived.nextCheckAt, {}, now);
     return {
-      bannerTitle: `Waiting for AI quota — ${resumesLead}`,
-      stripTitle: `Waiting for AI quota — ${resumesLead}`,
-      bannerMeta: [`Expected back ${absolute} (your time)`, "This task resumes here automatically; no new task is needed."],
-      stripMeta: [`Expected back ${absolute}`],
+      bannerTitle: title,
+      stripTitle: title,
+      bannerMeta: [formatQuotaWaitEta(derived.nextCheckAt, now), "到点后在本任务里自动续跑，不会新建任务"],
+      stripMeta: [formatQuotaWaitEta(derived.nextCheckAt, now)],
       tone: derived.state === "overdue" ? "warning" : "info",
     };
   }
   if (derived.source === "scheduled-retry" && scheduledRetryReason === "ai_connection_pool_wait") {
     // Also the lane for a provider usage limit held on the agent's account (PEN-256).
-    const resumesLead = derived.state === "scheduled" || derived.state === "retrying" ? `resumes ${eta}` : eta;
+    const title = formatQuotaWaitTitle(derived.nextCheckAt, {}, now);
     return {
-      bannerTitle: `Waiting for AI quota — ${resumesLead}`,
-      stripTitle: `Waiting for AI quota — ${resumesLead}`,
-      bannerMeta: [`Usage recheck ${eta} · ${absolute} (your time)`, "Tasks with a selected account keep it while waiting. Work resumes when usage permits."],
-      stripMeta: [`Usage recheck ${eta} · ${absolute}`, "Tasks with a selected account keep it while waiting."],
+      bannerTitle: title,
+      stripTitle: title,
+      bannerMeta: [`${formatQuotaWaitClock(derived.nextCheckAt, {}, now)} 复查额度`, "已选定账号的任务等待期间保留该账号，额度允许后自动继续"],
+      stripMeta: [`${formatQuotaWaitClock(derived.nextCheckAt, {}, now)} 复查额度`],
       tone: "info",
     };
   }
@@ -176,7 +185,7 @@ function useMonitorSurfaceCopy(issue: Issue, pendingPullRequestReviews: number):
   // roll scheduled → due → overdue on their own.
   const nextCheckAt = useMemo(() => deriveMonitorState(issue).nextCheckAt, [issue]);
   const now = useMonitorCountdown(nextCheckAt);
-  return useMemo(() => buildMonitorSurfaceCopy(deriveMonitorState(issue, now), now, issue.scheduledRetry?.scheduledRetryReason, pendingPullRequestReviews), [issue, now, pendingPullRequestReviews]);
+  return useMemo(() => buildMonitorSurfaceCopy(deriveMonitorState(issue, now), now, issue.scheduledRetry?.scheduledRetryReason, pendingPullRequestReviews, issue.scheduledRetry?.errorFamily), [issue, now, pendingPullRequestReviews]);
 }
 
 function CheckNowButton({
