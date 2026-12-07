@@ -1,15 +1,29 @@
-import { Router } from "express";
+import { Router, type Request } from "express";
 import type { Db } from "@paperclipai/db";
 import { createGoalSchema, updateGoalSchema } from "@paperclipai/shared";
 import { trackGoalCreated } from "@paperclipai/shared/telemetry";
 import { validate } from "../middleware/validate.js";
-import { goalService, logActivity } from "../services/index.js";
+import { agentService, goalService, logActivity } from "../services/index.js";
+import { forbidden } from "../errors.js";
 import { assertCompanyAccess, getAccessibleResource, getActorInfo } from "./authz.js";
 import { getTelemetryClient } from "../telemetry.js";
 
 export function goalRoutes(db: Db) {
   const router = Router();
   const svc = goalService(db);
+
+  /**
+   * Goal status is written only by the board, the goal's owner agent, or an
+   * agent in the owner's chain of command. A goal without an owner is
+   * board-only. Other fields keep plain company access.
+   */
+  async function canWriteGoalStatus(req: Request, ownerAgentId: string | null) {
+    if (req.actor.type === "board") return true;
+    if (req.actor.type !== "agent" || !req.actor.agentId || !ownerAgentId) return false;
+    if (req.actor.agentId === ownerAgentId) return true;
+    const chain = await agentService(db).getChainOfCommand(ownerAgentId);
+    return chain.some((manager) => manager.id === req.actor.agentId);
+  }
 
   router.get("/companies/:companyId/goals", async (req, res) => {
     const companyId = req.params.companyId as string;
@@ -28,6 +42,7 @@ export function goalRoutes(db: Db) {
   router.post("/companies/:companyId/goals", validate(createGoalSchema), async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    await svc.assertLinksBelongToCompany(companyId, req.body);
     const goal = await svc.create(companyId, req.body);
     const actor = getActorInfo(req);
     await logActivity(db, {
@@ -51,6 +66,29 @@ export function goalRoutes(db: Db) {
     const id = req.params.id as string;
     const existing = await getAccessibleResource(req, res, svc.getById(id), "Goal not found");
     if (!existing) return;
+    if (req.body.status !== undefined && !(await canWriteGoalStatus(req, existing.ownerAgentId))) {
+      const actor = getActorInfo(req);
+      await logActivity(db, {
+        companyId: existing.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        agentId: actor.agentId,
+        action: "goal.status_update_denied",
+        entityType: "goal",
+        entityId: existing.id,
+        details: {
+          requestedStatus: req.body.status,
+          currentStatus: existing.status,
+          ownerAgentId: existing.ownerAgentId,
+        },
+      });
+      throw forbidden(
+        existing.ownerAgentId
+          ? "Only the goal owner, its managers, or the board can change goal status"
+          : "Only the board can change the status of a goal without an owner",
+      );
+    }
+    await svc.assertLinksBelongToCompany(existing.companyId, req.body);
     const goal = await svc.update(id, req.body);
     if (!goal) {
       res.status(404).json({ error: "Goal not found" });

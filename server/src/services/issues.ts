@@ -2812,6 +2812,26 @@ async function listUnresolvedBlockerIssueIds(
     )
     .then((rows) => rows.map((row) => row.id));
 }
+/**
+ * An explicit issue goalId must name a goal in the issue's own company. The
+ * goal_id foreign key only proves the goal exists somewhere, so without this a
+ * task could attach to another company's goal.
+ */
+async function assertIssueGoalBelongsToCompany(
+  db: ProjectGoalReader,
+  companyId: string,
+  goalId: string | null | undefined,
+) {
+  if (!goalId) return;
+  const row = await db
+    .select({ id: goals.id })
+    .from(goals)
+    .where(and(eq(goals.id, goalId), eq(goals.companyId, companyId)))
+    .then((rows) => rows[0] ?? null);
+  if (!row) {
+    throw unprocessable("Goal not found in this company", { goalId });
+  }
+}
 async function getProjectDefaultGoalId(
   db: ProjectGoalReader,
   companyId: string,
@@ -10873,6 +10893,7 @@ export function issueService(db: Db) {
           const workspace = await assertValidExecutionWorkspace(companyId, null, executionWorkspaceId, tx);
           projectWorkspaceId = workspace.projectWorkspaceId;
         }
+        await assertIssueGoalBelongsToCompany(tx, companyId, issueData.goalId);
         const projectGoalId = await getProjectDefaultGoalId(
           tx,
           companyId,
@@ -11961,6 +11982,7 @@ export function issueService(db: Db) {
             ? getIssueRelationSummaryMap(existing.companyId, [id], tx)
             : Promise.resolve(new Map<string, IssueRelationSummaryMap>()),
         ]);
+        await assertIssueGoalBelongsToCompany(tx, existing.companyId, issueData.goalId);
         const defaultCompanyGoal = await getDefaultCompanyGoal(tx, existing.companyId);
         const [currentProjectGoalId, nextProjectGoalId] = await Promise.all([
           getProjectDefaultGoalId(tx, existing.companyId, existing.projectId),
