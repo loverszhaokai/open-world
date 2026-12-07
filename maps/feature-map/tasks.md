@@ -34,10 +34,13 @@ Open `/issues` or a project’s Issues view; legacy `/tasks` links redirect.
 ### `task-detail`
 
 The header and properties Project picker offer an opt-in subtask checkbox when
-children exist. It includes nested readable tasks and defaults off. Verify both
-project assignment and clearing, completed children, and partial-failure retry.
+readable descendants exist, including routine runs and plugin operations that
+the sub-task list hides. It includes nested readable tasks and defaults off.
+Verify both project assignment and clearing, completed children, and
+partial-failure retry.
 Component coverage: [picker](../../ui/src/components/issue-properties/project-picker-options.test.tsx).
 Mocked mutation coverage: [descendant updates](../../ui/src/lib/update-issue-project.test.ts).
+Page entry coverage: [IssueDetail](../../ui/src/pages/IssueDetail.test.tsx) (`project subtask sync`).
 
 Open `/issues/:issueId` from a row, mention, or direct link.
 

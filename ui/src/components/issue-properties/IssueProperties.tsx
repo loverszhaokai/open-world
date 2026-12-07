@@ -183,6 +183,8 @@ function TruncatedCopyable({ value, icon: Icon }: { value: string; icon: Compone
 interface IssuePropertiesProps {
   issue: Issue;
   childIssues?: Issue[];
+  /** Readable descendants of any kind exist; defaults to `childIssues.length > 0`. */
+  hasProjectSyncSubtasks?: boolean;
   issueLinkState?: unknown;
   onAddSubIssue?: () => void;
   onUpdate: (data: Record<string, unknown>) => void;
@@ -224,6 +226,7 @@ interface IssuePaneTabDescriptor {
 export function IssueProperties({
   issue,
   childIssues = [],
+  hasProjectSyncSubtasks,
   issueLinkState,
   onAddSubIssue,
   onUpdate,
@@ -1767,7 +1770,7 @@ export function IssueProperties({
   const projectContent = (
     <ProjectPickerOptions
       key={issue.id}
-      hasSubtasks={childIssues.length > 0}
+      hasSubtasks={hasProjectSyncSubtasks ?? childIssues.length > 0}
       projects={orderedProjects}
       selectedProjectId={issue.projectId ?? null}
       autoFocus={!inline}

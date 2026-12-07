@@ -1532,6 +1532,115 @@ describe("IssueDetail", () => {
     vi.restoreAllMocks();
   });
 
+  describe("project subtask sync", () => {
+    const routineRun = (id: string, parentId: string, status: Issue["status"] = "todo") =>
+      createIssue({ id, identifier: id.toUpperCase(), parentId, projectId: "original-project", status, originKind: "routine_execution", originId: "routine-1" });
+    const pluginOperation = (id: string, parentId: string, status: Issue["status"] = "todo") =>
+      createIssue({ id, identifier: id.toUpperCase(), parentId, projectId: "original-project", status, originKind: "plugin:acme.sync:operation" });
+    const scenarios: Array<[string, Issue[]]> = [
+      ["routine runs only", [routineRun("routine-a", "issue-1", "done"), routineRun("routine-b", "routine-a", "cancelled")]],
+      ["plugin operations only", [pluginOperation("plugin-a", "issue-1", "done"), pluginOperation("plugin-b", "plugin-a")]],
+      ["mixed nested routine runs and plugin operations", [
+        routineRun("routine-a", "issue-1", "done"),
+        pluginOperation("plugin-a", "routine-a", "cancelled"),
+        routineRun("routine-b", "plugin-a"),
+      ]],
+    ];
+
+    // Mirrors the server: hidden kinds are returned only when asked for, and
+    // only readable descendants are ever returned.
+    function mockDescendants(descendants: Issue[]) {
+      mockIssuesApi.list.mockImplementation((_companyId, filters?: {
+        descendantOf?: string; includeRoutineExecutions?: boolean; includePluginOperations?: boolean;
+      }) => Promise.resolve(filters?.descendantOf !== "issue-1" ? [] : descendants.filter((child) =>
+        (child.originKind !== "routine_execution" || filters.includeRoutineExecutions)
+        && (!child.originKind?.startsWith("plugin:") || filters.includePluginOperations))));
+    }
+
+    async function renderWithDescendants(descendants: Issue[]) {
+      const issue = createIssue({ projectId: "original-project" });
+      mockIssuesApi.get.mockResolvedValue(issue);
+      mockProjectsApi.list.mockResolvedValue([
+        { id: "original-project", name: "Original project" },
+        { id: "new-project", name: "New project" },
+      ]);
+      mockIssuesApi.update.mockClear();
+      mockIssuesApi.update.mockImplementation((id: string, data: Record<string, unknown>) => Promise.resolve({ ...issue, id, ...data }));
+      mockDescendants(descendants);
+      await act(async () => renderIssueView());
+      return issue;
+    }
+
+    function panelProperties() {
+      return mockOpenPanel.mock.calls.at(-1)?.[0]?.props.children?.props as {
+        hasProjectSyncSubtasks?: boolean;
+        onUpdate: (data: Record<string, unknown>) => void;
+      } | undefined;
+    }
+
+    async function openTitleProjectPicker() {
+      const findTrigger = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Change project"]');
+      await waitForAssertion(() => expect(findTrigger()).not.toBeNull());
+      await act(async () => findTrigger()!.click());
+    }
+
+    function clickProjectOption(name: string) {
+      const option = [...container.querySelectorAll("button")].find((button) => button.textContent === name);
+      expect(option).toBeDefined();
+      act(() => option!.click());
+    }
+
+    it.each(scenarios)("offers an unchecked option in both entries for %s and moves every readable descendant", async (_label, descendants) => {
+      await renderWithDescendants(descendants);
+      await waitForAssertion(() => expect(panelProperties()?.hasProjectSyncSubtasks).toBe(true));
+      await openTitleProjectPicker();
+      await waitForAssertion(() => expect(container.querySelector('input[type="checkbox"]')).not.toBeNull());
+      const checkbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+      expect(checkbox.checked).toBe(false);
+      expect(checkbox.parentElement?.textContent).toBe("Also update subtasks you can access (including nested tasks)");
+      act(() => checkbox.click());
+      clickProjectOption("New project");
+      await waitForAssertion(() => expect(mockIssuesApi.update).toHaveBeenCalledTimes(descendants.length + 1));
+      expect(mockIssuesApi.update.mock.calls).toEqual([
+        ["PAP-1", { projectId: "new-project" }],
+        ...descendants.map((child) => [child.id, { projectId: "new-project" }]),
+      ]);
+    });
+
+    it("clears the project on descendants from the properties entry", async () => {
+      const descendants = scenarios[2][1];
+      await renderWithDescendants(descendants);
+      await waitForAssertion(() => expect(panelProperties()?.hasProjectSyncSubtasks).toBe(true));
+      await act(async () => panelProperties()!.onUpdate({ projectId: null, includeSubtasks: true }));
+      await waitForAssertion(() => expect(mockIssuesApi.update).toHaveBeenCalledTimes(descendants.length + 1));
+      expect(mockIssuesApi.update.mock.calls).toEqual([
+        ["PAP-1", { projectId: null }],
+        ...descendants.map((child) => [child.id, { projectId: null }]),
+      ]);
+    });
+
+    it("changes only the task when the option stays unchecked", async () => {
+      await renderWithDescendants(scenarios[2][1]);
+      await openTitleProjectPicker();
+      await waitForAssertion(() => expect(container.querySelector('input[type="checkbox"]')).not.toBeNull());
+      clickProjectOption("New project");
+      await waitForAssertion(() => expect(mockIssuesApi.update).toHaveBeenCalledTimes(1));
+      expect(mockIssuesApi.update).toHaveBeenCalledWith("PAP-1", { projectId: "new-project" });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(mockIssuesApi.update).toHaveBeenCalledTimes(1);
+    });
+
+    it("hides the option when no readable descendants exist", async () => {
+      await renderWithDescendants([]);
+      await waitForAssertion(() => expect(mockIssuesApi.list).toHaveBeenCalledWith("company-1", expect.objectContaining({
+        descendantOf: "issue-1", includeRoutineExecutions: true, includePluginOperations: true,
+      })));
+      await waitForAssertion(() => expect(panelProperties()?.hasProjectSyncSubtasks).toBe(false));
+      await openTitleProjectPicker();
+      expect(container.querySelector('input[type="checkbox"]')).toBeNull();
+    });
+  });
+
   it.each(["new-project", null])("remembers project %s only after its task update succeeds", async (projectId) => {
     const issue = createIssue({ projectId: "original-project" });
     trackRecentProject("original-project", issue.companyId);

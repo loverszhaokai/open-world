@@ -29,6 +29,7 @@ it("defaults off and includes descendants only when checked", () => {
   render(true);
   const checkbox = container.querySelector<HTMLInputElement>('[type="checkbox"]')!;
   expect(checkbox.checked).toBe(false);
+  expect(checkbox.parentElement?.textContent).toBe("Also update subtasks you can access (including nested tasks)");
   select("New project"); expect(onSelect).toHaveBeenLastCalledWith("new");
   act(() => checkbox.click());
   select("New project"); expect(onSelect).toHaveBeenLastCalledWith("new", true);

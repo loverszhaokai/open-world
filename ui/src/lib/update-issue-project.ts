@@ -1,6 +1,16 @@
 import type { Issue } from "@paperclipai/shared";
 import { issuesApi } from "../api/issues";
 
+/** Every readable descendant kind, including routine runs and plugin operations. */
+export function projectSyncDescendantFilters(rootIssueId: string) {
+  return {
+    descendantOf: rootIssueId,
+    includeAgentCreatedTasks: true,
+    includeRoutineExecutions: true,
+    includePluginOperations: true,
+  };
+}
+
 /**
  * Keep every mutation on the standard permission-checked and audited API path.
  * `issueRef` is the caller's route reference (identifier or id) and is used for
@@ -18,11 +28,7 @@ export async function updateIssueWithSubtaskProjects(
 
   // Snapshot all readable descendants before changing projects. listAll uses an
   // ID cursor, so project/updatedAt changes cannot skip tasks between pages.
-  const descendants = await issuesApi.listAll(issue.companyId, {
-    descendantOf: issue.id,
-    includeAgentCreatedTasks: true,
-    includeRoutineExecutions: true,
-  });
+  const descendants = await issuesApi.listAll(issue.companyId, projectSyncDescendantFilters(issue.id));
   const result = await issuesApi.update(issueRef, patch);
   let updated = 0;
   for (const child of descendants) {
