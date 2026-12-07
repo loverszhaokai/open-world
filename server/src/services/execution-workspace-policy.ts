@@ -419,6 +419,44 @@ export function parseIssueAssigneeAdapterOverrides(
   };
 }
 
+/**
+ * Assignee overrides after an assignment change (PEN-1047).
+ *
+ * `adapterConfig.workspaceStrategy` and `useProjectWorkspace` describe the
+ * task's workspace binding (recovery and operators write them), not any one
+ * agent, so they survive every reassignment unless the request names its own.
+ * Everything else (model, effort, chrome, ...) configures one agent's adapter:
+ * it is kept when the task returns to the agent that last worked it and dropped
+ * when a different agent takes over.
+ *
+ * `requested` is the request's `assigneeAdapterOverrides`: `undefined` when not
+ * sent, `null` when the client sent no new run settings (the comment composer
+ * sends `null` with every reassignment), or the new overrides.
+ */
+export function reconcileAssigneeAdapterOverridesOnReassign(input: {
+  previous: unknown;
+  requested: unknown;
+  keepAgentScoped: boolean;
+}): Record<string, unknown> | null {
+  const previous = parseObject(input.previous);
+  const previousConfig = parseObject(previous.adapterConfig);
+  const requested = input.requested && typeof input.requested === "object" && !Array.isArray(input.requested)
+    ? input.requested as Record<string, unknown>
+    : null;
+  const base = requested ?? (input.keepAgentScoped ? previous : {});
+  const adapterConfig = { ...parseObject(base.adapterConfig) };
+  if (adapterConfig.workspaceStrategy === undefined && previousConfig.workspaceStrategy !== undefined) {
+    adapterConfig.workspaceStrategy = previousConfig.workspaceStrategy;
+  }
+  const next: Record<string, unknown> = { ...base };
+  delete next.adapterConfig;
+  if (Object.keys(adapterConfig).length > 0) next.adapterConfig = adapterConfig;
+  if (typeof next.useProjectWorkspace !== "boolean" && typeof previous.useProjectWorkspace === "boolean") {
+    next.useProjectWorkspace = previous.useProjectWorkspace;
+  }
+  return Object.keys(next).length > 0 ? next : null;
+}
+
 function parseSharedWorkspaceConcurrency(raw: unknown): SharedWorkspaceConcurrency | undefined {
   return raw === "auto" || raw === "serialize" || raw === "allow" ? raw : undefined;
 }

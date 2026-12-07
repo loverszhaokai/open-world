@@ -222,7 +222,7 @@ async function loadAppModules() {
 }
 
 async function createApp(transaction: (callback: (tx: Record<string, never>) => Promise<unknown>) => Promise<unknown> =
-  async (callback) => callback({})) {
+  async (callback) => callback({}), dbExtras: Record<string, unknown> = {}) {
   const [{ errorHandler }, { issueRoutes }] = await loadAppModules();
   const app = express();
   app.use(express.json());
@@ -239,6 +239,7 @@ async function createApp(transaction: (callback: (tx: Record<string, never>) => 
   });
   app.use("/api", issueRoutes({
     transaction,
+    ...dbExtras,
   } as any, {} as any));
   app.use(errorHandler);
   return app;
@@ -405,6 +406,130 @@ describe("issue update comment wakeups", () => {
         }),
       }),
     );
+  });
+
+  describe("assignee adapter overrides on comment reassignment (PEN-1047)", () => {
+    const WORKSPACE_STRATEGY = { type: "project_primary" };
+    // Stand-in for the latest heartbeat run on the issue: the agent that last worked it.
+    const lastRunBy = (agentId: string | null) => ({
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            orderBy: () => ({ limit: async () => (agentId ? [{ agentId }] : []) }),
+          }),
+        }),
+      }),
+    });
+    const reassign = async (input: {
+      existing: Record<string, unknown>;
+      lastRunAgentId?: string | null;
+      body: Record<string, unknown>;
+    }) => {
+      const existing = makeIssue(input.existing);
+      mockIssueService.getById.mockResolvedValue(existing);
+      mockIssueService.update.mockImplementation(async (_id, fields) => ({ ...existing, ...fields }));
+      mockIssueService.addComment.mockResolvedValue({
+        id: "comment-1",
+        issueId: existing.id,
+        companyId: existing.companyId,
+        body: "back to you",
+      });
+      const res = await request(await createApp(undefined, lastRunBy(input.lastRunAgentId ?? null)))
+        .patch(`/api/issues/${existing.id}`)
+        .send({ comment: "back to you", ...input.body });
+      expect(res.status).toBe(200);
+      await vi.waitFor(() => expect(mockHeartbeatService.wakeup).toHaveBeenCalled());
+      return mockIssueService.update.mock.calls[0]?.[1] as Record<string, unknown>;
+    };
+
+    // PEN-803 activity 0c19e633: the comment composer handed the task from the
+    // user back to the agent that had been working it with
+    // assigneeAdapterOverrides: null, wiping the workspaceStrategy that kept the
+    // task on project_primary; the next ordinary wake failed workspace validation.
+    it("keeps every override when a comment returns the task to the agent that last worked it", async () => {
+      const previous = { adapterConfig: { workspaceStrategy: WORKSPACE_STRATEGY, model: "gpt-6-astra" } };
+      const fields = await reassign({
+        existing: { assigneeAgentId: null, assigneeUserId: "local-board", assigneeAdapterOverrides: previous },
+        lastRunAgentId: ASSIGNEE_AGENT_ID,
+        body: { assigneeAgentId: ASSIGNEE_AGENT_ID, assigneeUserId: null, assigneeAdapterOverrides: null },
+      });
+      expect(fields.assigneeAdapterOverrides).toEqual(previous);
+    });
+
+    it("keeps overrides when a returning reassignment omits them", async () => {
+      const previous = { adapterConfig: { workspaceStrategy: WORKSPACE_STRATEGY } };
+      const fields = await reassign({
+        existing: { assigneeAgentId: null, assigneeUserId: "local-board", assigneeAdapterOverrides: previous },
+        lastRunAgentId: ASSIGNEE_AGENT_ID,
+        body: { assigneeAgentId: ASSIGNEE_AGENT_ID, assigneeUserId: null },
+      });
+      // Nothing to change, so the stored overrides stay untouched.
+      expect(fields).not.toHaveProperty("assigneeAdapterOverrides");
+    });
+
+    it("hands a different agent only the task workspace binding, not the previous agent's adapter settings", async () => {
+      const fields = await reassign({
+        existing: {
+          assigneeAgentId: null,
+          assigneeUserId: "local-board",
+          assigneeAdapterOverrides: {
+            adapterConfig: { workspaceStrategy: WORKSPACE_STRATEGY, model: "gpt-6-astra", modelReasoningEffort: "ultra" },
+            useProjectWorkspace: true,
+          },
+        },
+        lastRunAgentId: PREVIOUS_AGENT_ID,
+        body: { assigneeAgentId: ASSIGNEE_AGENT_ID, assigneeUserId: null, assigneeAdapterOverrides: null },
+      });
+      expect(fields.assigneeAdapterOverrides).toEqual({
+        adapterConfig: { workspaceStrategy: WORKSPACE_STRATEGY },
+        useProjectWorkspace: true,
+      });
+    });
+
+    it("treats an agent-to-agent handoff as a real change even if the new agent ran the task before", async () => {
+      const fields = await reassign({
+        existing: {
+          assigneeAgentId: PREVIOUS_AGENT_ID,
+          assigneeUserId: null,
+          assigneeAdapterOverrides: { adapterConfig: { workspaceStrategy: WORKSPACE_STRATEGY, effort: "max" } },
+        },
+        lastRunAgentId: ASSIGNEE_AGENT_ID,
+        body: { assigneeAgentId: ASSIGNEE_AGENT_ID, assigneeUserId: null },
+      });
+      expect(fields.assigneeAdapterOverrides).toEqual({ adapterConfig: { workspaceStrategy: WORKSPACE_STRATEGY } });
+    });
+
+    it("keeps overrides while the task waits with a user, ready for the agent's return", async () => {
+      const previous = { adapterConfig: { workspaceStrategy: WORKSPACE_STRATEGY, model: "gpt-6-astra" } };
+      const existing = makeIssue({ assigneeAgentId: ASSIGNEE_AGENT_ID, assigneeUserId: null, assigneeAdapterOverrides: previous });
+      mockIssueService.getById.mockResolvedValue(existing);
+      mockIssueService.update.mockImplementation(async (_id, fields) => ({ ...existing, ...fields }));
+      mockIssueService.addComment.mockResolvedValue({ id: "comment-1", issueId: existing.id, companyId: existing.companyId, body: "over to you" });
+      const res = await request(await createApp())
+        .patch(`/api/issues/${existing.id}`)
+        .send({ comment: "over to you", assigneeAgentId: null, assigneeUserId: "local-board", assigneeAdapterOverrides: null });
+      expect(res.status).toBe(200);
+      expect(mockIssueService.update.mock.calls[0]?.[1]).toMatchObject({ assigneeAdapterOverrides: previous });
+    });
+
+    it("applies new run settings on reassignment and keeps the workspace binding they do not name", async () => {
+      const fields = await reassign({
+        existing: {
+          assigneeAgentId: null,
+          assigneeUserId: "local-board",
+          assigneeAdapterOverrides: { adapterConfig: { workspaceStrategy: WORKSPACE_STRATEGY, model: "old-model" } },
+        },
+        lastRunAgentId: PREVIOUS_AGENT_ID,
+        body: {
+          assigneeAgentId: ASSIGNEE_AGENT_ID,
+          assigneeUserId: null,
+          assigneeAdapterOverrides: { adapterConfig: { model: "gpt-6-astra" } },
+        },
+      });
+      expect(fields.assigneeAdapterOverrides).toEqual({
+        adapterConfig: { model: "gpt-6-astra", workspaceStrategy: WORKSPACE_STRATEGY },
+      });
+    });
   });
 
   it("rolls back adapter settings if the accompanying comment fails", async () => {

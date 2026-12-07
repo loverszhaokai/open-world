@@ -346,7 +346,7 @@ import {
   redactIssueMonitorExternalRef,
   setIssueExecutionPolicyMonitorScheduledBy,
 } from "../services/issue-execution-policy.js";
-import { buildExecutionWorkspaceAdapterConfig, parseProjectExecutionWorkspacePolicy, parseIssueExecutionWorkspaceSettings } from "../services/execution-workspace-policy.js";
+import { buildExecutionWorkspaceAdapterConfig, parseProjectExecutionWorkspacePolicy, parseIssueExecutionWorkspaceSettings, reconcileAssigneeAdapterOverridesOnReassign } from "../services/execution-workspace-policy.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 import {
   buildPromotedSourceTrust,
@@ -14877,6 +14877,29 @@ export function issueRoutes(
             assigneeAgentId: nextAssigneeAgentId,
             assigneeUserId: nextAssigneeUserId,
           });
+        }
+      }
+      if (assigneeWillChange && existing.assigneeAdapterOverrides) {
+        // PEN-1047: a reassignment must not silently drop the task's workspace
+        // binding, nor hand one agent's adapter settings to another.
+        const lastWorkingAgentId = nextAssigneeAgentId === null
+          ? null
+          : existing.assigneeAgentId ?? (await db
+            .select({ agentId: heartbeatRuns.agentId })
+            .from(heartbeatRuns)
+            .where(and(eq(heartbeatRuns.companyId, existing.companyId), eq(heartbeatRuns.nativeIssueId, existing.id)))
+            .orderBy(desc(heartbeatRuns.createdAt))
+            .limit(1))[0]?.agentId ?? null;
+        const reconciledOverrides = reconcileAssigneeAdapterOverridesOnReassign({
+          previous: existing.assigneeAdapterOverrides,
+          requested: updateFields.assigneeAdapterOverrides,
+          keepAgentScoped: nextAssigneeAgentId === null || nextAssigneeAgentId === lastWorkingAgentId,
+        });
+        if (
+          updateFields.assigneeAdapterOverrides !== undefined ||
+          JSON.stringify(reconciledOverrides) !== JSON.stringify(existing.assigneeAdapterOverrides)
+        ) {
+          updateFields.assigneeAdapterOverrides = reconciledOverrides;
         }
       }
 

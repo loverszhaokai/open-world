@@ -1848,7 +1848,6 @@ describe("IssueDetail", () => {
           commentClientRequestId: undefined,
           assigneeAgentId: "agent-2",
           assigneeUserId: null,
-          assigneeAdapterOverrides: null,
           attachmentIds: [id],
         });
         expect(mockIssuesApi.addComment).not.toHaveBeenCalled();
