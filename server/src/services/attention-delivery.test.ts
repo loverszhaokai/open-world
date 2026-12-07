@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractDeliverySummary, missingDeliveryParts } from "./attention-delivery.js";
+import { extractDeliverySummary, missingDeliveryParts, pickDeliveryDocument } from "./attention-delivery.js";
 
 describe("extractDeliverySummary", () => {
   it("prefers explicit 结论 / 关键数字 labels", () => {
@@ -78,5 +78,44 @@ describe("missingDeliveryParts", () => {
     expect(missingDeliveryParts({ conclusionLines: [], keyNumbers: [], hasDocument: false }))
       .toEqual(["conclusion", "numbers", "document"]);
     expect(missingDeliveryParts({ conclusionLines: ["a"], keyNumbers: ["1%"], hasDocument: true })).toEqual([]);
+  });
+});
+
+describe("pickDeliveryDocument (PEN-1297)", () => {
+  const href = (key: string) => `/PEN/issues/PEN-1#document-${key}`;
+  const docs = [
+    { key: "notes", title: "Notes" },
+    { key: "report", title: "Report" },
+  ];
+
+  it("returns null when the issue has no document", () => {
+    expect(pickDeliveryDocument({ commentBody: "see [report](/PEN/issues/PEN-1#document-report)", documents: [], href }))
+      .toBeNull();
+  });
+
+  it("prefers the document the delivery comment links, and says so", () => {
+    expect(pickDeliveryDocument({
+      commentBody: "结论：done，详见 [report](/PEN/issues/PEN-1#document-report)",
+      documents: docs,
+      href,
+    })).toEqual({
+      key: "report",
+      title: "Report",
+      href: "/PEN/issues/PEN-1#document-report",
+      source: "linked_in_comment",
+      documentCount: 2,
+    });
+  });
+
+  it("falls back to the latest updated document when there is no usable link", () => {
+    for (const commentBody of [null, "no link here", "see [gone](/PEN/issues/PEN-1#document-deleted)"]) {
+      expect(pickDeliveryDocument({ commentBody, documents: docs, href })).toEqual({
+        key: "notes",
+        title: "Notes",
+        href: "/PEN/issues/PEN-1#document-notes",
+        source: "latest_updated",
+        documentCount: 2,
+      });
+    }
   });
 });

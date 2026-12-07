@@ -5,7 +5,7 @@ import { flushSync } from "react-dom";
 import { useState, type AnchorHTMLAttributes, type ReactElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AttentionItem, AttentionSourceKind } from "@paperclipai/shared";
+import type { AttentionDeliveryDocument, AttentionItem, AttentionSourceKind } from "@paperclipai/shared";
 import { approvalsApi } from "../api/approvals";
 import { ApiError } from "../api/client";
 import { issuesApi } from "../api/issues";
@@ -290,6 +290,81 @@ describe("AttentionQueueRow", () => {
     );
     expect(el.textContent).toContain("Open");
     expect(el.textContent).not.toContain("Send back to work");
+  });
+
+  function userReviewItem(document: AttentionDeliveryDocument | null | undefined) {
+    return buildItem({
+      sourceKind: "review" as AttentionSourceKind,
+      inlineResolvable: false,
+      decisionVerbs: [
+        { id: "approve", label: "Approve", description: null },
+        { id: "request_changes", label: "Request changes", description: null },
+      ],
+      subject: {
+        kind: "issue",
+        id: "issue-1",
+        companyId: "c1",
+        title: "Kai reviews the report",
+        identifier: "PAP-1",
+        status: "in_review",
+        href: "/PAP/issues/PAP-1",
+        metadata: {},
+      },
+      detail: { kind: "generic", summaryExcerpt: "Kai reviews the report", images: [], document } as AttentionItem["detail"],
+    });
+  }
+
+  it("links the deliverable on a user review card without adding a verb (PEN-1297)", () => {
+    const el = render(
+      <AttentionQueueRow
+        item={userReviewItem({
+          key: "report",
+          title: "Report",
+          href: "/PAP/issues/PAP-1#document-report",
+          source: "latest_updated",
+          documentCount: 3,
+        })}
+        companyId="c1"
+        expanded={false}
+        onToggleExpand={noop}
+        onDismiss={noop}
+      />,
+    );
+    const link = el.querySelector('[data-testid="delivery-document"]')!;
+    expect(link.getAttribute("data-delivery-document-key")).toBe("report");
+    expect(link.querySelector("a")?.getAttribute("href")).toBe("/PAP/issues/PAP-1#document-report");
+    expect(link.textContent).toContain("最近更新 · 共 3 份文档");
+    // Still a deep-link card: Open, no inline approve.
+    expect(el.textContent).toContain("Open");
+    expect(el.querySelector('[data-testid="delivery-accept"]')).toBeNull();
+    expect([...el.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Approve");
+  });
+
+  it("says plainly when a review card has no deliverable document (PEN-1297)", () => {
+    const el = render(
+      <AttentionQueueRow
+        item={userReviewItem(null)}
+        companyId="c1"
+        expanded={false}
+        onToggleExpand={noop}
+        onDismiss={noop}
+      />,
+    );
+    expect(el.querySelector('[data-testid="delivery-document-missing"]')?.textContent).toContain("缺成果文档");
+    expect(el.querySelector('[data-testid="delivery-document"]')).toBeNull();
+  });
+
+  it("shows no document line on review cards built before the field existed", () => {
+    const el = render(
+      <AttentionQueueRow
+        item={userReviewItem(undefined)}
+        companyId="c1"
+        expanded={false}
+        onToggleExpand={noop}
+        onDismiss={noop}
+      />,
+    );
+    expect(el.querySelector('[data-attention-review-document]')).toBeNull();
   });
 
   it("fires onDismiss from the row menu action", () => {

@@ -1,4 +1,4 @@
-import type { AttentionDeliverySummaryPart } from "@paperclipai/shared";
+import type { AttentionDeliveryDocument, AttentionDeliverySummaryPart } from "@paperclipai/shared";
 
 /** Delivery cards older than this are pinned to the top of the desk (PEN-1076). */
 export const DELIVERY_OVERDUE_MS = 24 * 60 * 60 * 1_000;
@@ -116,6 +116,32 @@ export function extractDeliverySummary(body: string | null | undefined): Deliver
 
   const docMatch = body.match(/\]\([^)\s]*\/issues\/[^)\s#]+#document-([A-Za-z0-9_.-]+)\)/);
   return { conclusionLines, keyNumbers, linkedDocumentKey: docMatch?.[1] ?? null };
+}
+
+/**
+ * Pick the deliverable document (PEN-1297). The rule is the one delivery cards
+ * have used since PEN-1076, now explained by `source`: a document the delivering
+ * agent's latest comment links wins; otherwise the most recently updated one.
+ * A link to a key the issue does not have is ignored. `documents` must be
+ * ordered most recently updated first.
+ */
+export function pickDeliveryDocument(input: {
+  commentBody: string | null | undefined;
+  documents: Array<{ key: string; title: string | null }>;
+  href: (key: string) => string;
+}): AttentionDeliveryDocument | null {
+  const { documents } = input;
+  if (documents.length === 0) return null;
+  const linkedKey = extractDeliverySummary(input.commentBody).linkedDocumentKey;
+  const linked = linkedKey ? documents.find((doc) => doc.key === linkedKey) : undefined;
+  const chosen = linked ?? documents[0]!;
+  return {
+    key: chosen.key,
+    title: chosen.title,
+    href: input.href(chosen.key),
+    source: linked ? "linked_in_comment" : "latest_updated",
+    documentCount: documents.length,
+  };
 }
 
 export function missingDeliveryParts(input: {

@@ -2300,7 +2300,13 @@ describeEmbeddedPostgres("attention service", () => {
         kind: "delivery",
         conclusionLines: ["v3 Android 仍落后，建议止损。"],
         keyNumbers: ["LT7 −4.5pp，样本 1.1 万"],
-        document: { key: "report", title: "Report", href: "/DLV/issues/DLV-1#document-report" },
+        document: {
+          key: "report",
+          title: "Report",
+          href: "/DLV/issues/DLV-1#document-report",
+          source: "linked_in_comment",
+          documentCount: 2,
+        },
         missing: [],
         deliveredByAgentName: "Worker",
         reviewerAgentId: null,
@@ -2417,5 +2423,303 @@ describeEmbeddedPostgres("attention service", () => {
     });
     expect(feed.items.filter((item) => item.subject.id === otherUsersCardId || item.relatedIssue?.id === otherUsersCardId))
       .toHaveLength(0);
+  });
+
+  async function attachDocuments(
+    companyId: string,
+    issueId: string,
+    docs: Array<{ key: string; title: string; updatedAt: string }>,
+  ) {
+    const rows = await db.insert(documents)
+      .values(docs.map((doc) => ({ companyId, title: doc.title, latestBody: `# ${doc.title}` })))
+      .returning();
+    await db.insert(issueDocuments).values(docs.map((doc, index) => ({
+      companyId,
+      issueId,
+      documentId: rows[index]!.id,
+      key: doc.key,
+      updatedAt: new Date(doc.updatedAt),
+    })));
+  }
+
+  it("links the deliverable on user review cards without changing their verbs (PEN-1297)", async () => {
+    const { companyId, workerId, reviewerId } = await seedCompany("URV");
+    const now = Date.parse("2026-08-02T12:00:00.000Z");
+    const multiDocId = await insertIssue({
+      companyId,
+      identifier: "URV-1",
+      title: "Kai reviews the report",
+      status: "in_review",
+      assigneeUserId: "board-user",
+      updatedAt: new Date("2026-08-02T11:00:00.000Z"),
+    });
+    const noDocId = await insertIssue({
+      companyId,
+      identifier: "URV-2",
+      title: "Kai reviews, nothing attached",
+      status: "in_review",
+      assigneeUserId: "board-user",
+      updatedAt: new Date("2026-08-02T11:00:00.000Z"),
+    });
+    const userStageId = await insertIssue({
+      companyId,
+      identifier: "URV-3",
+      title: "Agent delivery in a user review stage",
+      status: "in_review",
+      assigneeAgentId: workerId,
+      executionState: pendingUserExecutionState("board-user"),
+      updatedAt: new Date("2026-08-02T11:00:00.000Z"),
+    });
+    const agentStageId = await insertIssue({
+      companyId,
+      identifier: "URV-4",
+      title: "Agent delivery in an agent review stage",
+      status: "in_review",
+      assigneeAgentId: workerId,
+      executionState: pendingAgentExecutionState(reviewerId),
+      updatedAt: new Date("2026-08-02T11:00:00.000Z"),
+    });
+    await attachDocuments(companyId, multiDocId, [
+      { key: "report", title: "Report", updatedAt: "2026-08-01T10:00:00.000Z" },
+      { key: "scratch", title: "Scratch", updatedAt: "2026-08-02T10:00:00.000Z" },
+    ]);
+    await attachDocuments(companyId, userStageId, [
+      { key: "plan", title: "Plan", updatedAt: "2026-08-01T10:00:00.000Z" },
+    ]);
+    await attachDocuments(companyId, agentStageId, [
+      { key: "result", title: "Result", updatedAt: "2026-08-01T10:00:00.000Z" },
+    ]);
+    // A user owns URV-1, so the delivering agent is whichever agent spoke last.
+    await db.insert(issueComments).values([
+      {
+        companyId,
+        issueId: multiDocId,
+        authorAgentId: workerId,
+        body: "交付见 [report](/URV/issues/URV-1#document-report)",
+        createdAt: new Date("2026-08-02T09:00:00.000Z"),
+      },
+      {
+        companyId,
+        issueId: multiDocId,
+        authorUserId: "board-user",
+        body: "看 [scratch](/URV/issues/URV-1#document-scratch) 也行吗？",
+        createdAt: new Date("2026-08-02T09:30:00.000Z"),
+      },
+    ]);
+
+    const feed = await attentionService(db, { now: () => now })
+      .list(companyId, { userId: "board-user", all: true, allowUnscopedAll: true });
+    const reviews = new Map(feed.items
+      .filter((item) => item.sourceKind === "review")
+      .map((item) => [item.subject.id, item]));
+
+    const multiDoc = reviews.get(multiDocId)!;
+    expect(multiDoc).toMatchObject({
+      inlineResolvable: false,
+      decisionVerbs: [{ id: "approve" }, { id: "request_changes" }],
+      detail: {
+        kind: "generic",
+        document: {
+          key: "report",
+          title: "Report",
+          href: "/URV/issues/URV-1#document-report",
+          source: "linked_in_comment",
+          documentCount: 2,
+        },
+      },
+    });
+    expect(reviews.get(noDocId)?.detail).toMatchObject({ kind: "generic", document: null });
+    expect(reviews.get(userStageId)).toMatchObject({
+      decisionVerbs: [{ id: "approve" }, { id: "request_changes" }],
+      detail: {
+        kind: "generic",
+        document: { key: "plan", source: "latest_updated", documentCount: 1 },
+      },
+    });
+    // The agent-reviewed delivery keeps its delivery card; the link rides on it.
+    expect(reviews.get(agentStageId)?.detail).toMatchObject({
+      kind: "delivery",
+      reviewerAgentId: reviewerId,
+      document: { key: "result", source: "latest_updated", documentCount: 1 },
+    });
+    // Each issue still yields exactly one card.
+    expect(feed.items.filter((item) => item.subject.id === multiDocId)).toHaveLength(1);
+  });
+
+  it("lists done deliveries for lookup outside the desk, paged and searchable (PEN-1297)", async () => {
+    const { companyId, workerId } = await seedCompany("RDL");
+    const now = Date.parse("2026-08-02T12:00:00.000Z");
+    const done = async (identifier: string, title: string, completedAt: string | null, extra: Partial<Parameters<typeof insertIssue>[0]> = {}) => {
+      const id = await insertIssue({
+        companyId,
+        identifier,
+        title,
+        status: "done",
+        assigneeAgentId: workerId,
+        updatedAt: new Date("2026-08-01T00:00:00.000Z"),
+        ...extra,
+      });
+      if (completedAt) await db.update(issues).set({ completedAt: new Date(completedAt) }).where(eq(issues.id, id));
+      return id;
+    };
+    const newestId = await done("RDL-1", "Newest report", "2026-08-02T10:00:00.000Z");
+    const tieA = await done("RDL-2", "Tie A", "2026-08-01T10:00:00.123456Z");
+    const tieB = await done("RDL-3", "Tie B", "2026-08-01T10:00:00.123456Z");
+    const legacyId = await done("RDL-4", "Legacy without completedAt", null);
+    const noDocId = await done("RDL-5", "Done but nothing attached", "2026-08-02T11:00:00.000Z");
+    const privateId = randomUUID();
+    await done("RDL-6", "Private delivery", "2026-08-02T11:30:00.000Z", {
+      id: privateId,
+      visibility: "private",
+      privacyRootIssueId: privateId,
+      responsibleUserId: "private-owner",
+    });
+    const hiddenId = await done("RDL-7", "Hidden delivery", "2026-08-02T11:40:00.000Z");
+    await db.update(issues).set({ hiddenAt: new Date("2026-08-02T11:41:00.000Z") }).where(eq(issues.id, hiddenId));
+    const reviewId = await insertIssue({
+      companyId,
+      identifier: "RDL-8",
+      title: "Still in review",
+      status: "in_review",
+      assigneeAgentId: workerId,
+      updatedAt: new Date("2026-08-02T11:00:00.000Z"),
+    });
+    const cancelledId = await insertIssue({
+      companyId,
+      identifier: "RDL-9",
+      title: "Cancelled with a doc",
+      status: "cancelled",
+      assigneeAgentId: workerId,
+    });
+    for (const id of [newestId, tieA, tieB, legacyId, privateId, hiddenId, reviewId, cancelledId]) {
+      await attachDocuments(companyId, id, [{ key: "report", title: "Report", updatedAt: "2026-08-01T00:00:00.000Z" }]);
+    }
+    await attachDocuments(companyId, newestId, [{ key: "appendix", title: "Appendix", updatedAt: "2026-08-02T09:00:00.000Z" }]);
+    await db.insert(issueComments).values({
+      companyId,
+      issueId: newestId,
+      authorAgentId: workerId,
+      body: "结论在 [report](/RDL/issues/RDL-1#document-report)",
+    });
+
+    const svc = attentionService(db, { now: () => now });
+    const member = {
+      type: "board" as const,
+      source: "session" as const,
+      userId: "member",
+      companyIds: [companyId],
+      isInstanceAdmin: false,
+    };
+    const all = await svc.listRecentDeliveries(companyId, { actor: member, limit: 50 });
+    const tieOrder = [tieA, tieB].sort().reverse();
+    expect(all.items.map((item) => item.issueId)).toEqual([newestId, ...tieOrder, legacyId]);
+    expect(all.nextCursor).toBeNull();
+    expect(all.items[0]).toEqual({
+      issueId: newestId,
+      identifier: "RDL-1",
+      title: "Newest report",
+      href: "/RDL/issues/RDL-1",
+      completedAt: "2026-08-02T10:00:00.000Z",
+      deliveredByAgentId: workerId,
+      deliveredByAgentName: "Worker",
+      assigneeUserId: null,
+      document: {
+        key: "report",
+        title: "Report",
+        href: "/RDL/issues/RDL-1#document-report",
+        source: "linked_in_comment",
+        documentCount: 2,
+      },
+    });
+    expect(all.items[3]).toMatchObject({ issueId: legacyId, completedAt: "2026-08-01T00:00:00.000Z" });
+    const leaked = JSON.stringify(all);
+    for (const excluded of [noDocId, privateId, hiddenId, reviewId, cancelledId]) expect(leaked).not.toContain(excluded);
+
+    // The privacy owner sees their private delivery; nobody else does.
+    const owner = { ...member, userId: "private-owner" };
+    expect((await svc.listRecentDeliveries(companyId, { actor: owner })).items.map((item) => item.issueId))
+      .toContain(privateId);
+
+    // Keyset pages: microsecond ties must neither repeat nor skip.
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await svc.listRecentDeliveries(companyId, { actor: member, limit: 1, cursor });
+      seen.push(...page.items.map((item) => item.issueId));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+    expect(seen).toEqual(all.items.map((item) => item.issueId));
+
+    expect((await svc.listRecentDeliveries(companyId, { actor: member, q: "rdl-4" })).items.map((item) => item.issueId))
+      .toEqual([legacyId]);
+    expect((await svc.listRecentDeliveries(companyId, { actor: member, q: "tie" })).items).toHaveLength(2);
+    expect((await svc.listRecentDeliveries(companyId, { actor: member, q: "100%_" })).items).toHaveLength(0);
+    await expect(svc.listRecentDeliveries(companyId, { actor: member, cursor: "bogus" })).rejects.toThrow(/cursor/);
+    await expect(svc.listRecentDeliveries(companyId, { actor: member, limit: 51 })).rejects.toThrow(/limit/);
+
+    // History never reaches the desk: no done issue in the feed or its badge.
+    const feed = await svc.list(companyId, { userId: "member", actor: member, all: true, allowUnscopedAll: true });
+    const doneIds = new Set([newestId, tieA, tieB, legacyId, noDocId, privateId, hiddenId]);
+    expect(feed.items.filter((item) => doneIds.has(item.subject.id) || doneIds.has(item.relatedIssue?.id ?? ""))).toEqual([]);
+    expect(feed.items.filter((item) => item.sourceKind === "review").map((item) => item.subject.id)).toEqual([reviewId]);
+    expect(feed.countsBySourceKind.review).toBe(1);
+  });
+
+  it("moves a delivery from the review card to the history lookup when it is accepted (PEN-1297)", async () => {
+    const { companyId, workerId } = await seedCompany("RDT");
+    const issueId = await insertIssue({
+      companyId,
+      identifier: "RDT-1",
+      title: "Accepted delivery",
+      status: "in_review",
+      assigneeAgentId: workerId,
+      updatedAt: new Date("2026-08-02T11:00:00.000Z"),
+    });
+    await attachDocuments(companyId, issueId, [{ key: "report", title: "Report", updatedAt: "2026-08-02T10:00:00.000Z" }]);
+    const svc = attentionService(db);
+
+    const before = await svc.list(companyId, { userId: "board-user", all: true, allowUnscopedAll: true });
+    expect(before.items.find((item) => item.subject.id === issueId)?.detail).toMatchObject({
+      kind: "delivery",
+      document: { key: "report" },
+    });
+    expect((await svc.listRecentDeliveries(companyId)).items).toHaveLength(0);
+
+    await db.update(issues)
+      .set({ status: "done", completedAt: new Date("2026-08-02T12:00:00.000Z") })
+      .where(eq(issues.id, issueId));
+
+    const after = await svc.list(companyId, { userId: "board-user", all: true, allowUnscopedAll: true });
+    expect(after.items.filter((item) => item.subject.id === issueId)).toHaveLength(0);
+    expect((await svc.listRecentDeliveries(companyId)).items).toMatchObject([
+      { issueId, completedAt: "2026-08-02T12:00:00.000Z", document: { key: "report", href: "/RDT/issues/RDT-1#document-report" } },
+    ]);
+
+    // Reopened for rework → back off the history list.
+    await db.update(issues).set({ status: "in_progress", completedAt: null }).where(eq(issues.id, issueId));
+    expect((await svc.listRecentDeliveries(companyId)).items).toHaveLength(0);
+  });
+
+  it("serves the recent deliveries route to board users only (PEN-1297)", async () => {
+    const { companyId } = await seedCompany("RDR");
+    const testApp = (actor: Record<string, unknown>) => {
+      const app = express();
+      app.use(express.json());
+      app.use((req, _res, next) => {
+        (req as any).actor = actor;
+        next();
+      });
+      app.use("/api", attentionRoutes(db));
+      app.use(errorHandler);
+      return app;
+    };
+    const board = { type: "board", source: "local_implicit", userId: "board-user", companyIds: [companyId], isInstanceAdmin: false };
+    const agent = { type: "agent", source: "agent_key", companyId, agentId: randomUUID(), runId: null };
+
+    const ok = await request(testApp(board)).get(`/api/companies/${companyId}/attention/deliveries?limit=5&q=`).expect(200);
+    expect(ok.body).toEqual({ companyId, items: [], nextCursor: null });
+    await request(testApp(board)).get(`/api/companies/${companyId}/attention/deliveries?limit=abc`).expect(400);
+    await request(testApp(board)).get(`/api/companies/${companyId}/attention/deliveries?cursor=nope`).expect(400);
+    await request(testApp(agent)).get(`/api/companies/${companyId}/attention/deliveries`).expect(403);
   });
 });

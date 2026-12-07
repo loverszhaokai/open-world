@@ -184,10 +184,63 @@ export type AttentionItemDetail =
       kind: "generic";
       summaryExcerpt: string | null;
       images: AttentionDetailImage[];
+      /**
+       * Review cards only (PEN-1297): the issue's deliverable document, picked
+       * by the same rule as delivery cards. `null` means the issue has no
+       * document; absent means the card is not a review card.
+       */
+      document?: AttentionDeliveryDocument | null;
     }
   | AttentionDeliveryDetail;
 
 export type AttentionDeliverySummaryPart = "conclusion" | "numbers" | "document";
+
+/**
+ * Why a document was picked as the deliverable (PEN-1297):
+ * - `linked_in_comment`: the delivering agent's latest comment links it;
+ * - `latest_updated`: no usable link, so the issue's most recently updated document.
+ */
+export type AttentionDeliveryDocumentSource = "linked_in_comment" | "latest_updated";
+
+export interface AttentionDeliveryDocument {
+  key: string;
+  title: string | null;
+  href: string;
+  source: AttentionDeliveryDocumentSource;
+  /** Documents on the issue; more than one means the rule above made a choice. */
+  documentCount: number;
+}
+
+/**
+ * A `done` issue with at least one document, listed in the Decisions "最近交付"
+ * lookup (PEN-1297). Read-only history: it carries no decision verbs and never
+ * counts toward the desk badge.
+ */
+export interface AttentionRecentDelivery {
+  issueId: string;
+  identifier: string | null;
+  title: string;
+  href: string;
+  /** When the issue became done (falls back to `updatedAt` for legacy rows). */
+  completedAt: string;
+  deliveredByAgentId: string | null;
+  deliveredByAgentName: string | null;
+  assigneeUserId: string | null;
+  document: AttentionDeliveryDocument;
+}
+
+export interface AttentionRecentDeliveriesQuery {
+  /** Case-insensitive match on identifier or title. */
+  q?: string;
+  cursor?: string;
+  limit?: number;
+}
+
+export interface AttentionRecentDeliveriesPage {
+  companyId: string;
+  items: AttentionRecentDelivery[];
+  nextCursor: string | null;
+}
 
 /**
  * Delivery card (PEN-1076): an agent-owned `in_review` issue, summarised from
@@ -200,7 +253,7 @@ export interface AttentionDeliveryDetail {
   conclusionLines: string[];
   /** Up to three lines that carry the key numbers. */
   keyNumbers: string[];
-  document: { key: string; title: string | null; href: string } | null;
+  document: AttentionDeliveryDocument | null;
   missing: AttentionDeliverySummaryPart[];
   deliveredByAgentId: string | null;
   deliveredByAgentName: string | null;
