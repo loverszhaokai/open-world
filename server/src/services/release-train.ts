@@ -304,7 +304,7 @@ export function forecastTrains(input: ForecastInput): Forecast {
     }
     if (!q && entry?.source !== "in_review") {
       ticket.state = "not_queued";
-      ticket.note = "已审，没排车：QUEUE 没有这一行，也不在上线官的 in_review";
+      ticket.note = "已审，没排车：QUEUE 没有这一行，也不在 prelease 的 in_review";
       continue;
     }
     if (redline.length > 0) {
