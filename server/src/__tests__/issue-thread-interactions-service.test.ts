@@ -382,6 +382,81 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     expect(activity.map((entry) => entry.action)).toContain("issue.blocked_resumed_by_interaction");
   });
 
+  it("reports an identical retry on a resumed blocked task as a replay without resuming again", async () => {
+    const { companyId, issueId, agentId } = await seedSourceQuestionFixture({});
+    const issue = { id: issueId, companyId };
+    const created = await interactionsSvc.create(issue, {
+      kind: "ask_user_questions",
+      idempotencyKey: "blocked:replay",
+      continuationPolicy: "wake_assignee",
+      payload: { version: 1, questions: [{ id: "scope", prompt: "Which scope?", selectionMode: "single", options: [{ id: "phase-1", label: "Phase 1" }] }] },
+    }, { userId: "local-board" });
+    await db.update(issues).set({
+      status: "blocked",
+      assigneeAgentId: agentId,
+      unblockDescriptor: { owner: { agentId }, action: "Answer the scope question", condition: "Scope chosen" },
+    }).where(eq(issues.id, issueId));
+    const input = { answers: [{ questionId: "scope", optionIds: ["phase-1"] }] };
+    const onIdenticalReplay = vi.fn();
+    const replay = { replayIdenticalAnswer: true, onIdenticalReplay };
+
+    await interactionsSvc.answerQuestions(issue, created.id, input, { userId: "local-board" }, replay);
+    expect(onIdenticalReplay).not.toHaveBeenCalled();
+    // The assignee picks the task back up and re-blocks it before the retry lands.
+    await db.update(issues).set({ status: "blocked" }).where(eq(issues.id, issueId));
+    await interactionsSvc.answerQuestions(issue, created.id, input, { userId: "local-board" }, replay);
+
+    expect(onIdenticalReplay).toHaveBeenCalledTimes(1);
+    const [row] = await db.select({ status: issues.status }).from(issues).where(eq(issues.id, issueId));
+    expect(row?.status).toBe("blocked");
+    const activity = await db.select().from(activityLog).where(eq(activityLog.entityId, issueId));
+    expect(activity.filter((entry) => entry.action === "issue.blocked_resumed_by_interaction")).toHaveLength(1);
+    expect(await db.select().from(issueQuestionResponseDeliveries)
+      .where(eq(issueQuestionResponseDeliveries.interactionId, created.id))).toHaveLength(1);
+  });
+
+  it("reports a lost identical race on a blocked task as a replay without resuming it", async () => {
+    const { companyId, issueId, agentId } = await seedSourceQuestionFixture({});
+    const issue = { id: issueId, companyId };
+    const created = await interactionsSvc.create(issue, {
+      kind: "ask_user_questions",
+      idempotencyKey: "blocked:race",
+      continuationPolicy: "wake_assignee",
+      payload: { version: 1, questions: [{ id: "scope", prompt: "Which scope?", selectionMode: "single", options: [{ id: "phase-1", label: "Phase 1" }] }] },
+    }, { userId: "local-board" });
+    await db.update(issues).set({
+      status: "blocked",
+      assigneeAgentId: agentId,
+      unblockDescriptor: { owner: { agentId }, action: "Answer the scope question", condition: "Scope chosen" },
+    }).where(eq(issues.id, issueId));
+    const answers = [{ questionId: "scope", optionIds: ["phase-1"] }];
+    const onIdenticalReplay = vi.fn();
+
+    // The identical winner commits after this attempt read the question as pending.
+    await interactionsSvc.answerQuestions(issue, created.id, { answers }, { userId: "local-board" }, {
+      replayIdenticalAnswer: true,
+      onIdenticalReplay,
+      beforeResolveInTransaction: async () => {
+        const resolvedAt = new Date();
+        await db.update(issueThreadInteractions).set({
+          status: "answered",
+          result: { version: 1, answers, summaryMarkdown: null },
+          resolvedByUserId: "local-board",
+          resolvedAt,
+          updatedAt: resolvedAt,
+        }).where(eq(issueThreadInteractions.id, created.id));
+      },
+    });
+
+    expect(onIdenticalReplay).toHaveBeenCalledTimes(1);
+    const [row] = await db.select({ status: issues.status }).from(issues).where(eq(issues.id, issueId));
+    expect(row?.status).toBe("blocked");
+    const activity = await db.select().from(activityLog).where(eq(activityLog.entityId, issueId));
+    expect(activity.map((entry) => entry.action)).not.toContain("issue.blocked_resumed_by_interaction");
+    expect(await db.select().from(issueQuestionResponseDeliveries)
+      .where(eq(issueQuestionResponseDeliveries.interactionId, created.id))).toHaveLength(0);
+  });
+
   it("returns a blocked task to todo when its confirmation is accepted", async () => {
     const { companyId, goalId, issueId, agentId } = await seedSourceQuestionFixture({});
     const created = await interactionsSvc.create({ id: issueId, companyId }, {
