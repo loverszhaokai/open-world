@@ -283,7 +283,9 @@ describe.skipIf(!support.supported)("heartbeat workspace preparation boundary", 
 
   // PEN-821: the fresh attempt binds { mode: isolated_workspace } with no strategy,
   // which the next ordinary turn used to expand into an implicit git_worktree.
-  async function freshThenOrdinaryTurn(issueSettingsOverride?: Record<string, unknown>) {
+  async function freshThenOrdinaryTurn(issueSettingsOverride?: Record<string, unknown>,
+    // PEN-1177: run the ordinary turn on a different issue bound to the fresh directory.
+    boundIssue?: "child" | "grandchild" | "unrelated") {
     const { input, issue } = await fixture(true);
     await db.update(issues).set({ projectWorkspaceId: null }).where(eq(issues.id, issue.id));
     input.task.issueRef = await readIssue(issue.id);
@@ -295,11 +297,26 @@ describe.skipIf(!support.supported)("heartbeat workspace preparation boundary", 
     expect(first.executionWorkspace.cwd).toContain("/isolated-workspace-attempts/");
     await expect(access(join(first.executionWorkspace.cwd, ".git"))).rejects.toThrow();
     await writeFile(join(first.executionWorkspace.cwd, "notes.txt"), "fresh attempt output\n");
+    let target = issue;
+    if (boundIssue) {
+      // The shape issue creation persists for a subtask under a fresh-attempt
+      // parent: the parent's workspace and settings, but no override.
+      const bind = { companyId: issue.companyId, projectId: issue.projectId, assigneeAgentId: input.agent.id,
+        executionWorkspaceId: first.persistedExecutionWorkspace!.id, executionWorkspacePreference: "reuse_existing",
+        executionWorkspaceSettings: { mode: "isolated_workspace" }, assigneeAdapterOverrides: null };
+      let parentId: string | null = boundIssue === "unrelated" ? null : issue.id;
+      for (const title of boundIssue === "grandchild" ? ["Child", "Grandchild"] : [boundIssue]) {
+        [target] = await db.insert(issues).values({ ...bind, title, parentId }).returning();
+        parentId = target.id;
+      }
+      input.task.issueId = target.id;
+      input.task.context = { ...input.task.context, issueId: target.id };
+    }
     if (issueSettingsOverride) {
-      await db.update(issues).set({ executionWorkspaceSettings: issueSettingsOverride }).where(eq(issues.id, issue.id));
+      await db.update(issues).set({ executionWorkspaceSettings: issueSettingsOverride }).where(eq(issues.id, target.id));
     }
     const ordinaryTurn = async () => {
-      const bound = await readIssue(issue.id);
+      const bound = await readIssue(target.id);
       delete input.task.freshWorkspace;
       input.task.issueRef = bound;
       await reuse(input, first.persistedExecutionWorkspace!);
@@ -310,7 +327,7 @@ describe.skipIf(!support.supported)("heartbeat workspace preparation boundary", 
       const localEnvironment = input.environment.localEnvironment;
       const selection = await selectHeartbeatEnvironment(db, {
         run: input.run, agent: input.agent,
-        task: { issueRef: bound, issueContext: bound, issueId: issue.id, context: { issueId: issue.id },
+        task: { issueRef: bound, issueContext: bound, issueId: target.id, context: { issueId: target.id },
           executionProjectId: bound.projectId, workspaceProjectContext: { hasWorkspace: false }, boundSourceWorkspace: null,
           hasSelectedWorkspaceSource: false, taskWorkspaceIntent: null, responsibleUserId: null },
         policy: { trustPreset: input.policy.trustPreset, requestedExecutionWorkspaceMode: mode, isolatedWorkspacesEnabled: true,
@@ -330,7 +347,7 @@ describe.skipIf(!support.supported)("heartbeat workspace preparation boundary", 
         reuseIsolatedTaskDirectory: selection.reuseIsolatedTaskDirectory });
       return { selection, sourceWorkspaceConfig, prepare: () => prepareHeartbeatWorkspace(db, input) };
     };
-    return { input, issue, first, ordinaryTurn };
+    return { input, issue, target, first, ordinaryTurn };
   }
 
   it("reuses a fresh task directory on later ordinary turns instead of defaulting to git_worktree", async () => {
@@ -358,6 +375,34 @@ describe.skipIf(!support.supported)("heartbeat workspace preparation boundary", 
     expect(selection.reuseIsolatedTaskDirectory).toBe(false);
     await expect(prepare()).rejects.toMatchObject({ resultJson: { workspaceValidation: { reason: "git_worktree_base_not_git_checkout" } } });
     expect(await readFile(join(first.executionWorkspace.cwd, "notes.txt"), "utf8")).toBe("fresh attempt output\n");
+  }, 30_000);
+
+  it.each(["child", "grandchild"] as const)("lets a %s inherit its ancestor's fresh task directory instead of defaulting to git_worktree (PEN-1177)", async (boundIssue) => {
+    const { issue, target, first, ordinaryTurn } = await freshThenOrdinaryTurn(undefined, boundIssue);
+    expect(target.id).not.toBe(issue.id);
+    expect(first.persistedExecutionWorkspace!.sourceIssueId).toBe(issue.id);
+    const { selection, sourceWorkspaceConfig, prepare } = await ordinaryTurn();
+    expect(parseObject(sourceWorkspaceConfig.workspaceStrategy).type).toBe("git_worktree");
+    expect(selection.reuseIsolatedTaskDirectory).toBe(true);
+    const next = await prepare();
+    expect(next.persistedExecutionWorkspace).toMatchObject({ id: first.persistedExecutionWorkspace!.id,
+      strategyType: "project_primary", mode: "isolated_workspace" });
+    expect(next.executionWorkspace.cwd).toBe(first.executionWorkspace.cwd);
+    expect(await readFile(join(next.executionWorkspace.cwd, "notes.txt"), "utf8")).toBe("fresh attempt output\n");
+    expect((await readIssue(target.id)).executionWorkspaceId).toBe(first.persistedExecutionWorkspace!.id);
+  }, 30_000);
+
+  it("still refuses an explicitly requested git_worktree on a subtask's inherited non-Git directory", async () => {
+    const { ordinaryTurn } = await freshThenOrdinaryTurn({ mode: "isolated_workspace", workspaceStrategy: { type: "git_worktree" } }, "child");
+    const { selection, prepare } = await ordinaryTurn();
+    expect(selection.reuseIsolatedTaskDirectory).toBe(false);
+    await expect(prepare()).rejects.toMatchObject({ resultJson: { workspaceValidation: { reason: "git_worktree_base_not_git_checkout" } } });
+  }, 30_000);
+
+  it("does not treat another task's fresh directory as task-owned for an unrelated issue", async () => {
+    const { ordinaryTurn } = await freshThenOrdinaryTurn(undefined, "unrelated");
+    const { selection } = await ordinaryTurn();
+    expect(selection.reuseIsolatedTaskDirectory).toBe(false);
   }, 30_000);
 
   async function reuse(input: HeartbeatWorkspacePreparationInput, workspace: NonNullable<Awaited<ReturnType<typeof prepareHeartbeatWorkspace>>["persistedExecutionWorkspace"]>) {

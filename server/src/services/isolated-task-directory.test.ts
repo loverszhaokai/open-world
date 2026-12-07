@@ -158,6 +158,29 @@ describe("isolated task directories", () => {
       expect(await isRetainedIsolatedTaskDirectory({ ...identity, workspace: stored(cwd, override) })).toBe(false);
     });
 
+    it("accepts an ancestor's directory only for a descendant of that ancestor (PEN-1177)", async () => {
+      const identity = await setup();
+      const parent = { ...identity, issueId: "issue-parent" };
+      for (const cwd of [
+        await materializeIsolatedTaskDirectory({ ...parent, attemptId: "run-1" }),
+        await materializeIsolatedTaskDirectory(parent),
+      ]) {
+        const workspace = stored(cwd, { sourceIssueId: "issue-parent" });
+        expect(await isRetainedIsolatedTaskDirectory({ ...identity, workspace, ancestorIssueIds: ["issue-parent"] })).toBe(true);
+        expect(await isRetainedIsolatedTaskDirectory({ ...identity, workspace, ancestorIssueIds: ["grandparent", "issue-parent"] })).toBe(true);
+        expect(await isRetainedIsolatedTaskDirectory({ ...identity, workspace })).toBe(false);
+        expect(await isRetainedIsolatedTaskDirectory({ ...identity, workspace, ancestorIssueIds: ["issue-2"] })).toBe(false);
+        expect(await isRetainedIsolatedTaskDirectory({ ...identity, workspace: { ...workspace, companyId: "company-2" },
+          ancestorIssueIds: ["issue-parent"] })).toBe(false);
+      }
+      // A stored source issue cannot point at a directory that belongs to another task.
+      const otherTask = await materializeIsolatedTaskDirectory({ ...identity, issueId: "issue-2", attemptId: "run-1" });
+      expect(await isRetainedIsolatedTaskDirectory({ ...identity, workspace: stored(otherTask, { sourceIssueId: "issue-parent" }),
+        ancestorIssueIds: ["issue-parent"] })).toBe(false);
+      expect(await isRetainedIsolatedTaskDirectory({ ...identity, workspace: stored(otherTask, { sourceIssueId: null }),
+        ancestorIssueIds: ["issue-parent"] })).toBe(false);
+    });
+
     it("rejects directories outside this task's Paperclip-owned roots", async () => {
       const identity = await setup();
       const attempt = await materializeIsolatedTaskDirectory({ ...identity, attemptId: "run-1" });
