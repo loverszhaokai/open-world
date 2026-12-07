@@ -101,6 +101,28 @@ describe("IssueRow", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each(["legacy", "task"] as const)("shows P0–P3 on %s rows", (presentation) => {
+    const root = createRoot(container);
+    for (const [priority, label] of [["critical", "P0"], ["high", "P1"], ["medium", "P2"], ["low", "P3"]] as const) {
+      act(() => root.render(<IssueRow presentation={presentation} issue={createIssue({ priority })} />));
+      expect(container.querySelector(`[aria-label="Priority ${label}"]`)?.textContent).toBe(label);
+    }
+    act(() => root.unmount());
+  });
+
+  it("edits priority through the row badge using the existing API value", () => {
+    const root = createRoot(container);
+    const onPriorityChange = vi.fn();
+    act(() => root.render(<IssueRow issue={createIssue({ priority: "medium" })} onPriorityChange={onPriorityChange} />));
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Change priority (current: P2 · Medium)"]')!;
+    act(() => trigger.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    const option = [...document.body.querySelectorAll("button")].find((button) => button.textContent === "P0 · Critical")!;
+    expect(option).toBeDefined();
+    act(() => option.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(onPriorityChange).toHaveBeenCalledWith("critical");
+    act(() => root.unmount());
+  });
+
   it("renders the list status glyph at md (16px)", () => {
     const root = createRoot(container);
 

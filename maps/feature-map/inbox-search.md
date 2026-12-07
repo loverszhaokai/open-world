@@ -108,6 +108,8 @@ after switching company/account to verify suppression and isolation.
 
 ## Gotchas
 
+- Inbox 默认按未读、Needs me、已读分层，各层内按 P0–P3 排序。任务行的标记可直接修改优先级；同时未读且需要处理的任务只出现在未读层。搜索补充结果保留原有独立分区。
+
 - [Command-palette and keyboard entry points](./navigation-preferences.md#palette-shortcuts) also reach search. Verify quick-filter/query handoff separately from opening the full search route.
 - Notifications do not grant task access or change Mine membership.
 - A feature-map recipe and mocked UI tests do not prove live multiplayer behavior.

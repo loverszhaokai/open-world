@@ -1085,7 +1085,8 @@ export function groupInboxWorkItems(
 function stripInboxSearchGroupPrefix(groupKey: string) {
   return groupKey
     .replace(/^archived-search:/, "")
-    .replace(/^other-search:/, "");
+    .replace(/^other-search:/, "")
+    .replace(/^(unread|needs-me|read):/, "");
 }
 
 function firstIssueFromInboxWorkItems(items: InboxWorkItem[]): Issue | null {

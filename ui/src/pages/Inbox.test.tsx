@@ -485,6 +485,31 @@ describe("Inbox toolbar", () => {
     act(() => root.unmount());
   });
 
+  it("renders unread before Needs me before read, with P0 before P3 within unread", async () => {
+    routerMock.location.pathname = "/inbox/mine";
+    localStorage.setItem("paperclip:inbox:group-by", "none");
+    const unreadLow = createIssue({ id: "ul", title: "Unread low", priority: "low", isUnreadForMe: true });
+    const unreadCritical = createIssue({ id: "uc", title: "Unread critical", priority: "critical", isUnreadForMe: true });
+    const waiting = createIssue({ id: "n", title: "Needs action", priority: "critical", hasPendingRequestForMe: true });
+    const read = createIssue({ id: "r", title: "Already read", priority: "critical" });
+    apiMocks.issuesList.mockResolvedValue([read, waiting, unreadLow, unreadCritical]);
+    apiMocks.needsMeList.mockResolvedValue([waiting, unreadCritical]);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<QueryClientProvider client={client}><Inbox /></QueryClientProvider>));
+      await vi.waitFor(() => {
+        const titles = [...container.querySelectorAll('[data-slot="task-row-title"]')].map((row) => row.textContent);
+        expect(titles).toEqual(["Unread critical", "Unread low", "Needs action", "Already read"]);
+      });
+      expect(container.querySelectorAll('[aria-label="Priority P0"]')).toHaveLength(3);
+      expect(container.querySelectorAll('[aria-label="Priority P3"]')).toHaveLength(1);
+    } finally {
+      act(() => root.unmount());
+      client.clear();
+    }
+  });
+
   it("shows Needs me above Mine without repeating its rows (PEN-698)", async () => {
     routerMock.location.pathname = "/inbox/mine";
     const waiting = createIssue({ id: "waiting-row", identifier: "PAP-698", title: "Card waits on me", status: "in_review" });
@@ -802,7 +827,7 @@ describe("Inbox toolbar", () => {
     act(() => root.unmount());
   });
 
-  it("groups ungrouped attention items by Today, Yesterday, and Earlier", async () => {
+  it("uses attention tiers without misleading date separators under priority sorting", async () => {
     routerMock.location.pathname = "/inbox/mine";
     const now = new Date();
     const localNoon = (daysAgo: number) =>
@@ -828,7 +853,7 @@ describe("Inbox toolbar", () => {
 
     const separators = [...container.querySelectorAll('[data-testid="inbox-date-group"]')];
     expect(separators.map((node) => node.textContent?.trim()))
-      .toEqual(["Today", "Yesterday", "Earlier"]);
+      .toEqual([]);
     expect(separators.every((separator) => (
       separator.querySelectorAll("[data-date-group-rule]").length === 2
     ))).toBe(true);
@@ -1019,10 +1044,10 @@ describe("Inbox toolbar", () => {
       );
     });
     await vi.waitFor(() => {
-      expect(container.querySelectorAll("[data-inbox-item]").length).toBeGreaterThanOrEqual(2);
+      expect(container.querySelectorAll("[data-inbox-item]:has(a[data-inbox-issue-link])").length).toBeGreaterThanOrEqual(2);
     });
 
-    const rows = container.querySelectorAll("[data-inbox-item]");
+    const rows = container.querySelectorAll("[data-inbox-item]:has(a[data-inbox-issue-link])");
 
     // The hover wash lives on the IssueRow root band (the overlay link's
     // parent), not the overlay link itself.
@@ -1240,7 +1265,7 @@ describe("Inbox toolbar", () => {
         );
       });
       await vi.waitFor(() => {
-        expect(container.querySelectorAll("[data-inbox-item]").length).toBeGreaterThanOrEqual(3);
+        expect(orderOf()).toHaveLength(3);
       });
       expect(orderOf()).toEqual(["A", "B", "C"]);
 

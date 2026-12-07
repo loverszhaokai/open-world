@@ -1,3 +1,4 @@
+import { buildAttentionInboxSections } from "../lib/inbox-attention";
 import { issueFacetPath } from "../lib/issue-facet-filters";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "@/lib/router";
@@ -99,7 +100,6 @@ import {
   buildNeedsMeInboxSection,
   INBOX_NEEDS_ME_SECTION_KEY,
   needsMeUnreadRowsWhenCollapsed,
-  withoutNeedsMeItems,
 } from "../lib/inbox-needs-me";
 import { timeAgo } from "../lib/timeAgo";
 import { Button } from "@/components/ui/button";
@@ -1501,12 +1501,8 @@ function StreamlinedInbox({
     [approvals, currentUserId, needsMeIssuesRaw, normalizedSearchQuery, tab],
   );
   const freshGroupedSections = useMemo<InboxGroupedSection[]>(() => [
-    ...(needsMeSection ? [needsMeSection] : []),
-    ...buildGroupedInboxSections(
-      withoutNeedsMeItems(filteredWorkItems, needsMeSection),
-      groupBy,
-      inboxWorkspaceGrouping,
-      { nestingEnabled },
+    ...buildAttentionInboxSections(
+      filteredWorkItems, needsMeSection, groupBy, inboxWorkspaceGrouping, nestingEnabled, readItems,
     ),
     ...buildGroupedInboxSections(
       getInboxWorkItems({ issues: archivedSearchIssues, approvals: [] }),
@@ -1528,6 +1524,7 @@ function StreamlinedInbox({
     issueSearchSupplementResults,
     needsMeSection,
     nestingEnabled,
+    readItems,
   ]);
 
   // --- Order pinning (PAP-16015) ---
@@ -2914,6 +2911,7 @@ function StreamlinedInbox({
                     <IssueRow
                       key={`issue:${issue.id}`}
                       issue={issue}
+                      onPriorityChange={(priority) => updateIssueMutation.mutate({ issue, data: { priority } })}
                       presentation={streamlinedUiEnabled ? "task" : "legacy"}
                       issueLinkState={issueLinkState}
                       treeGuides={depth}
@@ -3157,13 +3155,13 @@ function StreamlinedInbox({
                       </div>
                     );
                     const currentDateGroup = taskDateGroup(item.timestamp);
-                    const dateGroupLabel = streamlinedUiEnabled
+                    const dateGroupLabel = group.searchSection !== "none" && streamlinedUiEnabled
                       && filterPreferences.showDateGroupSeparators
                       && groupBy === "none"
                       ? taskDateGroupSeparator(previousDateGroup, currentDateGroup)
                       : null;
                     previousDateGroup = currentDateGroup;
-                    const showLegacyEarlierDivider = !streamlinedUiEnabled
+                    const showLegacyEarlierDivider = group.searchSection !== "none" && !streamlinedUiEnabled
                       && groupBy === "none"
                       && item.timestamp > 0
                       && item.timestamp < legacyTodayCutoff
