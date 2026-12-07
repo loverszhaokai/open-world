@@ -81,41 +81,37 @@ describe("missingDeliveryParts", () => {
   });
 });
 
-describe("pickDeliveryDocument (PEN-1297)", () => {
+describe("pickDeliveryDocument (PEN-1297, rule from PEN-1298)", () => {
   const href = (key: string) => `/PEN/issues/PEN-1#document-${key}`;
-  const docs = [
-    { key: "notes", title: "Notes" },
-    { key: "report", title: "Report" },
-  ];
 
   it("returns null when the issue has no document", () => {
-    expect(pickDeliveryDocument({ commentBody: "see [report](/PEN/issues/PEN-1#document-report)", documents: [], href }))
-      .toBeNull();
+    expect(pickDeliveryDocument({ documents: [], href })).toBeNull();
   });
 
-  it("prefers the document the delivery comment links, and says so", () => {
+  it("prefers the report document even when another one is newer", () => {
     expect(pickDeliveryDocument({
-      commentBody: "结论：done，详见 [report](/PEN/issues/PEN-1#document-report)",
-      documents: docs,
+      documents: [{ key: "notes", title: "Notes" }, { key: "report", title: "Report" }],
       href,
     })).toEqual({
       key: "report",
       title: "Report",
       href: "/PEN/issues/PEN-1#document-report",
-      source: "linked_in_comment",
+      source: "report",
       documentCount: 2,
     });
   });
 
-  it("falls back to the latest updated document when there is no usable link", () => {
-    for (const commentBody of [null, "no link here", "see [gone](/PEN/issues/PEN-1#document-deleted)"]) {
-      expect(pickDeliveryDocument({ commentBody, documents: docs, href })).toEqual({
-        key: "notes",
-        title: "Notes",
-        href: "/PEN/issues/PEN-1#document-notes",
-        source: "latest_updated",
-        documentCount: 2,
-      });
-    }
+  it("falls back to the most recently updated document when there is no report", () => {
+    // PEN-912 shape: daily + today, no report.
+    expect(pickDeliveryDocument({
+      documents: [{ key: "today", title: "Today" }, { key: "daily", title: "Daily" }],
+      href,
+    })).toEqual({
+      key: "today",
+      title: "Today",
+      href: "/PEN/issues/PEN-1#document-today",
+      source: "latest_updated",
+      documentCount: 2,
+    });
   });
 });

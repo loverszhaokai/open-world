@@ -4,18 +4,19 @@ import { Link } from "@/lib/router";
 import { cn } from "../lib/utils";
 
 const SOURCE_LABEL: Record<AttentionDeliveryDocumentSource, string> = {
-  linked_in_comment: "交付评论指定",
+  report: "report",
   latest_updated: "最近更新",
 };
 
 const SOURCE_TITLE: Record<AttentionDeliveryDocumentSource, string> = {
-  linked_in_comment: "交付人最新评论里链接的文档",
-  latest_updated: "交付评论没有链接文档，取这单最近更新的文档",
+  report: "这单有 key 为 report 的文档，优先打开它",
+  latest_updated: "这单没有 report 文档，打开最近更新的那份",
 };
 
 /**
- * Direct link to an issue's deliverable document (PEN-1297), with the reason it
- * was picked so a multi-document issue never silently opens the wrong one.
+ * Direct link to an issue's deliverable document (PEN-1297; rule from PEN-1298:
+ * `report` first, else the most recently updated), with the reason it was
+ * picked and 另有 N 份 when the issue has more documents.
  * Shared by delivery cards, review cards and the 最近交付 lookup.
  */
 export function DeliveryDocumentLink({ document, className }: { document: AttentionDeliveryDocument; className?: string }) {
@@ -36,7 +37,7 @@ export function DeliveryDocumentLink({ document, className }: { document: Attent
       </Link>
       <span className="text-(length:--text-nano) text-muted-foreground" title={SOURCE_TITLE[document.source]}>
         {SOURCE_LABEL[document.source]}
-        {document.documentCount > 1 ? ` · 共 ${document.documentCount} 份文档` : ""}
+        {document.documentCount > 1 ? ` · 另有 ${document.documentCount - 1} 份` : ""}
       </span>
     </span>
   );
@@ -50,7 +51,7 @@ export function MissingDeliveryDocument({ className }: { className?: string }) {
       data-testid="delivery-document-missing"
     >
       <FileText className="h-3.5 w-3.5" aria-hidden />
-      缺成果文档：这单没有附文档，打开任务看评论
+      无成果文档
     </span>
   );
 }

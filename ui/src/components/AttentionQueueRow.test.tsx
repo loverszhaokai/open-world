@@ -333,7 +333,7 @@ describe("AttentionQueueRow", () => {
     const link = el.querySelector('[data-testid="delivery-document"]')!;
     expect(link.getAttribute("data-delivery-document-key")).toBe("report");
     expect(link.querySelector("a")?.getAttribute("href")).toBe("/PAP/issues/PAP-1#document-report");
-    expect(link.textContent).toContain("最近更新 · 共 3 份文档");
+    expect(link.textContent).toContain("最近更新 · 另有 2 份");
     // Still a deep-link card: Open, no inline approve.
     expect(el.textContent).toContain("Open");
     expect(el.querySelector('[data-testid="delivery-accept"]')).toBeNull();
@@ -350,7 +350,7 @@ describe("AttentionQueueRow", () => {
         onDismiss={noop}
       />,
     );
-    expect(el.querySelector('[data-testid="delivery-document-missing"]')?.textContent).toContain("缺成果文档");
+    expect(el.querySelector('[data-testid="delivery-document-missing"]')?.textContent).toContain("无成果文档");
     expect(el.querySelector('[data-testid="delivery-document"]')).toBeNull();
   });
 

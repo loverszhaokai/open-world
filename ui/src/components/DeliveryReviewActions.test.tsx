@@ -75,7 +75,7 @@ function detail(overrides: Partial<AttentionDeliveryDetail> = {}): AttentionDeli
       key: "report",
       title: "Report",
       href: "/PEN/issues/PEN-1#document-report",
-      source: "linked_in_comment",
+      source: "report",
       documentCount: 2,
     },
     missing: [],
@@ -116,7 +116,7 @@ describe("DeliveryReviewActions", () => {
     expect(summary.textContent).toContain("CTR +12%");
     expect(summary.querySelector("a")?.getAttribute("href")).toBe("/PEN/issues/PEN-1#document-report");
     // The pick is explained, so a multi-document issue never silently opens another one (PEN-1297).
-    expect(summary.querySelector('[data-testid="delivery-document"]')?.textContent).toContain("交付评论指定 · 共 2 份文档");
+    expect(summary.querySelector('[data-testid="delivery-document"]')?.textContent).toContain("report · 另有 1 份");
     expect(el.querySelector('[data-testid="delivery-overdue"]')).not.toBeNull();
     expect(el.querySelector('[data-testid="delivery-missing"]')).toBeNull();
   });

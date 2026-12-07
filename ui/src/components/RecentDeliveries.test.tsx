@@ -72,7 +72,7 @@ function delivery(n: number): AttentionRecentDelivery {
       key: "report",
       title: "Report",
       href: `/PEN/issues/PEN-${n}#document-report`,
-      source: "linked_in_comment",
+      source: "report",
       documentCount: 1,
     },
   };

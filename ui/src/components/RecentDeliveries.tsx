@@ -19,7 +19,8 @@ const SEARCH_DEBOUNCE_MS = 300;
  * delivery stays findable after it leaves `in_review`. Read-only history — no
  * verbs, and it is a separate query, so it never touches the desk badge. Pages
  * through the whole history with 查看更多, and the search reaches anything
- * beyond the loaded window.
+ * beyond the loaded window. Mounted on the Dashboard (above Recent Tasks, not
+ * gated by enableDecisions) and on /decisions — same component, same query.
  */
 export function RecentDeliveries({ companyId }: { companyId: string }) {
   // Open by default: the point is that a finished delivery is one click away.

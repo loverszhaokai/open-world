@@ -118,28 +118,28 @@ export function extractDeliverySummary(body: string | null | undefined): Deliver
   return { conclusionLines, keyNumbers, linkedDocumentKey: docMatch?.[1] ?? null };
 }
 
+/** The document key that is always the deliverable when present (PEN-1298 CPO rule). */
+export const DELIVERY_REPORT_DOCUMENT_KEY = "report";
+
 /**
- * Pick the deliverable document (PEN-1297). The rule is the one delivery cards
- * have used since PEN-1076, now explained by `source`: a document the delivering
- * agent's latest comment links wins; otherwise the most recently updated one.
- * A link to a key the issue does not have is ignored. `documents` must be
- * ordered most recently updated first.
+ * Pick the deliverable document (PEN-1297, rule set by CPO in PEN-1298): the
+ * `report` document wins; otherwise the most recently updated one. `source`
+ * says which branch applied and `documentCount` lets the card show 另有 N 份.
+ * `documents` must be ordered most recently updated first.
  */
 export function pickDeliveryDocument(input: {
-  commentBody: string | null | undefined;
   documents: Array<{ key: string; title: string | null }>;
   href: (key: string) => string;
 }): AttentionDeliveryDocument | null {
   const { documents } = input;
   if (documents.length === 0) return null;
-  const linkedKey = extractDeliverySummary(input.commentBody).linkedDocumentKey;
-  const linked = linkedKey ? documents.find((doc) => doc.key === linkedKey) : undefined;
-  const chosen = linked ?? documents[0]!;
+  const report = documents.find((doc) => doc.key === DELIVERY_REPORT_DOCUMENT_KEY);
+  const chosen = report ?? documents[0]!;
   return {
     key: chosen.key,
     title: chosen.title,
     href: input.href(chosen.key),
-    source: linked ? "linked_in_comment" : "latest_updated",
+    source: report ? "report" : "latest_updated",
     documentCount: documents.length,
   };
 }

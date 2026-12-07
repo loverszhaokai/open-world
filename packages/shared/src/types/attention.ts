@@ -196,24 +196,24 @@ export type AttentionItemDetail =
 export type AttentionDeliverySummaryPart = "conclusion" | "numbers" | "document";
 
 /**
- * Why a document was picked as the deliverable (PEN-1297):
- * - `linked_in_comment`: the delivering agent's latest comment links it;
- * - `latest_updated`: no usable link, so the issue's most recently updated document.
+ * Why a document was picked as the deliverable (PEN-1297, rule from PEN-1298):
+ * - `report`: the issue has a document keyed `report`;
+ * - `latest_updated`: no `report`, so the issue's most recently updated document.
  */
-export type AttentionDeliveryDocumentSource = "linked_in_comment" | "latest_updated";
+export type AttentionDeliveryDocumentSource = "report" | "latest_updated";
 
 export interface AttentionDeliveryDocument {
   key: string;
   title: string | null;
   href: string;
   source: AttentionDeliveryDocumentSource;
-  /** Documents on the issue; more than one means the rule above made a choice. */
+  /** Documents on the issue; the card shows 另有 N 份 for the rest. */
   documentCount: number;
 }
 
 /**
- * A `done` issue with at least one document, listed in the Decisions "最近交付"
- * lookup (PEN-1297). Read-only history: it carries no decision verbs and never
+ * A `done` issue with at least one document, listed in the "最近交付" lookup
+ * (Dashboard and Decisions) (PEN-1297). Read-only history: it carries no decision verbs and never
  * counts toward the desk badge.
  */
 export interface AttentionRecentDelivery {

@@ -1007,10 +1007,10 @@ interface DeliveryContext extends DeliveryDocumentContext {
 }
 
 /**
- * What the deliverable-document rule needs (PEN-1297): the delivering agent's
- * latest comment and the issue's documents. Shared by delivery cards, generic
- * review cards and the recent-deliveries lookup so all three pick the same
- * document. Callers pass issue ids already filtered through the read condition.
+ * Delivery context (PEN-1297): the delivering agent's latest comment (for the
+ * card summary) and the issue's documents (for the deliverable-document rule).
+ * Shared by delivery cards, generic review cards and the recent-deliveries
+ * lookup so all three pick the same document. Callers pass issue ids already filtered through the read condition.
  */
 async function deliveryDocumentContextMap(db: Db, companyId: string, issueIds: string[]) {
   const map = new Map<string, DeliveryDocumentContext>();
@@ -1063,7 +1063,6 @@ async function deliveryDocumentContextMap(db: Db, companyId: string, issueIds: s
 
 function deliveryDocument(prefix: string, issue: Pick<IssueSubjectRow, "id" | "identifier">, context: DeliveryDocumentContext | undefined) {
   return pickDeliveryDocument({
-    commentBody: context?.deliveryComment?.body,
     documents: context?.documents ?? [],
     href: (key) => `${issueHref(prefix, issue)}#document-${key}`,
   });
