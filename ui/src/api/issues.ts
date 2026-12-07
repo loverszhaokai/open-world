@@ -117,6 +117,7 @@ export type IssueListFilters = {
   includeAgentCreatedTasks?: boolean;
   includeParticipatedTasks?: boolean;
   includeRoutineExecutions?: boolean;
+  includePluginOperations?: boolean;
   includeBlockedBy?: boolean;
   includeBlockedInboxAttention?: boolean;
   includeLiveDescendantSummary?: boolean;
@@ -181,6 +182,8 @@ function issueListSearchParams(filters?: IssueListFilters) {
     params.set("includeAgentCreatedTasks", String(filters.includeAgentCreatedTasks));
   if (filters?.includeRoutineExecutions)
     params.set("includeRoutineExecutions", "true");
+  if (filters?.includePluginOperations)
+    params.set("includePluginOperations", "true");
   if (filters?.includeBlockedBy) params.set("includeBlockedBy", "true");
   if (filters?.includeBlockedInboxAttention)
     params.set("includeBlockedInboxAttention", "true");

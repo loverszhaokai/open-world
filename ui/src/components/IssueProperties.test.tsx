@@ -1255,6 +1255,22 @@ describe("IssueProperties", () => {
     act(() => root.unmount());
   });
 
+  it("offers project subtask sync from readable descendants the sub-task list hides", async () => {
+    const syncOption = () => [...container.querySelectorAll("label")]
+      .find((label) => label.textContent === "Also update subtasks you can access (including nested tasks)");
+    const onUpdate = vi.fn();
+    let root = renderProperties(container, { issue: createIssue(), childIssues: [], hasProjectSyncSubtasks: true, onUpdate });
+    await flush();
+    const checkbox = syncOption()?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    expect(checkbox?.checked).toBe(false);
+    act(() => root.unmount());
+
+    root = renderProperties(container, { issue: createIssue(), childIssues: [], onUpdate });
+    await flush();
+    expect(syncOption()).toBeUndefined();
+    act(() => root.unmount());
+  });
+
   it("exposes the add-subtask action from the relationships picker", async () => {
     mockInstanceSettingsApi.getExperimental.mockResolvedValue({
       enableClassicTaskInterface: true,

@@ -126,9 +126,12 @@ server; label/project filtering does not depend on which tasks were already load
 Existing visibility, search, and other filters still apply.
 
 When changing a task’s project from its header or properties panel, tasks with
-subtasks offer an unchecked **Also update all subtasks (including nested tasks)**
-option. Selecting it updates readable descendants, including completed and
-automated tasks, through the normal permission-checked task API. Clearing the
+subtasks offer an unchecked **Also update subtasks you can access (including
+nested tasks)** option. The option also appears when the only subtasks are
+routine runs or plugin operations. Selecting it updates descendants you can
+read, including completed, routine-run and plugin-operation tasks, through the
+normal permission-checked task API; tasks you cannot read are not listed or
+changed. Clearing the
 project works the same way. Updates are sequential; a failure reports partial
 progress and the failed task, and selecting the project again retries the
 remaining changes. Without the checkbox, only the selected task changes.

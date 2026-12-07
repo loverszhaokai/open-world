@@ -47,7 +47,7 @@ export function ProjectPickerOptions({
       {hasSubtasks && (
         <label className="flex items-center gap-2 px-2 py-1.5 text-xs">
           <input type="checkbox" checked={includeSubtasks} onChange={(event) => setIncludeSubtasks(event.target.checked)} />
-          Also update all subtasks (including nested tasks)
+          Also update subtasks you can access (including nested tasks)
         </label>
       )}
       <input

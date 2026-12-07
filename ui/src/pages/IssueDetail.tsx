@@ -1,4 +1,4 @@
-import { updateIssueWithSubtaskProjects } from "../lib/update-issue-project";
+import { projectSyncDescendantFilters, updateIssueWithSubtaskProjects } from "../lib/update-issue-project";
 import { IssueLabelChips } from "../components/IssueLabelChips";
 import { useTaskRetry } from "../hooks/useTaskRetry";
 import { grokBotApi } from "@/api/grokBot";
@@ -3617,6 +3617,16 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     ),
   });
   const rawChildIssues: Issue[] = rawChildIssuesData ?? EMPTY_ISSUES;
+  // The sub-task list hides plugin operations; the project sync option also
+  // covers them and routine runs, so a task with only those still offers it.
+  const hasListedChildIssues = rawChildIssues.some((child) => child.id !== issue?.id);
+  const projectSyncDescendantsQuery = useQuery({
+    queryKey: [...queryKeys.issues.listByDescendantRoot(resolvedCompanyId ?? "pending", issue?.id ?? "pending"), "project-sync"],
+    queryFn: () => issuesApi.list(resolvedCompanyId!, { ...projectSyncDescendantFilters(issue!.id), limit: 2 }),
+    enabled: !!resolvedCompanyId && !!issue?.id && !issue.id.startsWith("chat:") && !childIssuesLoading && !hasListedChildIssues,
+  });
+  const hasProjectSyncSubtasks = hasListedChildIssues
+    || (projectSyncDescendantsQuery.data ?? EMPTY_ISSUES).some((child) => child.id !== issue?.id);
   const createdTasksQuery = useQuery({
     queryKey: queryKeys.issues.listCreatedFromIssue(
       resolvedCompanyId ?? "pending",
@@ -6117,6 +6127,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     const sharedProps = {
       issue: panelIssue,
       childIssues: panelChildIssues,
+      hasProjectSyncSubtasks,
       issueLinkState: streamlinedTaskDetailEnabled
         ? relationIssueLinkState
         : undefined,
@@ -6188,6 +6199,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     openSkill,
     handleSkillOpened,
     panelChildIssues,
+    hasProjectSyncSubtasks,
     panelIssue,
     suppressPanelUntilPlan,
     relationIssueLinkState,
@@ -7601,7 +7613,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
           projectId={issue.projectId ?? null}
           project={resolvedProject ?? issue.project ?? null}
           projects={orderedProjects}
-          hasSubtasks={childIssues.length > 0}
+          hasSubtasks={hasProjectSyncSubtasks}
           onChange={(projectId, includeSubtasks) => updateIssue.mutate({ projectId, ...(includeSubtasks ? { includeSubtasks: true } : {}) })}
         />
 

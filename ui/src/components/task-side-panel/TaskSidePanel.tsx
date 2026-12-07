@@ -98,6 +98,7 @@ export interface TaskSidePanelProps {
   onBrowserOpened?: () => void;
   accountScope: string;
   childIssues?: Issue[];
+  hasProjectSyncSubtasks?: boolean;
   issueLinkState?: unknown;
   onAddSubIssue?: () => void;
   onUpdate: (data: Record<string, unknown>) => void;
@@ -245,6 +246,7 @@ export function TaskSidePanel({
   issue,
   accountScope,
   childIssues = [],
+  hasProjectSyncSubtasks,
   issueLinkState,
   onAddSubIssue,
   onUpdate,
@@ -742,6 +744,7 @@ export function TaskSidePanel({
       <IssueProperties
         issue={issue}
         childIssues={childIssues}
+        hasProjectSyncSubtasks={hasProjectSyncSubtasks}
         issueLinkState={issueLinkState}
         onAddSubIssue={onAddSubIssue}
         onUpdate={onUpdate}
