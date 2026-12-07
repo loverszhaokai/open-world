@@ -12,6 +12,12 @@ import {
   NATIVE_HARNESS_BACKUP_EXPIRATION_STARTUP_DELAY_MS,
   nativeHarnessBackupExpirationService,
 } from "./services/native-runtime/native-harness-backup-expiration.js";
+import {
+  CLAUDE_WEEK_QUOTA_ALERT_INTERVAL_MS,
+  CLAUDE_WEEK_QUOTA_ALERT_STARTUP_DELAY_MS,
+  claudeWeekQuotaAlertService,
+  readClaudeWeekQuotaAlertConfig,
+} from "./services/claude-week-quota-alert.js";
 import { gitRestorePointRetentionService, registerGitRestorePointWork } from "./services/git-restore-point-ledger.js";
 import { markGitRestorePointExpired } from "./services/git-restore-point-storage.js";
 import { subscribeAllCompanyLiveEvents } from "./services/live-events.js";
@@ -1320,6 +1326,31 @@ async function startServerWithDatabaseTeardown(
   voteCollectionBackstopInterval.unref?.();
   const voteCollectionBackstopStartup = setTimeout(runVoteCollectionBackstopTick, VOTE_COLLECTION_BACKSTOP_STARTUP_DELAY_MS);
   voteCollectionBackstopStartup.unref?.();
+  // PEN-1259: hourly weekly-quota warning for the host Claude login. Off unless
+  // PAPERCLIP_CLAUDE_WEEK_QUOTA_ALERT_{COMPANY,USER}_ID are set; its own timer,
+  // so a failed read only logs and never touches runs.
+  const claudeWeekQuotaAlertConfig = readClaudeWeekQuotaAlertConfig();
+  const claudeWeekQuotaAlert = claudeWeekQuotaAlertConfig
+    ? claudeWeekQuotaAlertService(db as any, claudeWeekQuotaAlertConfig)
+    : null;
+  let claudeWeekQuotaAlertInFlight = false;
+  const checkClaudeWeekQuota = () => {
+    if (!claudeWeekQuotaAlert || claudeWeekQuotaAlertInFlight || isIdleTaskDrainActive() || heartbeatSchedulerStopped || isWarmStandby()) return;
+    claudeWeekQuotaAlertInFlight = true;
+    trackHeartbeatSchedulerWork(claudeWeekQuotaAlert.tick()
+      .catch((err) => {
+        logger.warn({ errName: err instanceof Error ? err.name : typeof err }, "claude week quota check failed");
+      })
+      .finally(() => { claudeWeekQuotaAlertInFlight = false; }));
+  };
+  const claudeWeekQuotaAlertInterval = claudeWeekQuotaAlert
+    ? setInterval(checkClaudeWeekQuota, CLAUDE_WEEK_QUOTA_ALERT_INTERVAL_MS)
+    : undefined;
+  claudeWeekQuotaAlertInterval?.unref?.();
+  const claudeWeekQuotaAlertStartup = claudeWeekQuotaAlert
+    ? setTimeout(checkClaudeWeekQuota, CLAUDE_WEEK_QUOTA_ALERT_STARTUP_DELAY_MS)
+    : undefined;
+  claudeWeekQuotaAlertStartup?.unref?.();
   const externalObjects = externalObjectService(db as any, {
     pluginWorkerManager,
     enabled: async () => (await instanceSettingsService(db).getExperimental()).enableExternalObjects === true,
@@ -2114,6 +2145,8 @@ async function startServerWithDatabaseTeardown(
     clearTimeout(nativeHarnessBackupExpirationContinuation);
     clearInterval(voteCollectionBackstopInterval);
     clearTimeout(voteCollectionBackstopStartup);
+    clearInterval(claudeWeekQuotaAlertInterval);
+    clearTimeout(claudeWeekQuotaAlertStartup);
     await step("skill version retention", () => skillVersionRetention.dispose());
     await step("skill source sync", () => skillSourceSync.stop());
     unsubscribeChatCompletions();
