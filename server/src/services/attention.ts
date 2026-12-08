@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, notInArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gt, ilike, inArray, isNotNull, isNull, lt, notInArray, or, sql, type SQL } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   activityLog,
@@ -39,6 +39,8 @@ import type {
   AttentionItemDetail,
   AttentionProjectRef,
   AttentionQueueRef,
+  AttentionRecentDeliveriesPage,
+  AttentionRecentDeliveriesQuery,
   AttentionResolverAudience,
   AttentionSeverity,
   AttentionSortMode,
@@ -55,6 +57,7 @@ import {
   DELIVERY_OVERDUE_MS,
   extractDeliverySummary,
   missingDeliveryParts,
+  pickDeliveryDocument,
 } from "./attention-delivery.js";
 import { listAttentionExhaustedRuns } from "./attention-exhausted-runs.js";
 import { issueEnteredInReviewActivity } from "./issue-review-policy.js";
@@ -122,6 +125,9 @@ const OPEN_DECISION_MAX_LIMIT = 1_000;
 const ATTENTION_PAGE_DEFAULT_LIMIT = 50;
 const ATTENTION_PAGE_MAX_LIMIT = 100;
 const ATTENTION_GRAPH_QUERY_CHUNK_SIZE = 500;
+export const RECENT_DELIVERIES_DEFAULT_LIMIT = 20;
+export const RECENT_DELIVERIES_MAX_LIMIT = 50;
+const RECENT_DELIVERIES_QUERY_MAX_LENGTH = 200;
 
 function chunkValues<T>(values: T[], size: number): T[][] {
   const chunks: T[][] = [];
@@ -171,6 +177,10 @@ type AttentionListOptions = AttentionFeedQuery & {
   actor?: AuthorizationActor;
   /** Internal-only escape hatch for callers that need one stable, unpaginated feed snapshot. */
   allowUnscopedAll?: boolean;
+};
+
+type RecentDeliveriesOptions = AttentionRecentDeliveriesQuery & {
+  actor?: AuthorizationActor;
 };
 
 type AttentionServiceOptions = {
@@ -538,6 +548,33 @@ function compareDecideItems(left: AttentionItem, right: AttentionItem, now: numb
 
 function encodeCursor(sort: AttentionSortMode, item: AttentionItem) {
   return Buffer.from(JSON.stringify({ v: 1, sort, id: item.id }), "utf8").toString("base64url");
+}
+
+/** Keyset cursor over (coalesce(completed_at, updated_at), id) for recent deliveries. */
+function encodeRecentDeliveriesCursor(sortKey: string, id: string) {
+  return Buffer.from(JSON.stringify({ v: 1, at: sortKey, id }), "utf8").toString("base64url");
+}
+
+function decodeRecentDeliveriesCursor(cursor: string) {
+  try {
+    const decoded = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as Record<string, unknown>;
+    if (
+      decoded.v !== 1
+      || typeof decoded.at !== "string"
+      || Number.isNaN(Date.parse(decoded.at))
+      || typeof decoded.id !== "string"
+      || !/^[0-9a-f-]{36}$/i.test(decoded.id)
+    ) {
+      throw new Error("invalid cursor shape");
+    }
+    return { at: decoded.at, id: decoded.id };
+  } catch {
+    throw badRequest("Invalid recent deliveries cursor");
+  }
+}
+
+function escapeLikePattern(value: string) {
+  return value.replace(/[\\%_]/g, (char) => `\\${char}`);
 }
 
 function decodeCursor(cursor: string, sort: AttentionSortMode) {
@@ -957,38 +994,29 @@ async function planDocumentMap(
   return new Map(rows.map((row) => [row.issueId, { title: row.title, body: row.body }]));
 }
 
-interface DeliveryContext {
-  assigneeComment: { body: string; createdAt: Date } | null;
+interface DeliveryDocumentContext {
+  /** Latest comment by the assignee agent, or by any agent when a user owns the issue. */
+  deliveryComment: { body: string; createdAt: Date } | null;
+  /** The issue's documents, most recently updated first. */
+  documents: Array<{ key: string; title: string | null }>;
+}
+
+interface DeliveryContext extends DeliveryDocumentContext {
   lastUserCommentAt: Date | null;
   inReviewSince: Date | null;
-  latestDocument: { key: string; title: string | null } | null;
-  documentTitles: Map<string, string | null>;
 }
 
 /**
- * Everything a delivery card needs for agent-owned `in_review` issues: the
- * assignee's latest comment, the latest board comment, when the issue last
- * entered review, and its documents (PEN-1076). Callers pass issue ids already
- * filtered through the read condition.
+ * Delivery context (PEN-1297): the delivering agent's latest comment (for the
+ * card summary) and the issue's documents (for the deliverable-document rule).
+ * Shared by delivery cards, generic review cards and the recent-deliveries
+ * lookup so all three pick the same document. Callers pass issue ids already filtered through the read condition.
  */
-async function deliveryContextMap(
-  db: Db,
-  companyId: string,
-  reviewIssues: Array<{ id: string; assigneeAgentId: string | null }>,
-) {
-  const map = new Map<string, DeliveryContext>();
-  if (reviewIssues.length === 0) return map;
-  const ids = reviewIssues.map((issue) => issue.id);
-  for (const id of ids) {
-    map.set(id, {
-      assigneeComment: null,
-      lastUserCommentAt: null,
-      inReviewSince: null,
-      latestDocument: null,
-      documentTitles: new Map(),
-    });
-  }
-  const [assigneeComments, userComments, reviewEntries, documentRows] = await Promise.all([
+async function deliveryDocumentContextMap(db: Db, companyId: string, issueIds: string[]) {
+  const map = new Map<string, DeliveryDocumentContext>();
+  if (issueIds.length === 0) return map;
+  for (const id of issueIds) map.set(id, { deliveryComment: null, documents: [] });
+  const [deliveryComments, documentRows] = await Promise.all([
     db.selectDistinctOn([issueComments.issueId], {
       issueId: issueComments.issueId,
       body: issueComments.body,
@@ -998,14 +1026,64 @@ async function deliveryContextMap(
       .innerJoin(issues, and(
         eq(issueComments.issueId, issues.id),
         eq(issues.companyId, companyId),
-        eq(issueComments.authorAgentId, issues.assigneeAgentId),
+        or(
+          eq(issueComments.authorAgentId, issues.assigneeAgentId),
+          and(isNull(issues.assigneeAgentId), isNotNull(issueComments.authorAgentId)),
+        ),
       ))
       .where(and(
         eq(issueComments.companyId, companyId),
-        inArray(issueComments.issueId, ids),
+        inArray(issueComments.issueId, issueIds),
         isNull(issueComments.deletedAt),
       ))
       .orderBy(issueComments.issueId, desc(issueComments.createdAt)),
+    db.select({
+      issueId: issueDocuments.issueId,
+      key: issueDocuments.key,
+      title: documents.title,
+    })
+      .from(issueDocuments)
+      .innerJoin(documents, eq(issueDocuments.documentId, documents.id))
+      .where(and(
+        eq(issueDocuments.companyId, companyId),
+        eq(documents.companyId, companyId),
+        inArray(issueDocuments.issueId, issueIds),
+      ))
+      .orderBy(asc(issueDocuments.issueId), desc(issueDocuments.updatedAt), asc(issueDocuments.key)),
+  ]);
+  for (const row of deliveryComments) {
+    const context = map.get(row.issueId);
+    if (context) context.deliveryComment = { body: row.body, createdAt: row.createdAt };
+  }
+  for (const row of documentRows) {
+    map.get(row.issueId)?.documents.push({ key: row.key, title: row.title });
+  }
+  return map;
+}
+
+function deliveryDocument(prefix: string, issue: Pick<IssueSubjectRow, "id" | "identifier">, context: DeliveryDocumentContext | undefined) {
+  return pickDeliveryDocument({
+    documents: context?.documents ?? [],
+    href: (key) => `${issueHref(prefix, issue)}#document-${key}`,
+  });
+}
+
+/**
+ * Everything a delivery card needs for agent-owned `in_review` issues: the
+ * deliverable-document context, the latest board comment, and when the issue
+ * last entered review (PEN-1076). Callers pass issue ids already filtered
+ * through the read condition.
+ */
+async function deliveryContextMap(
+  db: Db,
+  companyId: string,
+  reviewIssues: Array<{ id: string; assigneeAgentId: string | null }>,
+) {
+  const map = new Map<string, DeliveryContext>();
+  if (reviewIssues.length === 0) return map;
+  const ids = reviewIssues.map((issue) => issue.id);
+  const [documentContexts, userComments, reviewEntries] = await Promise.all([
+    deliveryDocumentContextMap(db, companyId, ids),
     db.selectDistinctOn([issueComments.issueId], {
       issueId: issueComments.issueId,
       createdAt: issueComments.createdAt,
@@ -1033,24 +1111,13 @@ async function deliveryContextMap(
         issueEnteredInReviewActivity(),
       ))
       .orderBy(activityLog.entityId, desc(activityLog.createdAt)),
-    db.select({
-      issueId: issueDocuments.issueId,
-      key: issueDocuments.key,
-      title: documents.title,
-      updatedAt: issueDocuments.updatedAt,
-    })
-      .from(issueDocuments)
-      .innerJoin(documents, eq(issueDocuments.documentId, documents.id))
-      .where(and(
-        eq(issueDocuments.companyId, companyId),
-        eq(documents.companyId, companyId),
-        inArray(issueDocuments.issueId, ids),
-      ))
-      .orderBy(asc(issueDocuments.issueId), desc(issueDocuments.updatedAt)),
   ]);
-  for (const row of assigneeComments) {
-    const context = map.get(row.issueId);
-    if (context) context.assigneeComment = { body: row.body, createdAt: row.createdAt };
+  for (const id of ids) {
+    map.set(id, {
+      ...(documentContexts.get(id) ?? { deliveryComment: null, documents: [] }),
+      lastUserCommentAt: null,
+      inReviewSince: null,
+    });
   }
   for (const row of userComments) {
     const context = map.get(row.issueId);
@@ -1059,12 +1126,6 @@ async function deliveryContextMap(
   for (const row of reviewEntries) {
     const context = map.get(row.issueId);
     if (context) context.inReviewSince = row.createdAt;
-  }
-  for (const row of documentRows) {
-    const context = map.get(row.issueId);
-    if (!context) continue;
-    context.latestDocument ??= { key: row.key, title: row.title };
-    context.documentTitles.set(row.key, row.title);
   }
   return map;
 }
@@ -1079,16 +1140,8 @@ function deliveryDetail(input: {
   now: number;
 }): AttentionDeliveryDetail {
   const { issue, context } = input;
-  const summary = extractDeliverySummary(context?.assigneeComment?.body);
-  const linkedKey = summary.linkedDocumentKey && context?.documentTitles.has(summary.linkedDocumentKey)
-    ? summary.linkedDocumentKey
-    : null;
-  const documentKey = linkedKey ?? context?.latestDocument?.key ?? null;
-  const document = documentKey ? {
-    key: documentKey,
-    title: context?.documentTitles.get(documentKey) ?? null,
-    href: `${issueHref(input.prefix, issue)}#document-${documentKey}`,
-  } : null;
+  const summary = extractDeliverySummary(context?.deliveryComment?.body);
+  const document = deliveryDocument(input.prefix, issue, context);
   const inReviewSince = context?.inReviewSince ?? issue.updatedAt;
   const lastUserComment = context?.lastUserCommentAt ?? null;
   const waitingSince = lastUserComment && lastUserComment > inReviewSince ? lastUserComment : inReviewSince;
@@ -1290,6 +1343,98 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
     OPEN_DECISION_MAX_LIMIT,
   );
   return {
+    /**
+     * "最近交付" lookup (PEN-1297): `done` issues that have at least one
+     * document, newest completion first, with the deliverable picked by the same
+     * rule as delivery cards. Read-only history — separate from the feed, so it
+     * never feeds the desk badge, totals or decision verbs. Uses the feed's
+     * read condition so private issues stay with the people who may read them.
+     */
+    listRecentDeliveries: async (
+      companyId: string,
+      options: RecentDeliveriesOptions = {},
+    ): Promise<AttentionRecentDeliveriesPage> => {
+      const limit = options.limit ?? RECENT_DELIVERIES_DEFAULT_LIMIT;
+      if (!Number.isInteger(limit) || limit < 1 || limit > RECENT_DELIVERIES_MAX_LIMIT) {
+        throw badRequest(`limit must be an integer between 1 and ${RECENT_DELIVERIES_MAX_LIMIT}`);
+      }
+      const query = options.q?.trim() ?? "";
+      if (query.length > RECENT_DELIVERIES_QUERY_MAX_LENGTH) {
+        throw badRequest(`q must be at most ${RECENT_DELIVERIES_QUERY_MAX_LENGTH} characters`);
+      }
+      const cursor = options.cursor ? decodeRecentDeliveriesCursor(options.cursor) : null;
+      const readCondition = options.actor
+        ? await issueReadSqlCondition(db, options.actor)
+        : sql<boolean>`true`;
+      const sortAt = sql`coalesce(${issues.completedAt}, ${issues.updatedAt})`;
+      const pattern = `%${escapeLikePattern(query)}%`;
+      const rows = await db
+        .select({
+          id: issues.id,
+          identifier: issues.identifier,
+          title: issues.title,
+          assigneeAgentId: issues.assigneeAgentId,
+          assigneeUserId: issues.assigneeUserId,
+          completedAt: issues.completedAt,
+          updatedAt: issues.updatedAt,
+          // Exact text form round-trips through ::timestamptz without the
+          // millisecond truncation a JS Date would add to the cursor.
+          sortKey: sql<string>`(${sortAt})::text`,
+        })
+        .from(issues)
+        .where(and(
+          eq(issues.companyId, companyId),
+          eq(issues.status, "done"),
+          executionIssueCondition(),
+          readCondition,
+          exists(
+            db.select({ one: sql`1` })
+              .from(issueDocuments)
+              .where(and(eq(issueDocuments.companyId, companyId), eq(issueDocuments.issueId, issues.id))),
+          ),
+          query ? or(ilike(issues.title, pattern), ilike(issues.identifier, pattern)) : undefined,
+          cursor ? sql<boolean>`(${sortAt}, ${issues.id}) < (${cursor.at}::timestamptz, ${cursor.id}::uuid)` : undefined,
+        ))
+        .orderBy(desc(sortAt), desc(issues.id))
+        .limit(limit + 1);
+      const page = rows.slice(0, limit);
+      const ids = page.map((row) => row.id);
+      const agentIds = [...new Set(page.map((row) => row.assigneeAgentId).filter((id): id is string => Boolean(id)))];
+      const [prefix, documentContexts, agentNames] = await Promise.all([
+        companyPrefix(db, companyId),
+        deliveryDocumentContextMap(db, companyId, ids),
+        agentIds.length === 0
+          ? Promise.resolve(new Map<string, string>())
+          : db.select({ id: agents.id, name: agents.name })
+            .from(agents)
+            .where(and(eq(agents.companyId, companyId), inArray(agents.id, agentIds)))
+            .then((agentRows) => new Map(agentRows.map((row) => [row.id, row.name]))),
+      ]);
+      const items = page.flatMap((row) => {
+        const document = deliveryDocument(prefix, row, documentContexts.get(row.id));
+        // The EXISTS filter guarantees a document; a concurrent delete can
+        // still empty it between the two reads, so drop rather than mislink.
+        if (!document) return [];
+        return [{
+          issueId: row.id,
+          identifier: row.identifier,
+          title: row.title,
+          href: issueHref(prefix, row),
+          completedAt: toIso(row.completedAt ?? row.updatedAt),
+          deliveredByAgentId: row.assigneeAgentId,
+          deliveredByAgentName: row.assigneeAgentId ? agentNames.get(row.assigneeAgentId) ?? null : null,
+          assigneeUserId: row.assigneeUserId,
+          document,
+        }];
+      });
+      const last = page[page.length - 1];
+      return {
+        companyId,
+        items,
+        nextCursor: rows.length > limit && last ? encodeRecentDeliveriesCursor(last.sortKey, last.id) : null,
+      };
+    },
+
     list: async (companyId: string, options: AttentionListOptions = {}): Promise<AttentionFeed> => {
       if (options.all && !options.queue && !options.allowUnscopedAll) {
         throw badRequest("all requires a queue filter");
@@ -1860,11 +2005,22 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
         const participant = parseIssueExecutionState(review.executionState)?.currentParticipant;
         return [review.assigneeAgentId, participant?.type === "agent" ? participant.agentId : null];
       }).filter((value): value is string => Boolean(value)))];
-      const [reviewAttentionByIssueId, reviewIssueMap, reviewImageMap, deliveryContexts, deliveryAgentNames] = await Promise.all([
+      const deliveryIssueIds = new Set(deliveryReviewRows.map((review) => review.id));
+      const [
+        reviewAttentionByIssueId,
+        reviewIssueMap,
+        reviewImageMap,
+        deliveryContexts,
+        reviewDocumentContexts,
+        deliveryAgentNames,
+      ] = await Promise.all([
         issueService(db).listReviewAttention(companyId, reviewRows),
         issueSummaryMap(db, companyId, reviewIssueIds, readCondition),
         issueImageMap(db, companyId, reviewIssueIds, readCondition),
         deliveryContextMap(db, companyId, deliveryReviewRows),
+        // Generic review cards carry the deliverable link too (PEN-1297). The
+        // rows already passed the read condition above.
+        deliveryDocumentContextMap(db, companyId, reviewIssueIds.filter((id) => !deliveryIssueIds.has(id))),
         deliveryAgentIds.length === 0
           ? Promise.resolve(new Map<string, string>())
           : db.select({ id: agents.id, name: agents.name })
@@ -1872,7 +2028,6 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
             .where(and(eq(agents.companyId, companyId), inArray(agents.id, deliveryAgentIds)))
             .then((rows) => new Map(rows.map((row) => [row.id, row.name]))),
       ]);
-      const deliveryIssueIds = new Set(deliveryReviewRows.map((review) => review.id));
 
       for (const review of reviewRows) {
         const state = parseIssueExecutionState(review.executionState);
@@ -1970,7 +2125,14 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
           updatedAt: toIso(review.updatedAt),
           relatedIssue: null,
           ...issueContext(issue),
-          detail: genericDetail(review.title, issueImages(reviewImageMap, review.id)),
+          detail: {
+            kind: "generic",
+            summaryExcerpt: excerpt(review.title),
+            images: issueImages(reviewImageMap, review.id),
+            // Visible link only: the card's verbs and who may use them are
+            // unchanged (PEN-1297).
+            document: deliveryDocument(prefix, issue, reviewDocumentContexts.get(review.id)),
+          },
         }));
       }
 
