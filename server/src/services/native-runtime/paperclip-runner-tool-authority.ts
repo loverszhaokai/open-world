@@ -1457,7 +1457,12 @@ export class PaperclipRunnerToolAuthority {
         });
       } else if (!assigneeUserId) {
         const ownerDefault = await routing.resolveOwnerDefault(routingProject);
-        if (ownerDefault.kind === "owner" && ownerDefault.agentId !== this.binding.agentId) {
+        // Like the HTTP routes, never hand a subtask back to an agent that
+        // created an open ancestor: that would delegate the work back up.
+        const delegatesBack = ownerDefault.kind === "owner" && parentIssueId
+          ? Boolean(await issueService(tx).findOpenAncestorCreatedByAgent(parentIssueId, ownerDefault.agentId))
+          : false;
+        if (ownerDefault.kind === "owner" && ownerDefault.agentId !== this.binding.agentId && !delegatesBack) {
           // The default never widens access: without permission to assign the
           // owner, the caller keeps the task as before.
           const ownerScope = { projectId, parentIssueId, assigneeAgentId: ownerDefault.agentId, assigneeUserId: null };

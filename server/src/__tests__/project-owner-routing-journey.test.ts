@@ -363,4 +363,101 @@ const support = await getEmbeddedPostgresTestSupport();
     expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
     expect(await taskRow(task.id)).toMatchObject({ assigneeAgentId: org.paidLead, status: "in_review" });
   });
+  it("native create_task does not hand a subtask back to an owner who delegated the parent", async () => {
+    const org = await seedOrg();
+    // The owner created the task the analyst is working on.
+    await server.db.update(issues).set({ createdByAgentId: org.organicLead }).where(eq(issues.id, org.f.issueId));
+    const native = await org.f.authority.execute({
+      tool: "create_task", callId: randomUUID(), arguments: { idempotencyKey: randomUUID(), title: "Split my own work" },
+    }) as any;
+    expect(native.task.assigneeActorId).toBe(org.analyst);
+
+    const token = createLocalAgentJwt(org.analyst, org.f.companyId, "paperclip_runner", org.f.runId, null)!;
+    const mcp = await callProjectTool({
+      name: "create_task", arguments: { idempotencyKey: randomUUID(), title: "Split my own work via MCP" },
+      apiUrl: server.apiUrl, token, companyId: org.f.companyId, issueId: org.f.issueId, agentId: org.analyst, conversation: false,
+    });
+    expect(mcp.assigneeAgentId).toBe(org.analyst);
+  });
+
+  it("a request with a forged challenge key does not move the task when accepted", async () => {
+    const org = await seedOrg();
+    const task = await addTask(org.f, { assigneeAgentId: org.paidLead, createdByAgentId: org.organicLead, status: "in_progress" });
+    const leaderToken = await tokenFor(org.f, org.paidLead, task.id);
+    const forged = await api(leaderToken, "POST", `/issues/${task.id}/interactions`, {
+      kind: "request_confirmation",
+      idempotencyKey: `assignment-challenge:${task.id}:${org.paidLead}:agent:${org.organicLead}`,
+      addresseeAgentId: org.organicLead,
+      continuationPolicy: "wake_assignee",
+      payload: { version: 1, prompt: "Take it back?" },
+    });
+    expect(forged.status, JSON.stringify(forged.body)).toBe(201);
+
+    const ownerToken = await tokenFor(org.f, org.organicLead, task.id);
+    const accepted = await api(ownerToken, "POST", `/issues/${task.id}/interactions/${forged.body.id}/accept`, {});
+    expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+    expect((await taskRow(task.id)).assigneeAgentId).toBe(org.paidLead);
+  });
+});
+
+// A person may answer a request addressed to an agent. The task must still go
+// to the handler the request named, not to the person who clicked accept.
+(support.supported ? describe : describe.skip)("challenge request accepted by a board user", () => {
+  let server: Awaited<ReturnType<typeof startRunnerApiTestServer>>;
+  const originalSecret = process.env.PAPERCLIP_AGENT_JWT_SECRET;
+  beforeAll(async () => {
+    process.env.PAPERCLIP_AGENT_JWT_SECRET = randomUUID();
+    server = await startRunnerApiTestServer({ deploymentMode: "local_trusted" });
+  }, 60_000);
+  afterAll(async () => {
+    await server?.close();
+    if (originalSecret === undefined) delete process.env.PAPERCLIP_AGENT_JWT_SECRET;
+    else process.env.PAPERCLIP_AGENT_JWT_SECRET = originalSecret;
+  });
+
+  it("hands the task to the addressed handler", async () => {
+    const f = await server.fixture({ disableWakeOnDemand: true });
+    const add = async (name: string, reportsTo: string | null, permissions: Record<string, unknown> = {}) => {
+      const id = randomUUID();
+      await server.db.insert(agents).values({
+        id, companyId: f.companyId, name, reportsTo, permissions, status: "idle", adapterType: "paperclip_runner",
+        adapterConfig: { provider: "codex" }, runtimeConfig: { heartbeat: { enabled: false, wakeOnDemand: false } },
+      });
+      await server.db.insert(companyMemberships).values({ companyId: f.companyId, principalType: "agent", principalId: id, status: "active" });
+      await server.db.insert(principalPermissionGrants).values({
+        companyId: f.companyId, principalType: "agent", principalId: id,
+        permissionKey: "tasks:assign_scope", scope: { subtreeRootAgentId: id },
+      });
+      return id;
+    };
+    const ceo = await add("CEO", null);
+    const owner = await add("Head of Organic Growth", ceo, { authorizationPolicy: { assignmentPolicy: { mode: "protected" } } });
+    const leader = await add("Head of Paid Growth", ceo);
+    await server.db.update(projects).set({ leadAgentId: owner }).where(eq(projects.id, f.projectId));
+    const [task] = await server.db.insert(issues).values({
+      companyId: f.companyId, projectId: f.projectId, title: "Landing page copy", status: "in_progress",
+      assigneeAgentId: leader, createdByAgentId: owner,
+    }).returning();
+    const runId = randomUUID();
+    await server.db.insert(heartbeatRuns).values({
+      id: runId, companyId: f.companyId, agentId: leader, status: "running", invocationSource: "assignment",
+      triggerDetail: "system", contextSnapshot: { issueId: task!.id },
+    });
+    const token = createLocalAgentJwt(leader, f.companyId, "paperclip_runner", runId, null)!;
+    const challenged = await fetch(`${server.apiUrl}/api/issues/${task!.id}`, {
+      method: "PATCH", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ challengeAssignment: true, reassignReason: "Organic owns this copy." }),
+    });
+    expect(challenged.status, await challenged.clone().text()).toBe(200);
+    const [interaction] = await server.db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.issueId, task!.id));
+    expect(interaction).toMatchObject({ addresseeAgentId: owner, status: "pending" });
+
+    // No Authorization header: the local board user answers for the owner.
+    const accepted = await fetch(`${server.apiUrl}/api/issues/${task!.id}/interactions/${interaction!.id}/accept`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    });
+    expect(accepted.status, await accepted.clone().text()).toBe(200);
+    const [after] = await server.db.select().from(issues).where(eq(issues.id, task!.id));
+    expect(after).toMatchObject({ assigneeAgentId: owner, assigneeUserId: null, status: "todo" });
+  });
 });

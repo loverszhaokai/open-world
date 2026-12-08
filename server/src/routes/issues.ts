@@ -287,6 +287,7 @@ import {
   assignmentChallengeInteractionKey,
   assignmentChallengeRequestComment,
   assignmentChallengeRequestPayload,
+  ASSIGNMENT_CHALLENGED_ACTION,
   isAssignmentChallengeInteractionKey,
   projectTaskRoutingService,
   type AssignmentChallengeResolution,
@@ -14530,7 +14531,7 @@ export function issueRoutes(
           agentId: actor.agentId,
           runId: actor.runId,
           agentApiKeyId: actor.agentApiKeyId,
-          action: "issue.assignment_challenged",
+          action: ASSIGNMENT_CHALLENGED_ACTION,
           entityType: "issue",
           entityId: existing.id,
           details: {
@@ -18145,16 +18146,36 @@ export function issueRoutes(
       // PEN-1387: accepting an assignment-challenge request hands the task to
       // the handler who accepted it. The handler assigns it to themselves, so
       // the check runs under their own tasks:assign, before anything changes.
-      const challengeTakeover =
+      // Only a request the challenge route itself recorded counts: the key
+      // prefix alone can be set by any client creating an interaction.
+      const recordedChallenge =
         current.kind === "request_confirmation" &&
         isAssignmentChallengeInteractionKey(current.idempotencyKey) &&
+        (current.addresseeAgentId || current.addresseeUserId)
+          ? await db
+              .select({ id: activityLog.id })
+              .from(activityLog)
+              .where(and(
+                eq(activityLog.companyId, issue.companyId),
+                eq(activityLog.entityType, "issue"),
+                eq(activityLog.entityId, issue.id),
+                eq(activityLog.action, ASSIGNMENT_CHALLENGED_ACTION),
+                sql`${activityLog.details}->'assignmentChallenge'->>'interactionId' = ${current.id}`,
+              ))
+              .limit(1)
+              .then((rows) => rows.length > 0)
+          : false;
+      // The task goes to the handler the request was addressed to, even when a
+      // person accepts on their behalf; the check runs under the acceptor's grant.
+      const challengeTakeover =
+        recordedChallenge &&
         !isClosedIssueStatus(issue.status) &&
         parseIssueExecutionState(issue.executionState)?.status !== "pending" &&
         Boolean(current.createdByAgentId) &&
         issue.assigneeAgentId === current.createdByAgentId
           ? {
-              assigneeAgentId: actor.actorType === "agent" ? actor.agentId : null,
-              assigneeUserId: actor.actorType === "user" ? actor.actorId : null,
+              assigneeAgentId: current.addresseeAgentId ?? null,
+              assigneeUserId: current.addresseeAgentId ? null : current.addresseeUserId ?? null,
               challengerAgentId: current.createdByAgentId as string,
             }
           : null;
