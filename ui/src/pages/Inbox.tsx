@@ -1,3 +1,4 @@
+import { buildAttentionInboxSections, pinnedInboxAttentionTiers } from "../lib/inbox-attention";
 import { issueFacetPath } from "../lib/issue-facet-filters";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "@/lib/router";
@@ -99,7 +100,6 @@ import {
   buildNeedsMeInboxSection,
   INBOX_NEEDS_ME_SECTION_KEY,
   needsMeUnreadRowsWhenCollapsed,
-  withoutNeedsMeItems,
 } from "../lib/inbox-needs-me";
 import { timeAgo } from "../lib/timeAgo";
 import { Button } from "@/components/ui/button";
@@ -1501,12 +1501,8 @@ function StreamlinedInbox({
     [approvals, currentUserId, needsMeIssuesRaw, normalizedSearchQuery, tab],
   );
   const freshGroupedSections = useMemo<InboxGroupedSection[]>(() => [
-    ...(needsMeSection ? [needsMeSection] : []),
-    ...buildGroupedInboxSections(
-      withoutNeedsMeItems(filteredWorkItems, needsMeSection),
-      groupBy,
-      inboxWorkspaceGrouping,
-      { nestingEnabled },
+    ...buildAttentionInboxSections(
+      filteredWorkItems, needsMeSection, groupBy, inboxWorkspaceGrouping, nestingEnabled, readItems,
     ),
     ...buildGroupedInboxSections(
       getInboxWorkItems({ issues: archivedSearchIssues, approvals: [] }),
@@ -1528,6 +1524,7 @@ function StreamlinedInbox({
     issueSearchSupplementResults,
     needsMeSection,
     nestingEnabled,
+    readItems,
   ]);
 
   // --- Order pinning (PAP-16015) ---
@@ -1589,13 +1586,22 @@ function StreamlinedInbox({
       orderPinRef.current = captureInboxOrderPin(freshGroupedSections);
       return freshGroupedSections;
     }
-    const { sections, pin } = reconcileInboxOrderPin(orderPinRef.current, freshGroupedSections, nowMs);
+    // Rebuild only tier membership against the existing pin. Row content stays live;
+    // freshGroupedSections above remains the unfrozen order for the next commit.
+    const stableTierSections = [
+      ...buildAttentionInboxSections(
+        filteredWorkItems, needsMeSection, groupBy, inboxWorkspaceGrouping, nestingEnabled, readItems,
+        pinnedInboxAttentionTiers(orderPinRef.current, nowMs),
+      ),
+      ...freshGroupedSections.filter((section) => section.searchSection !== "none"),
+    ];
+    const { sections, pin } = reconcileInboxOrderPin(orderPinRef.current, stableTierSections, nowMs);
     orderPinRef.current = pin;
     return sections;
     // orderCommitToken forces re-adoption at a commit boundary; inboxSortViewIdentity
     // forces it on a view change even when the fresh sections keep their identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [freshGroupedSections, inboxSortViewIdentity, orderCommitToken]);
+  }, [freshGroupedSections, inboxSortViewIdentity, orderCommitToken, filteredWorkItems, needsMeSection, groupBy, inboxWorkspaceGrouping, nestingEnabled, readItems]);
 
   const inboxSortAttention = useInboxSortAttention({
     viewIdentity: inboxSortViewIdentity,
@@ -2914,6 +2920,7 @@ function StreamlinedInbox({
                     <IssueRow
                       key={`issue:${issue.id}`}
                       issue={issue}
+                      onPriorityChange={(priority) => updateIssueMutation.mutate({ issue, data: { priority } })}
                       presentation={streamlinedUiEnabled ? "task" : "legacy"}
                       issueLinkState={issueLinkState}
                       treeGuides={depth}
@@ -3157,13 +3164,13 @@ function StreamlinedInbox({
                       </div>
                     );
                     const currentDateGroup = taskDateGroup(item.timestamp);
-                    const dateGroupLabel = streamlinedUiEnabled
+                    const dateGroupLabel = group.searchSection !== "none" && streamlinedUiEnabled
                       && filterPreferences.showDateGroupSeparators
                       && groupBy === "none"
                       ? taskDateGroupSeparator(previousDateGroup, currentDateGroup)
                       : null;
                     previousDateGroup = currentDateGroup;
-                    const showLegacyEarlierDivider = !streamlinedUiEnabled
+                    const showLegacyEarlierDivider = group.searchSection !== "none" && !streamlinedUiEnabled
                       && groupBy === "none"
                       && item.timestamp > 0
                       && item.timestamp < legacyTodayCutoff

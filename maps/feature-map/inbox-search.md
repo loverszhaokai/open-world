@@ -108,6 +108,8 @@ after switching company/account to verify suppression and isolation.
 
 ## Gotchas
 
+- Inbox 默认按未读、Needs me、已读分层，各层内按 P0–P3 排序。任务行的标记可直接修改优先级；同时未读且需要处理的任务只出现在未读层。搜索补充结果保留原有独立分区。
+
 - [Command-palette and keyboard entry points](./navigation-preferences.md#palette-shortcuts) also reach search. Verify quick-filter/query handoff separately from opening the full search route.
 - Notifications do not grant task access or change Mine membership.
 - A feature-map recipe and mocked UI tests do not prove live multiplayer behavior.
@@ -139,3 +141,5 @@ Scope: ui
 Storybook: Eligible live task toast, explicit mention, quiet unrelated event, own-action/visible-task suppression, dedupe and company/account switch.
 Production: Persisted participation and mentions determine per-viewer socket eligibility; quiet events still refresh caches; reload retains eligibility, unauthorized resources remain denied.
 Sources: Source: [ToastViewport.tsx](../../ui/src/components/ToastViewport.tsx), [ToastContext.tsx](../../ui/src/context/ToastContext.tsx), [LiveUpdatesProvider.tsx](../../ui/src/context/LiveUpdatesProvider.tsx), [task-toast-eligibility.ts](../../server/src/realtime/task-toast-eligibility.ts). Tests: [ToastContext.test.tsx](../../ui/src/context/ToastContext.test.tsx), [ToastViewport.test.tsx](../../ui/src/components/ToastViewport.test.tsx), [LiveUpdatesProvider.hook.test.tsx](../../ui/src/context/LiveUpdatesProvider.hook.test.tsx), [task-toast-eligibility.test.ts](../../server/src/__tests__/task-toast-eligibility.test.ts), [live-events-toast.test.ts](../../server/src/__tests__/live-events-toast.test.ts), [multi-user-authenticated.spec.ts](../../tests/e2e/multi-user-authenticated.spec.ts)
+
+默认 Inbox 分层按优先级排序，因此普通列表不显示日期分隔线；日期分隔偏好仍用于独立的搜索补充结果。阅读期间保留行所在层及位置，读状态即时更新，到刷新/注意力边界再重新分层。

@@ -51,21 +51,21 @@ describe("attention segments", () => {
       issue("n", "needs_me"),
     ];
     expect(layout(arrangeIssueAttention(rows, null))).toEqual([
-      ["needs_me", ["n"]],
       ["unread", ["u"]],
-      ["active", ["b", "a"]],
+      ["needs_me", ["n"]],
+      ["read", ["b", "a"]],
     ]);
   });
 
-  it("puts blocked-on-others last in progress and unclaimed first in todo", () => {
-    expect(sortAttentionSegment("active", [
-      issue("waiting", "active", { updatedAt: at(9) }, { waitingOnOthers: true }),
-      issue("working", "active", { updatedAt: at(1) }),
-    ]).map((row) => row.id)).toEqual(["working", "waiting"]);
-    expect(sortAttentionSegment("todo", [
-      issue("claimed", "todo", { updatedAt: at(9) }),
-      issue("open", "todo", { updatedAt: at(1), assigneeAgentId: null }),
-    ]).map((row) => row.id)).toEqual(["open", "claimed"]);
+  it("puts priority before recency in the read tier", () => {
+    expect(sortAttentionSegment("read", [
+      issue("new-low", "active", { priority: "low", updatedAt: at(9) }),
+      issue("old-critical", "todo", { priority: "critical", updatedAt: at(1) }),
+    ]).map((row) => row.id)).toEqual(["old-critical", "new-low"]);
+  });
+  it("puts unread ahead of needs me even when both apply", () => {
+    const both = issue("both", "needs_me", {}, { unread: 1, needsMe: 1 });
+    expect(layout(arrangeIssueAttention([both], null))).toEqual([["unread", ["both"]]]);
   });
 });
 
@@ -82,16 +82,15 @@ describe("frozen placement while the page is open (③)", () => {
 
     expect(layout(arranged)).toEqual([
       ["needs_me", ["c"]],
-      ["active", ["a"]],
-      ["todo", ["b"]],
+      ["read", ["a", "b"]],
     ]);
     // Same place, fresh content.
-    expect(arranged.segments[2]!.issues[0]!.title).toBe("b (new title)");
+    expect(arranged.segments[1]!.issues[1]!.title).toBe("b (new title)");
     expect(arranged.pendingIds.sort()).toEqual(["a", "b", "c"]);
 
     // Refreshing re-sorts and clears the pill.
     const refreshed = arrangeIssueAttention(after, snapshotIssueAttention(after));
-    expect(layout(refreshed)).toEqual([["needs_me", ["c"]], ["unread", ["b"]]]);
+    expect(layout(refreshed)).toEqual([["unread", ["b"]], ["needs_me", ["c"]]]);
     expect(refreshed.pendingIds).toEqual([]);
   });
 
@@ -102,7 +101,7 @@ describe("frozen placement while the page is open (③)", () => {
       [issue("a", "active", { updatedAt: at(5) }), issue("old", "active", { updatedAt: at(9) })],
       extended,
     );
-    expect(layout(arranged)).toEqual([["active", ["a", "old"]]]);
+    expect(layout(arranged)).toEqual([["read", ["a", "old"]]]);
     expect(arranged.pendingIds).toEqual([]);
   });
 });

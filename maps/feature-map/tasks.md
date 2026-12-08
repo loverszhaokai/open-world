@@ -170,7 +170,7 @@ Sources: [Privacy actions](../../ui/src/components/IssuePrivacyActions.tsx), [sh
 
 - Private task sharing and private project membership are distinct read sources. Revoking a direct task grant does not revoke an independent ancestor/project grant; inspect the actual access source.
 
-- Priority remains an API field, but ordinary priority UI editing is hidden.
+- 任务列表行展示可点击的 P0–P3 标记，复用 critical/high/medium/low 字段。默认关注排序为未读、需要我、已读，各层按 P0–P3，再按更新时间；已完成任务保留折叠入口。
 
 - A status label alone does not prove that the requested work exists.
 - Single-assignee and atomic checkout rules still apply when tasks are created from different hosts.

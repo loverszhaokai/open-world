@@ -45,7 +45,7 @@ export type IssueAttentionLists = {
 /**
  * Data for the Tasks attention sort. Open roots come in one request (up to
  * 1000, then by page); the Done segment is counted up front and only fetched,
- * 20 at a time by (updatedAt, id) cursor, once it is unfolded. Placement is
+ * 20 at a time in API priority order, once it is unfolded. Placement is
  * frozen when the first fresh read lands, so live updates change rows in
  * place and only the pill offers to re-sort.
  */
@@ -74,8 +74,6 @@ export function useIssueAttentionLists(
       ...shared,
       subtreeOpen: true,
       includeSubtreeAttention: true,
-      sortField: "updated",
-      sortDir: "desc",
       limit: ISSUE_ATTENTION_OPEN_LIMIT,
       offset: pageParam,
     }, { signal }) as Promise<Issue[]>,
@@ -107,17 +105,12 @@ export function useIssueAttentionLists(
     queryFn: ({ pageParam, signal }) => issuesApi.listCompact(companyId!, {
       ...doneFilters,
       includeSubtreeAttention: true,
-      sortField: "updatedAt",
-      sortDir: "desc",
       limit: ISSUE_ATTENTION_DONE_PAGE_SIZE,
-      ...(pageParam ?? {}),
+      offset: pageParam,
     }, { signal }) as Promise<Issue[]>,
-    initialPageParam: null as { afterUpdatedAt: string; afterId: string } | null,
-    getNextPageParam: (lastPage) => {
-      if (lastPage.length < ISSUE_ATTENTION_DONE_PAGE_SIZE) return undefined;
-      const last = lastPage[lastPage.length - 1]!;
-      return { afterUpdatedAt: new Date(last.updatedAt).toISOString(), afterId: last.id };
-    },
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, _pages, lastOffset) =>
+      lastPage.length >= ISSUE_ATTENTION_DONE_PAGE_SIZE ? lastOffset + ISSUE_ATTENTION_DONE_PAGE_SIZE : undefined,
     enabled: enabled && doneExpanded && !!companyId,
     placeholderData: (previous) => previous,
   });
@@ -126,6 +119,7 @@ export function useIssueAttentionLists(
   const doneIssues = useMemo(() => {
     const openIds = new Set(openIssues.map((issue) => issue.id));
     // A root that reopened while the done pages were cached belongs above.
+    // Preserve the API priority/activity order across appended pages.
     return dedupeIssues(doneQuery.data?.pages.flat() ?? []).filter((issue) => !openIds.has(issue.id));
   }, [doneQuery.data, openIssues]);
 
