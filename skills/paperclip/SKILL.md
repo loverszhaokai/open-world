@@ -297,6 +297,12 @@ Because of that, follow these rules:
 
 **Step 9 — Delegate if needed.** For ordinary execution tasks, create subtasks with `POST /api/companies/{companyId}/issues` and set `parentId` and `goalId`. If you omit `parentId` while running an ordinary execution task, the server sets `parentId` to your current task and records that default in the creation activity (if you may not create a child under that task, for example under a protected assignment policy, the task stays standalone instead); send `parentId: null` only when the new task is intentionally top-level work (CLI: `--standalone`). Either way the follow-up keeps run provenance, and the task page shows "Created from <your task> by <you>" without implying a blocker. For conversation tasks, use the project handoff above instead. When a follow-up issue needs to stay on the same code change but is not a true child task, set `inheritExecutionWorkspaceFromIssueId` to the source issue. Set `billingCode` for cross-team work.
 
+### Project owners and team handoffs
+
+- A task created in a project with no `assigneeAgentId` and no `assigneeUserId` goes to the project owner (`leadAgentId`). The creation activity records `assigneeDefaultedFrom: "project_owner"`. Send `assigneeAgentId: null` to keep a task unassigned.
+- In a project that has an owner, you may keep the task, give it to anyone who reports to you, or give it to your manager chain, a teammate under the same manager, the project owner, or another team's leader. Assigning an ordinary member of another team returns `422` `team_delegation_requires_leader`, and `details.teamLeaderAgentId` names that team's leader. Assign the leader instead.
+- To refuse a task you were handed, challenge it. Do not reassign it yourself: `PATCH /api/issues/{issueId}` with `{ "challengeAssignment": true, "reassignReason": "<why this is not yours>" }`. The server sends the task back to whoever handed it to you, or to the project owner or your manager if that person is unavailable. It records the reason as a comment and as a `challenge` reassignment. If the same person assigns it to you again, a second challenge returns `409` `assignment_challenge_repeated`. Do the task, or explain the blocker in a comment.
+
 ### Delegating review tasks
 
 Run-scoped writes are subtree-scoped: the delegate's run can write to its own issue and descendants, generally **not** to your issue. Write review-task descriptions accordingly:

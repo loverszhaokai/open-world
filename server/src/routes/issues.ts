@@ -282,6 +282,11 @@ import {
 } from "../attachment-types.js";
 import { retainBacklogHumanAssignment } from "../services/human-directed-work.js";
 import { queueIssueAssignmentWakeup } from "../services/issue-assignment-wakeup.js";
+import {
+  assignmentChallengeComment,
+  projectTaskRoutingService,
+  type AssignmentChallengeResolution,
+} from "../services/project-task-routing.js";
 import { shouldWakeAssigneeForIssueComment } from "../services/issue-comment-wakeup.js";
 import { createSecretProposalsService } from "../services/secret-proposals.js";
 import { notifySecretProposalResolution } from "../services/secret-proposal-notifications.js";
@@ -3479,6 +3484,7 @@ export function issueRoutes(
   const instanceSettings = instanceSettingsService(db);
   const agentsSvc = agentService(db);
   const projectsSvc = projectService(db);
+  const taskRouting = projectTaskRoutingService(db);
   const goalsSvc = goalService(db);
   const issueApprovalsSvc = issueApprovalService(db);
   const recoveryActionsSvc = issueRecoveryActionService(db);
@@ -5009,6 +5015,77 @@ export function issueRoutes(
     const source = sourceId ? await svc.getById(sourceId) : null;
     if (sourceId && (!source || source.companyId !== input.companyId)) throw notFound("Workspace inheritance issue not found");
     return source?.projectId ?? null;
+  }
+
+  /**
+   * PEN-1387: a task started in a project goes to the project owner when the
+   * caller sent no assignee at all; an explicit null, a user assignee or a
+   * chosen agent is kept as sent. Agents handing work to another agent in a
+   * project with an owner must follow the team-leader rule.
+   */
+  async function applyProjectTaskRouting(
+    req: Request,
+    res: Response,
+    input: {
+      companyId: string;
+      projectId: string | null;
+      parentIssueId: string | null;
+      requestedAssigneeAgentId: unknown;
+      requestedAssigneeUserId: unknown;
+      assigneeAgentId: string | null;
+      allowOwnerDefault: boolean;
+    },
+  ): Promise<{ assigneeAgentId: string; status: "todo" | null } | null> {
+    const project = input.projectId ? await projectsSvc.getById(input.projectId) : null;
+    if (!project || project.companyId !== input.companyId) return null;
+    if (
+      req.actor.type === "agent" &&
+      req.actor.agentId &&
+      typeof input.requestedAssigneeAgentId === "string" &&
+      input.assigneeAgentId
+    ) {
+      await taskRouting.assertTeamDelegationAllowed({
+        project,
+        actorAgentId: req.actor.agentId,
+        targetAgentId: input.assigneeAgentId,
+      });
+    }
+    if (
+      !input.allowOwnerDefault ||
+      input.requestedAssigneeAgentId !== undefined ||
+      input.requestedAssigneeUserId !== undefined
+    ) return null;
+    const ownerDefault = await taskRouting.resolveOwnerDefault(project);
+    if (ownerDefault.kind !== "owner") return null;
+    const ownerScope = {
+      projectId: input.projectId,
+      parentIssueId: input.parentIssueId,
+      assigneeAgentId: ownerDefault.agentId,
+      assigneeUserId: null,
+    };
+    // The default never widens access: if the caller could not assign the
+    // owner explicitly, the task is created unassigned as before.
+    const decision = await access.decide({
+      actor: req.actor,
+      action: "tasks:assign",
+      resource: { type: "issue", companyId: input.companyId, issueId: null, ...ownerScope },
+      scope: ownerScope,
+    });
+    if (!decision.allowed) return null;
+    const createsCycle = await assertNoAgentDelegationCycle({
+      actorType: req.actor.type,
+      actorAgentId: req.actor.agentId,
+      parentIssueId: input.parentIssueId,
+      assigneeAgentId: ownerDefault.agentId,
+    }).then(() => false, () => true);
+    if (createsCycle) return null;
+    const statusDefault = res.locals.createIssueStatusDefault as
+      ReturnType<typeof resolveCreateIssueStatusDefault> | undefined;
+    if (statusDefault?.reason !== "unassigned_omitted_status") {
+      return { assigneeAgentId: ownerDefault.agentId, status: null };
+    }
+    res.locals.createIssueStatusDefault = resolveCreateIssueStatusDefault({ assigneeAgentId: ownerDefault.agentId });
+    return { assigneeAgentId: ownerDefault.agentId, status: "todo" };
   }
 
   async function assertCanAssignTasks(
@@ -12941,8 +13018,23 @@ export function issueRoutes(
         return;
       }
     }
+      const createProjectId = await resolveCreateAssignmentProjectId({ ...createBody, companyId });
+      const projectOwnerDefault = await applyProjectTaskRouting(req, res, {
+        companyId,
+        projectId: createProjectId,
+        parentIssueId: createBody.parentId ?? null,
+        requestedAssigneeAgentId: rawCreateBody.assigneeAgentId,
+        requestedAssigneeUserId: rawCreateBody.assigneeUserId,
+        assigneeAgentId: createBody.assigneeAgentId ?? null,
+        allowOwnerDefault: !watchdogProductBugFollowUp && !isOnboardingFirstTask,
+      });
+      const assigneeDefaultedFromProjectOwner = projectOwnerDefault !== null;
+      if (projectOwnerDefault) {
+        createBody.assigneeAgentId = projectOwnerDefault.assigneeAgentId;
+        if (projectOwnerDefault.status) createBody.status = projectOwnerDefault.status;
+      }
       const createAssignmentScope = {
-        projectId: await resolveCreateAssignmentProjectId({ ...createBody, companyId }),
+        projectId: createProjectId,
         parentIssueId: createBody.parentId ?? null,
         assigneeAgentId: createBody.assigneeAgentId ?? null,
         assigneeUserId: rawCreateBody.assigneeUserId ?? null,
@@ -13098,6 +13190,7 @@ export function issueRoutes(
               }
             : {}),
           ...buildCreateIssueActivityStatusDetails(issue, res),
+          ...(assigneeDefaultedFromProjectOwner && issue.assigneeAgentId ? { assigneeDefaultedFrom: "project_owner" } : {}),
           ...(Array.isArray(req.body.blockedByIssueIds)
             ? { blockedByIssueIds: req.body.blockedByIssueIds }
             : {}),
@@ -13302,8 +13395,22 @@ export function issueRoutes(
           ? { assigneeAgentId: normalizedAssigneeAgentId }
           : {}),
       };
+      const childProjectId = await resolveCreateAssignmentProjectId({ ...createBody, companyId: parent.companyId, parentId: parent.id });
+      const childOwnerDefault = await applyProjectTaskRouting(req, res, {
+        companyId: parent.companyId,
+        projectId: childProjectId,
+        parentIssueId: parent.id,
+        requestedAssigneeAgentId: sanitizedBody.assigneeAgentId,
+        requestedAssigneeUserId: sanitizedBody.assigneeUserId,
+        assigneeAgentId: createBody.assigneeAgentId ?? null,
+        allowOwnerDefault: true,
+      });
+      if (childOwnerDefault) {
+        createBody.assigneeAgentId = childOwnerDefault.assigneeAgentId;
+        if (childOwnerDefault.status) createBody.status = childOwnerDefault.status;
+      }
       const childAssignmentScope = {
-        projectId: await resolveCreateAssignmentProjectId({ ...createBody, companyId: parent.companyId, parentId: parent.id }),
+        projectId: childProjectId,
         parentIssueId: parent.id,
         assigneeAgentId: createBody.assigneeAgentId ?? null,
         assigneeUserId: createBody.assigneeUserId ?? null,
@@ -13401,6 +13508,7 @@ export function issueRoutes(
           identifier: issue.identifier,
           title: issue.title,
           ...buildCreateIssueActivityStatusDetails(issue, res),
+          ...(childOwnerDefault && issue.assigneeAgentId ? { assigneeDefaultedFrom: "project_owner" } : {}),
           inheritedExecutionWorkspaceFromIssueId: parent.id,
           ...(Array.isArray(req.body.blockedByIssueIds)
             ? { blockedByIssueIds: req.body.blockedByIssueIds }
@@ -14147,6 +14255,63 @@ export function issueRoutes(
       }
       next();
     },
+    // PEN-1387: a challenge is an ordinary reassignment whose target the server
+    // picks, so it goes through the same access checks, run handoff and
+    // activity record as any other assignee change.
+    async (req, res, next) => {
+      if (req.body?.challengeAssignment === undefined) {
+        next();
+        return;
+      }
+      if (req.actor.type !== "agent" || !req.actor.agentId) {
+        throw forbidden("Only the assigned agent can challenge an assignment", {
+          code: "assignment_challenge_agent_only",
+        });
+      }
+      if (["assigneeAgentId", "assigneeUserId", "status"].some((key) => req.body[key] !== undefined)) {
+        throw unprocessable(
+          "A challenge returns the task to whoever handed it over. Do not set assigneeAgentId, assigneeUserId or status.",
+          { code: "assignment_challenge_target_not_allowed" },
+        );
+      }
+      const reason = typeof req.body.reassignReason === "string" ? req.body.reassignReason.trim() : "";
+      if (!reason) {
+        throw unprocessable("A challenge needs reassignReason explaining why you should not take this task", {
+          code: "assignment_challenge_reason_required",
+        });
+      }
+      const existing = await svc.getById(req.params.id as string);
+      if (!existing || existing.companyId !== req.actor.companyId) {
+        res.status(404).json({ error: "Issue not found" });
+        return;
+      }
+      if (existing.assigneeAgentId !== req.actor.agentId) {
+        throw conflict("Only the current assignee can challenge this assignment", {
+          code: "assignment_challenge_not_assignee",
+        });
+      }
+      if (isClosedIssueStatus(existing.status)) {
+        throw conflict("A closed task cannot be challenged", { code: "assignment_challenge_closed" });
+      }
+      const project = existing.projectId ? await projectsSvc.getById(existing.projectId) : null;
+      const resolution = await taskRouting.resolveAssignmentChallenge({
+        issue: existing,
+        project: project?.companyId === existing.companyId ? project : null,
+        challengerAgentId: req.actor.agentId,
+      });
+      res.locals.assignmentChallenge = resolution;
+      req.body = {
+        ...req.body,
+        assigneeAgentId: resolution.handlerAgentId,
+        assigneeUserId: resolution.handlerUserId,
+        status: "todo",
+        reassignReason: reason,
+        comment: typeof req.body.comment === "string" && req.body.comment.trim()
+          ? req.body.comment
+          : assignmentChallengeComment({ resolution, reason }),
+      };
+      next();
+    },
     validateIssueMutationBody(updateIssueRouteSchema),
     async (req, res) => {
       // Snapshot-guarded writes are policy-only. Do not admit task-control
@@ -14250,6 +14415,7 @@ export function issueRoutes(
         interrupt: interruptRequested,
         deferWakeForGoal,
         reassignReason,
+        challengeAssignment: _challengeAssignment,
         hiddenAt: hiddenAtRaw,
         expectedExecutionPolicy,
         expectedStatusVersion,
@@ -14879,6 +15045,25 @@ export function issueRoutes(
           });
         }
       }
+      const assignmentChallenge = res.locals.assignmentChallenge as AssignmentChallengeResolution | undefined;
+      if (
+        assigneeWillChange &&
+        !transition.workflowControlledAssignment &&
+        !assignmentChallenge &&
+        req.actor.type === "agent" &&
+        req.actor.agentId &&
+        nextAssigneeAgentId
+      ) {
+        const nextProjectId = updateFields.projectId === undefined
+          ? existing.projectId
+          : (updateFields.projectId as string | null);
+        const nextProject = nextProjectId ? await projectsSvc.getById(nextProjectId) : null;
+        await taskRouting.assertTeamDelegationAllowed({
+          project: nextProject?.companyId === existing.companyId ? nextProject : null,
+          actorAgentId: req.actor.agentId,
+          targetAgentId: nextAssigneeAgentId,
+        });
+      }
       if (assigneeWillChange && existing.assigneeAdapterOverrides) {
         // PEN-1047: a reassignment must not silently drop the task's workspace
         // binding, nor hand one agent's adapter settings to another.
@@ -15054,7 +15239,9 @@ export function issueRoutes(
               toUserId: nextAssigneeUserId,
               kind: transition.workflowControlledAssignment
                 ? "stage_routing"
-                : isAgentReturningIssueToCreator
+                : assignmentChallenge
+                  ? "challenge"
+                  : isAgentReturningIssueToCreator
                   ? "return_to_creator"
                   : req.actor.type === "agent" && req.actor.agentId === existing.assigneeAgentId
                     ? "self_handoff"
@@ -15063,6 +15250,16 @@ export function issueRoutes(
               handoff: reassignmentHandoff,
               activeRunId: reassignmentActiveRunId,
             },
+            ...(assignmentChallenge
+              ? {
+                  assignmentChallenge: {
+                    challengerAgentId: assignmentChallenge.challengerAgentId,
+                    handlerAgentId: assignmentChallenge.handlerAgentId,
+                    handlerUserId: assignmentChallenge.handlerUserId,
+                    handlerSource: assignmentChallenge.handlerSource,
+                  },
+                }
+              : {}),
           }
         : {};
 

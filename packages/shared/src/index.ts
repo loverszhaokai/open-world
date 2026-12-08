@@ -123,6 +123,16 @@ export {
   type AgentWorkEligibility,
 } from "./agent-eligibility.js";
 export {
+  evaluateTeamDelegation,
+  isTeamLeader,
+  resolveProjectOwnerDefault,
+  type ProjectOwnerDefault,
+  type ProjectOwnerDefaultSkipReason,
+  type ProjectOwnerSource,
+  type TeamDelegationDecision,
+  type TeamDelegationRelation,
+} from "./project-task-routing.js";
+export {
   deriveResponsibleUser,
   deriveOriginatingActor,
   type ResponsibleUserAttribution,
