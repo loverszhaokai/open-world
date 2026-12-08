@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { activityLog, agents, companies, createDb } from "@paperclipai/db";
+import { activityLog, agents, companies, createDb, issues, projects } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -268,5 +268,52 @@ describeEmbeddedPostgres("project task routing service", () => {
       project: { companyId: org.companyId, leadAgentId: other.organicLead },
       challengerAgentId: org.paidLead,
     })).resolves.toMatchObject({ handlerAgentId: org.growthLead, handlerSource: "manager" });
+  });
+  it("routes a subtask without a project by its nearest ancestor's project", async () => {
+    const org = await seedOrg();
+    const other = await seedOrg();
+    const routing = projectTaskRoutingService(db);
+    const projectId = await db.insert(projects).values({
+      companyId: org.companyId, name: "Organic share", leadAgentId: org.organicLead,
+    }).returning().then((rows) => rows[0]!.id);
+    const addIssue = async (companyId: string, title: string, parentId: string | null, project: string | null) =>
+      db.insert(issues).values({ companyId, title, parentId, projectId: project }).returning().then((rows) => rows[0]!.id);
+    const root = await addIssue(org.companyId, "root", null, projectId);
+    const child = await addIssue(org.companyId, "child", root, null);
+    const grandchild = await addIssue(org.companyId, "grandchild", child, null);
+
+    await expect(routing.resolveRoutingProject({ companyId: org.companyId, projectId: null, parentIssueId: grandchild }))
+      .resolves.toEqual({ id: projectId, companyId: org.companyId, leadAgentId: org.organicLead });
+    await expect(routing.resolveRoutingProject({ companyId: org.companyId, projectId: null, parentIssueId: null }))
+      .resolves.toBeNull();
+    // Another company's parent or project never routes this company's task.
+    await expect(routing.resolveRoutingProject({ companyId: other.companyId, projectId: null, parentIssueId: child }))
+      .resolves.toBeNull();
+    await expect(routing.resolveRoutingProject({ companyId: other.companyId, projectId, parentIssueId: null }))
+      .resolves.toBeNull();
+  });
+
+  it("lets the assignee hand a task back to the ordinary member of another team who sent it", async () => {
+    const org = await seedOrg();
+    const routing = projectTaskRoutingService(db);
+    const owned = { companyId: org.companyId, leadAgentId: org.organicLead };
+    const issue = {
+      id: randomUUID(), companyId: org.companyId, createdByAgentId: org.ceo, createdByUserId: null,
+      assigneeAgentId: org.paidLead,
+    };
+    await logReassignment({
+      companyId: org.companyId, issueId: issue.id, actorType: "agent", actorId: org.analyst,
+      toAgentId: org.paidLead, createdAt: at(1),
+    });
+
+    await expect(routing.assertTeamDelegationAllowed({
+      project: owned, actorAgentId: org.paidLead, targetAgentId: org.analyst, issue,
+    })).resolves.toBe("return_to_delegator");
+    // Without the issue, or for someone who is not the assignee, the leader rule still applies.
+    await expect(routing.assertTeamDelegationAllowed({ project: owned, actorAgentId: org.paidLead, targetAgentId: org.analyst }))
+      .rejects.toMatchObject({ status: 422 });
+    await expect(routing.assertTeamDelegationAllowed({
+      project: owned, actorAgentId: org.buyer, targetAgentId: org.analyst, issue,
+    })).rejects.toMatchObject({ status: 422 });
   });
 });

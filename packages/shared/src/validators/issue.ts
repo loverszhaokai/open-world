@@ -859,6 +859,11 @@ export const createIssueSchema = withCreateIssueStatusDefault(
     title: z.string().optional(),
     ...createIssueDuplicateGuardSchema,
     ...onboardingFirstTaskMarkerSchema,
+    /**
+     * PEN-1387: when no assignee is sent and the project-owner default does not
+     * apply, give the task to the calling agent (the agent create_task tool).
+     */
+    assigneeFallback: z.literal("actor").optional(),
   }),
 ).superRefine(requireBlockedStatusForUnblockDescriptor).superRefine(requireTitleOrDescription);
 

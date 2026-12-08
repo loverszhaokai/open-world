@@ -284,6 +284,10 @@ import { retainBacklogHumanAssignment } from "../services/human-directed-work.js
 import { queueIssueAssignmentWakeup } from "../services/issue-assignment-wakeup.js";
 import {
   assignmentChallengeComment,
+  assignmentChallengeInteractionKey,
+  assignmentChallengeRequestComment,
+  assignmentChallengeRequestPayload,
+  isAssignmentChallengeInteractionKey,
   projectTaskRoutingService,
   type AssignmentChallengeResolution,
 } from "../services/project-task-routing.js";
@@ -5018,6 +5022,31 @@ export function issueRoutes(
   }
 
   /**
+   * PEN-1387: the project that routes a task: its own, else the nearest
+   * ancestor's, never another company's. Mirrors the service helper used by
+   * native tools, through the route's own issue and project services.
+   */
+  async function resolveRoutingProject(input: {
+    companyId: string;
+    projectId: string | null | undefined;
+    parentIssueId: string | null | undefined;
+  }) {
+    let projectId = input.projectId ?? null;
+    let parentId = input.parentIssueId ?? null;
+    const seen = new Set<string>();
+    while (!projectId && parentId && !seen.has(parentId) && seen.size < 16) {
+      seen.add(parentId);
+      const parent = await svc.getById(parentId);
+      if (!parent || parent.companyId !== input.companyId) return null;
+      projectId = parent.projectId ?? null;
+      parentId = parent.parentId ?? null;
+    }
+    if (!projectId) return null;
+    const project = await projectsSvc.getById(projectId);
+    return project && project.companyId === input.companyId ? project : null;
+  }
+
+  /**
    * PEN-1387: a task started in a project goes to the project owner when the
    * caller sent no assignee at all; an explicit null, a user assignee or a
    * chosen agent is kept as sent. Agents handing work to another agent in a
@@ -5034,10 +5063,16 @@ export function issueRoutes(
       requestedAssigneeUserId: unknown;
       assigneeAgentId: string | null;
       allowOwnerDefault: boolean;
+      /** For callers without a request-level status default (plan decompositions). */
+      statusOmitted?: boolean;
     },
   ): Promise<{ assigneeAgentId: string; status: "todo" | null } | null> {
-    const project = input.projectId ? await projectsSvc.getById(input.projectId) : null;
-    if (!project || project.companyId !== input.companyId) return null;
+    const project = await resolveRoutingProject({
+      companyId: input.companyId,
+      projectId: input.projectId,
+      parentIssueId: input.parentIssueId,
+    });
+    if (!project) return null;
     if (
       req.actor.type === "agent" &&
       req.actor.agentId &&
@@ -5079,6 +5114,9 @@ export function issueRoutes(
       assigneeAgentId: ownerDefault.agentId,
     }).then(() => false, () => true);
     if (createsCycle) return null;
+    if (input.statusOmitted !== undefined) {
+      return { assigneeAgentId: ownerDefault.agentId, status: input.statusOmitted ? "todo" : null };
+    }
     const statusDefault = res.locals.createIssueStatusDefault as
       ReturnType<typeof resolveCreateIssueStatusDefault> | undefined;
     if (statusDefault?.reason !== "unassigned_omitted_status") {
@@ -5086,6 +5124,91 @@ export function issueRoutes(
     }
     res.locals.createIssueStatusDefault = resolveCreateIssueStatusDefault({ assigneeAgentId: ownerDefault.agentId });
     return { assigneeAgentId: ownerDefault.agentId, status: "todo" };
+  }
+
+  /** Audit a new thread interaction and wake the agent it is addressed to. */
+  async function recordIssueThreadInteractionCreated(
+    issue: { id: string; companyId: string },
+    interaction: Awaited<ReturnType<ReturnType<typeof issueThreadInteractionService>["create"]>>,
+    actor: ReturnType<typeof getActorInfo>,
+  ) {
+    await logActivity(db, {
+      companyId: issue.companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      agentId: actor.agentId,
+      runId: actor.runId,
+      agentApiKeyId: actor.agentApiKeyId,
+      action: "issue.thread_interaction_created",
+      entityType: "issue",
+      entityId: issue.id,
+      details: {
+        interactionId: interaction.id,
+        interactionKind: interaction.kind,
+        interactionStatus: interaction.status,
+        continuationPolicy: interaction.continuationPolicy,
+        addresseeAgentId: interaction.addresseeAgentId ?? null,
+        addresseeUserId: interaction.addresseeUserId ?? null,
+        requestedResolverPolicy: interaction.requestedResolverPolicy,
+        effectiveResolverPolicy: interaction.effectiveResolverPolicy,
+        resolverPolicyProvenance: interaction.resolverPolicyProvenance,
+        effectiveResolverPolicySource:
+          interaction.effectiveResolverPolicySource,
+      },
+    });
+
+    if (
+      interaction.addresseeAgentId &&
+      issueThreadInteractionAttentionAgentAllowed({
+        agentId: interaction.addresseeAgentId,
+        interaction,
+        governedAction:
+          interaction.kind === "request_confirmation" &&
+          typeof interaction.payload === "object" &&
+          interaction.payload !== null &&
+          "toolAction" in interaction.payload &&
+          interaction.payload.toolAction !== undefined,
+      })
+    ) {
+      void heartbeat
+        .wakeup(interaction.addresseeAgentId, {
+          source: "automation",
+          triggerDetail: "system",
+          reason: "interaction_pending",
+          payload: {
+            issueId: issue.id,
+            interactionId: interaction.id,
+            interactionKind: interaction.kind,
+            sourceCommentId: interaction.sourceCommentId ?? null,
+            sourceRunId: interaction.sourceRunId ?? null,
+            mutation: "interaction",
+          },
+          idempotencyKey: `interaction-pending:${interaction.id}`,
+          requestedByActorType: actor.actorType,
+          requestedByActorId: actor.actorId,
+          contextSnapshot: {
+            issueId: issue.id,
+            taskId: issue.id,
+            interactionId: interaction.id,
+            interactionKind: interaction.kind,
+            sourceCommentId: interaction.sourceCommentId ?? null,
+            sourceRunId: interaction.sourceRunId ?? null,
+            wakeReason: "interaction_pending",
+            source: "issue.interaction.created",
+          },
+        })
+        .catch((err) =>
+          logger.warn(
+            {
+              err,
+              issueId: issue.id,
+              interactionId: interaction.id,
+              agentId: interaction.addresseeAgentId,
+            },
+            "failed to wake addressee on issue interaction creation",
+          ),
+        );
+    }
   }
 
   async function assertCanAssignTasks(
@@ -12825,6 +12948,7 @@ export function issueRoutes(
       const {
         watchdogDiscovery: rawWatchdogDiscovery,
         onboardingFirstTask: rawOnboardingFirstTask,
+        assigneeFallback,
         ...rawCreateBody
       } = sanitizedBody;
       // The onboarding first-task marker grants privileged, server-owned behavior:
@@ -13032,6 +13156,20 @@ export function issueRoutes(
       if (projectOwnerDefault) {
         createBody.assigneeAgentId = projectOwnerDefault.assigneeAgentId;
         if (projectOwnerDefault.status) createBody.status = projectOwnerDefault.status;
+      } else if (
+        assigneeFallback === "actor" &&
+        req.actor.type === "agent" &&
+        req.actor.agentId &&
+        rawCreateBody.assigneeAgentId === undefined &&
+        rawCreateBody.assigneeUserId === undefined
+      ) {
+        createBody.assigneeAgentId = req.actor.agentId;
+        const statusDefault = res.locals.createIssueStatusDefault as
+          ReturnType<typeof resolveCreateIssueStatusDefault> | undefined;
+        if (statusDefault?.reason === "unassigned_omitted_status") {
+          createBody.status = "todo";
+          res.locals.createIssueStatusDefault = resolveCreateIssueStatusDefault({ assigneeAgentId: req.actor.agentId });
+        }
       }
       const createAssignmentScope = {
         projectId: createProjectId,
@@ -13609,6 +13747,16 @@ export function issueRoutes(
 
   router.post(
     "/issues/:id/accepted-plan-decompositions",
+    // PEN-1387: validation fills in each child's status, so note what the
+    // caller left out before the project-owner default looks at it.
+    (req, res, next) => {
+      const children = Array.isArray(req.body?.children) ? req.body.children as unknown[] : [];
+      res.locals.decompositionChildRequests = children.map((child) => {
+        const raw = child && typeof child === "object" ? child as Record<string, unknown> : {};
+        return { assigneeAgentId: raw.assigneeAgentId, assigneeUserId: raw.assigneeUserId, statusOmitted: raw.status === undefined };
+      });
+      next();
+    },
     validateIssueMutationBody(createAcceptedPlanDecompositionSchema),
     async (req, res) => {
       const sourceIssueId = req.params.id as string;
@@ -13623,9 +13771,15 @@ export function issueRoutes(
         return;
 
       const requestedChildren = [];
-      for (const child of req.body.children as Array<
+      const childRequests = (res.locals.decompositionChildRequests ?? []) as Array<{
+        assigneeAgentId: unknown;
+        assigneeUserId: unknown;
+        statusOmitted: boolean;
+      }>;
+      const defaultedChildIndexes = new Set<number>();
+      for (const [childIndex, child] of (req.body.children as Array<
         (typeof req.body.children)[number]
-      >) {
+      >).entries()) {
         const sanitizedChild = await sanitizeIssueCreateAttribution(
           db,
           req,
@@ -13650,6 +13804,22 @@ export function issueRoutes(
             ? { assigneeAgentId: normalizedAssigneeAgentId }
             : {}),
         };
+        const childRequest = childRequests[childIndex];
+        const childOwnerDefault = await applyProjectTaskRouting(req, res, {
+          companyId: sourceIssue.companyId,
+          projectId: childBody.projectId ?? sourceIssue.projectId ?? null,
+          parentIssueId: sourceIssue.id,
+          requestedAssigneeAgentId: childRequest?.assigneeAgentId,
+          requestedAssigneeUserId: childRequest?.assigneeUserId,
+          assigneeAgentId: childBody.assigneeAgentId ?? null,
+          allowOwnerDefault: Boolean(childRequest),
+          statusOmitted: childRequest?.statusOmitted ?? false,
+        });
+        if (childOwnerDefault) {
+          childBody.assigneeAgentId = childOwnerDefault.assigneeAgentId;
+          if (childOwnerDefault.status) childBody.status = childOwnerDefault.status;
+          defaultedChildIndexes.add(childIndex);
+        }
         requestedChildren.push(childBody);
         assertNoAgentHostWorkspaceCommandMutation(
           req,
@@ -13732,6 +13902,10 @@ export function issueRoutes(
         }
       }
 
+      const defaultedChildIssueIds = new Set<string>();
+      for (const [index, child] of normalizedChildren.entries()) {
+        if (defaultedChildIndexes.has(index)) defaultedChildIssueIds.add(child.id);
+      }
       const result = await svc.decomposeAcceptedPlan(sourceIssue.id, {
         acceptedPlanRevisionId: req.body.acceptedPlanRevisionId,
         children: normalizedChildren,
@@ -13791,6 +13965,9 @@ export function issueRoutes(
             inheritedExecutionWorkspaceFromIssueId: sourceIssue.id,
             acceptedPlanRevisionId: req.body.acceptedPlanRevisionId,
             ...buildCreateIssueActivityStatusDetails(issue, res),
+            ...(defaultedChildIssueIds.has(issue.id) && issue.assigneeAgentId
+              ? { assigneeDefaultedFrom: "project_owner" }
+              : {}),
             ...(serializationContext
               ? {
                   watchdogFollowUpsSerialized: true,
@@ -14293,12 +14470,95 @@ export function issueRoutes(
       if (isClosedIssueStatus(existing.status)) {
         throw conflict("A closed task cannot be challenged", { code: "assignment_challenge_closed" });
       }
-      const project = existing.projectId ? await projectsSvc.getById(existing.projectId) : null;
       const resolution = await taskRouting.resolveAssignmentChallenge({
         issue: existing,
-        project: project?.companyId === existing.companyId ? project : null,
+        project: await resolveRoutingProject({
+          companyId: existing.companyId,
+          projectId: existing.projectId,
+          parentIssueId: existing.parentId,
+        }),
         challengerAgentId: req.actor.agentId,
       });
+      const reviewStageActive = parseIssueExecutionState(existing.executionState)?.status === "pending";
+      const handlerScope = {
+        issueId: existing.id,
+        projectId: await resolveAssignmentProjectId({
+          companyId: existing.companyId,
+          projectId: existing.projectId,
+          parentIssueId: existing.parentId,
+        }),
+        parentIssueId: existing.parentId,
+        assigneeAgentId: resolution.handlerAgentId,
+        assigneeUserId: resolution.handlerUserId,
+      };
+      const returnsToUserCreator = !resolution.handlerAgentId && resolution.handlerUserId === existing.createdByUserId;
+      const canReturnDirectly = !reviewStageActive && (returnsToUserCreator || (await access.decide({
+        actor: req.actor,
+        action: "tasks:assign",
+        resource: { type: "issue", companyId: existing.companyId, ...handlerScope },
+        scope: handlerScope,
+      })).allowed);
+      if (!canReturnDirectly) {
+        // The challenger may not assign the handler, or a review stage owns the
+        // assignee. Keep the task with the challenger and ask the handler to
+        // decide through an addressed confirmation; accepting it hands the task
+        // to the handler under the handler's own authority.
+        const runId = requireAgentRunId(req, res);
+        if (!runId) return;
+        const challengerName = (await agentsSvc.getById(req.actor.agentId))?.name ?? "The assignee";
+        const interaction = await issueThreadInteractionService(db).create(
+          existing,
+          createIssueThreadInteractionSchema.parse({
+            kind: "request_confirmation",
+            idempotencyKey: assignmentChallengeInteractionKey({ issueId: existing.id, resolution }),
+            sourceRunId: runId,
+            title: "Assignment challenged",
+            summary: reason.slice(0, 1000),
+            continuationPolicy: "wake_assignee",
+            addresseeAgentId: resolution.handlerAgentId,
+            addresseeUserId: resolution.handlerUserId,
+            payload: assignmentChallengeRequestPayload({ resolution, reason, challengerName, reviewStageActive }),
+          }),
+          { identityContextId: req.actor.identityContextId, agentId: req.actor.agentId, userId: null },
+        );
+        const actor = getActorInfo(req);
+        await recordIssueThreadInteractionCreated(existing, interaction, actor);
+        await logActivity(db, {
+          companyId: existing.companyId,
+          actorType: actor.actorType,
+          actorId: actor.actorId,
+          agentId: actor.agentId,
+          runId: actor.runId,
+          agentApiKeyId: actor.agentApiKeyId,
+          action: "issue.assignment_challenged",
+          entityType: "issue",
+          entityId: existing.id,
+          details: {
+            identifier: existing.identifier,
+            assignmentChallenge: {
+              challengerAgentId: resolution.challengerAgentId,
+              handlerAgentId: resolution.handlerAgentId,
+              handlerUserId: resolution.handlerUserId,
+              handlerSource: resolution.handlerSource,
+              mode: "request",
+              reason,
+              interactionId: interaction.id,
+              reviewStageActive,
+            },
+          },
+        });
+        req.body = {
+          ...(typeof req.body.expectedStatusVersion === "number"
+            ? { expectedStatusVersion: req.body.expectedStatusVersion }
+            : {}),
+          // The pending confirmation is what lets the task sit in blocked; an
+          // active review stage keeps its own status.
+          ...(!reviewStageActive && existing.status !== "blocked" ? { status: "blocked" } : {}),
+          comment: assignmentChallengeRequestComment({ resolution, reason, reviewStageActive }),
+        };
+        next();
+        return;
+      }
       res.locals.assignmentChallenge = resolution;
       req.body = {
         ...req.body,
@@ -15054,14 +15314,19 @@ export function issueRoutes(
         req.actor.agentId &&
         nextAssigneeAgentId
       ) {
-        const nextProjectId = updateFields.projectId === undefined
-          ? existing.projectId
-          : (updateFields.projectId as string | null);
-        const nextProject = nextProjectId ? await projectsSvc.getById(nextProjectId) : null;
         await taskRouting.assertTeamDelegationAllowed({
-          project: nextProject?.companyId === existing.companyId ? nextProject : null,
+          project: await resolveRoutingProject({
+            companyId: existing.companyId,
+            projectId: updateFields.projectId === undefined
+              ? existing.projectId
+              : (updateFields.projectId as string | null),
+            parentIssueId: (updateFields.parentId === undefined
+              ? existing.parentId
+              : updateFields.parentId) as string | null,
+          }),
           actorAgentId: req.actor.agentId,
           targetAgentId: nextAssigneeAgentId,
+          issue: existing,
         });
       }
       if (assigneeWillChange && existing.assigneeAdapterOverrides) {
@@ -15250,16 +15515,19 @@ export function issueRoutes(
               handoff: reassignmentHandoff,
               activeRunId: reassignmentActiveRunId,
             },
-            ...(assignmentChallenge
-              ? {
-                  assignmentChallenge: {
-                    challengerAgentId: assignmentChallenge.challengerAgentId,
-                    handlerAgentId: assignmentChallenge.handlerAgentId,
-                    handlerUserId: assignmentChallenge.handlerUserId,
-                    handlerSource: assignmentChallenge.handlerSource,
-                  },
-                }
-              : {}),
+          }
+        : {};
+      // A challenge is recorded whether it moved the task or only asked the
+      // handler to decide; the repeat guard reads this record.
+      const assignmentChallengeDetails = assignmentChallenge
+        ? {
+            assignmentChallenge: {
+              challengerAgentId: assignmentChallenge.challengerAgentId,
+              handlerAgentId: assignmentChallenge.handlerAgentId,
+              handlerUserId: assignmentChallenge.handlerUserId,
+              handlerSource: assignmentChallenge.handlerSource,
+              mode: "direct",
+            },
           }
         : {};
 
@@ -15436,6 +15704,7 @@ export function issueRoutes(
                 : {}),
               ...(interruptedRunId ? { interruptedRunId } : {}),
               ...reassignmentDetails,
+              ...assignmentChallengeDetails,
               _previous: Object.keys(changes).length > 0 ? previous : undefined,
             },
           },
@@ -15837,6 +16106,7 @@ export function issueRoutes(
             ...(cancelledStatusRunId ? { cancelledStatusRunId } : {}),
             ...(workspaceChange ? { workspaceChange } : {}),
             ...reassignmentDetails,
+            ...assignmentChallengeDetails,
             _previous: hasFieldChanges ? previous : undefined,
             ...summarizeIssueReferenceActivityDetails(
               updateReferenceDiff
@@ -17776,83 +18046,7 @@ export function issueRoutes(
         },
       );
 
-      await logActivity(db, {
-        companyId: issue.companyId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        agentApiKeyId: actor.agentApiKeyId,
-        action: "issue.thread_interaction_created",
-        entityType: "issue",
-        entityId: issue.id,
-        details: {
-          interactionId: interaction.id,
-          interactionKind: interaction.kind,
-          interactionStatus: interaction.status,
-          continuationPolicy: interaction.continuationPolicy,
-          addresseeAgentId: interaction.addresseeAgentId ?? null,
-          addresseeUserId: interaction.addresseeUserId ?? null,
-          requestedResolverPolicy: interaction.requestedResolverPolicy,
-          effectiveResolverPolicy: interaction.effectiveResolverPolicy,
-          resolverPolicyProvenance: interaction.resolverPolicyProvenance,
-          effectiveResolverPolicySource:
-            interaction.effectiveResolverPolicySource,
-        },
-      });
-
-      if (
-        interaction.addresseeAgentId &&
-        issueThreadInteractionAttentionAgentAllowed({
-          agentId: interaction.addresseeAgentId,
-          interaction,
-          governedAction:
-            interaction.kind === "request_confirmation" &&
-            typeof interaction.payload === "object" &&
-            interaction.payload !== null &&
-            "toolAction" in interaction.payload &&
-            interaction.payload.toolAction !== undefined,
-        })
-      ) {
-        void heartbeat
-          .wakeup(interaction.addresseeAgentId, {
-            source: "automation",
-            triggerDetail: "system",
-            reason: "interaction_pending",
-            payload: {
-              issueId: issue.id,
-              interactionId: interaction.id,
-              interactionKind: interaction.kind,
-              sourceCommentId: interaction.sourceCommentId ?? null,
-              sourceRunId: interaction.sourceRunId ?? null,
-              mutation: "interaction",
-            },
-            idempotencyKey: `interaction-pending:${interaction.id}`,
-            requestedByActorType: actor.actorType,
-            requestedByActorId: actor.actorId,
-            contextSnapshot: {
-              issueId: issue.id,
-              taskId: issue.id,
-              interactionId: interaction.id,
-              interactionKind: interaction.kind,
-              sourceCommentId: interaction.sourceCommentId ?? null,
-              sourceRunId: interaction.sourceRunId ?? null,
-              wakeReason: "interaction_pending",
-              source: "issue.interaction.created",
-            },
-          })
-          .catch((err) =>
-            logger.warn(
-              {
-                err,
-                issueId: issue.id,
-                interactionId: interaction.id,
-                agentId: interaction.addresseeAgentId,
-              },
-              "failed to wake addressee on issue interaction creation",
-            ),
-          );
-      }
+      await recordIssueThreadInteractionCreated(issue, interaction, actor);
 
       res.status(201).json(interaction);
     },
@@ -17948,7 +18142,36 @@ export function issueRoutes(
         throw unprocessable(
           "Remembered permission is only supported for tool reviews",
         );
-      const { interaction, createdIssues, continuationIssue } =
+      // PEN-1387: accepting an assignment-challenge request hands the task to
+      // the handler who accepted it. The handler assigns it to themselves, so
+      // the check runs under their own tasks:assign, before anything changes.
+      const challengeTakeover =
+        current.kind === "request_confirmation" &&
+        isAssignmentChallengeInteractionKey(current.idempotencyKey) &&
+        !isClosedIssueStatus(issue.status) &&
+        parseIssueExecutionState(issue.executionState)?.status !== "pending" &&
+        Boolean(current.createdByAgentId) &&
+        issue.assigneeAgentId === current.createdByAgentId
+          ? {
+              assigneeAgentId: actor.actorType === "agent" ? actor.agentId : null,
+              assigneeUserId: actor.actorType === "user" ? actor.actorId : null,
+              challengerAgentId: current.createdByAgentId as string,
+            }
+          : null;
+      if (challengeTakeover) {
+        await assertCanAssignTasks(req, issue.companyId, {
+          issueId: issue.id,
+          projectId: await resolveAssignmentProjectId({
+            companyId: issue.companyId,
+            projectId: issue.projectId,
+            parentIssueId: issue.parentId,
+          }),
+          parentIssueId: issue.parentId,
+          assigneeAgentId: challengeTakeover.assigneeAgentId,
+          assigneeUserId: challengeTakeover.assigneeUserId,
+        });
+      }
+      const accepted =
         await interactionSvc.acceptInteraction(issue, interactionId, req.body, {
           agentId: actor.agentId,
           runId: actor.runId,
@@ -17957,6 +18180,67 @@ export function issueRoutes(
             resolutionAuthorization.resolverPolicyRestriction,
           suggestedTaskEffectsAuthorized,
         });
+      const { interaction, createdIssues } = accepted;
+      let { continuationIssue } = accepted;
+      if (challengeTakeover && interaction.status === "accepted") {
+        const takenBack = await svc.update(issue.id, {
+          assigneeAgentId: challengeTakeover.assigneeAgentId,
+          assigneeUserId: challengeTakeover.assigneeUserId,
+          status: "todo",
+          actorAgentId: actor.agentId ?? null,
+          actorUserId: actor.actorType === "user" ? actor.actorId : null,
+        });
+        if (takenBack) {
+          continuationIssue = {
+            id: takenBack.id,
+            assigneeAgentId: takenBack.assigneeAgentId ?? null,
+            assigneeUserId: takenBack.assigneeUserId ?? null,
+            status: takenBack.status,
+          };
+          await logActivity(db, {
+            companyId: issue.companyId,
+            actorType: actor.actorType,
+            actorId: actor.actorId,
+            agentId: actor.agentId,
+            runId: actor.runId,
+            agentApiKeyId: actor.agentApiKeyId,
+            action: "issue.updated",
+            entityType: "issue",
+            entityId: issue.id,
+            details: {
+              identifier: issue.identifier,
+              status: takenBack.status,
+              assigneeAgentId: takenBack.assigneeAgentId ?? null,
+              assigneeUserId: takenBack.assigneeUserId ?? null,
+              source: "assignment_challenge_accept",
+              interactionId: interaction.id,
+              reassignment: {
+                fromAgentId: issue.assigneeAgentId,
+                fromUserId: issue.assigneeUserId,
+                toAgentId: takenBack.assigneeAgentId ?? null,
+                toUserId: takenBack.assigneeUserId ?? null,
+                // Not a delegation: a later challenge by the handler must not
+                // bounce the task back to the challenger.
+                kind: "challenge",
+                reason: interaction.summary ?? null,
+              },
+              assignmentChallenge: {
+                challengerAgentId: challengeTakeover.challengerAgentId,
+                handlerAgentId: challengeTakeover.assigneeAgentId,
+                handlerUserId: challengeTakeover.assigneeUserId,
+                mode: "request",
+                outcome: "accepted",
+                interactionId: interaction.id,
+              },
+              _previous: {
+                status: issue.status,
+                assigneeAgentId: issue.assigneeAgentId ?? null,
+                assigneeUserId: issue.assigneeUserId ?? null,
+              },
+            },
+          });
+        }
+      }
       const toolAction =
         interaction.payload && typeof interaction.payload === "object"
           ? (

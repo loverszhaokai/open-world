@@ -20,6 +20,7 @@ const mockIssueService = vi.hoisted(() => ({
   update: vi.fn(),
   create: vi.fn(),
   createChild: vi.fn(),
+  decomposeAcceptedPlan: vi.fn(),
   addComment: vi.fn(),
   findMentionedAgents: vi.fn(async () => []),
   getRelationSummaries: vi.fn(async () => ({ blockedBy: [], blocks: [] })),
@@ -428,6 +429,7 @@ describe("team delegation for agents", () => {
       project,
       actorAgentId: AGENT_ACTOR_ID,
       targetAgentId: IDLE_AGENT_ID,
+      issue: expect.objectContaining({ id: ISSUE_ID }),
     });
     expect(mockIssueService.update).not.toHaveBeenCalled();
   });
@@ -495,6 +497,7 @@ describe("assignment challenge", () => {
       handlerAgentId: DELEGATOR_AGENT_ID,
       handlerUserId: null,
       handlerSource: "delegator",
+      mode: "direct",
     });
   });
 
@@ -551,5 +554,109 @@ describe("assignment challenge", () => {
     expect(res.status).toBe(409);
     expect(res.body.details).toMatchObject({ code: "assignment_challenge_repeated" });
     expect(mockIssueService.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("accepted plan decompositions", () => {
+  const PLAN_REVISION_ID = "99999999-9999-4999-8999-999999999999";
+
+  beforeEach(() => {
+    mockIssueService.getById.mockResolvedValue(makeIssue({ assigneeAgentId: AGENT_ACTOR_ID }));
+    mockIssueService.decomposeAcceptedPlan.mockImplementation(async (_sourceId: string, data: {
+      children: Array<Record<string, unknown>>;
+    }) => {
+      const created = data.children.map((child) => makeIssue({
+        id: String(child.id),
+        parentId: ISSUE_ID,
+        title: String(child.title),
+        status: String(child.status),
+        assigneeAgentId: (child.assigneeAgentId as string | null | undefined) ?? null,
+      }));
+      return {
+        decomposition: { id: "decomposition-1", status: "completed" },
+        childIssueIds: created.map((issue) => issue.id),
+        newlyCreatedIssues: created,
+      };
+    });
+  });
+
+  function decomposedChildren() {
+    return mockIssueService.decomposeAcceptedPlan.mock.calls[0]?.[1]?.children as Array<Record<string, unknown>>;
+  }
+
+  it("gives children without an assignee to the project owner and keeps explicit choices", async () => {
+    const res = await request(createApp(agentActor()))
+      .post(`/api/issues/${ISSUE_ID}/accepted-plan-decompositions`)
+      .send({
+        acceptedPlanRevisionId: PLAN_REVISION_ID,
+        children: [
+          { title: "Owner picks this up" },
+          { title: "Explicitly parked", assigneeAgentId: null },
+          { title: "Mine", assigneeAgentId: AGENT_ACTOR_ID },
+          { title: "Owner, saved for later", status: "backlog" },
+        ],
+      });
+
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const children = decomposedChildren();
+    expect(children[0]).toMatchObject({ assigneeAgentId: OWNER_AGENT_ID, status: "todo" });
+    expect(children[1]).toMatchObject({ assigneeAgentId: null, status: "backlog" });
+    expect(children[2]).toMatchObject({ assigneeAgentId: AGENT_ACTOR_ID, status: "todo" });
+    expect(children[3]).toMatchObject({ assigneeAgentId: OWNER_AGENT_ID, status: "backlog" });
+    const childActivity = mockLogActivity.mock.calls
+      .map((call) => call[1] as { action: string; entityId: string; details: Record<string, unknown> })
+      .filter((entry) => entry.action === "issue.child_created");
+    expect(childActivity.find((entry) => entry.entityId === children[0]!.id)?.details)
+      .toMatchObject({ assigneeDefaultedFrom: "project_owner" });
+    expect(childActivity.find((entry) => entry.entityId === children[2]!.id)?.details)
+      .not.toHaveProperty("assigneeDefaultedFrom");
+  });
+
+  it("applies the team rule to explicit agent assignees", async () => {
+    mockTaskRouting.assertTeamDelegationAllowed.mockRejectedValue(
+      unprocessable("This agent is on another team.", { code: "team_delegation_requires_leader" }),
+    );
+
+    const res = await request(createApp(agentActor()))
+      .post(`/api/issues/${ISSUE_ID}/accepted-plan-decompositions`)
+      .send({ acceptedPlanRevisionId: PLAN_REVISION_ID, children: [{ title: "Skip", assigneeAgentId: IDLE_AGENT_ID }] });
+
+    expect(res.status).toBe(422);
+    expect(mockIssueService.decomposeAcceptedPlan).not.toHaveBeenCalled();
+  });
+});
+
+describe("assigneeFallback", () => {
+  it("gives the task to the calling agent when the project has no usable owner", async () => {
+    mockTaskRouting.resolveOwnerDefault.mockResolvedValue({ kind: "none", reason: "no_owner" });
+
+    const res = await request(createApp(agentActor()))
+      .post("/api/companies/company-1/issues")
+      .send({ title: "Handoff", projectId: PROJECT_ID, assigneeFallback: "actor" });
+
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    expect(createdData()).toMatchObject({ assigneeAgentId: AGENT_ACTOR_ID, status: "todo" });
+    expect(createdData()).not.toHaveProperty("assigneeFallback");
+  });
+
+  it("still prefers the project owner", async () => {
+    const res = await request(createApp(agentActor()))
+      .post("/api/companies/company-1/issues")
+      .send({ title: "Handoff", projectId: PROJECT_ID, assigneeFallback: "actor" });
+
+    expect(res.status).toBe(201);
+    expect(createdData()).toMatchObject({ assigneeAgentId: OWNER_AGENT_ID, status: "todo" });
+  });
+
+  it("is ignored for board users", async () => {
+    mockTaskRouting.resolveOwnerDefault.mockResolvedValue({ kind: "none", reason: "no_owner" });
+
+    const res = await request(createApp(boardActor()))
+      .post("/api/companies/company-1/issues")
+      .send({ title: "Handoff", projectId: PROJECT_ID, assigneeFallback: "actor" });
+
+    expect(res.status).toBe(201);
+    expect(createdData()).toMatchObject({ status: "backlog" });
+    expect(createdData().assigneeAgentId ?? null).toBeNull();
   });
 });

@@ -81,7 +81,9 @@ In a project with an owner (`leadAgentId`), the assignee defaults to that owner
 and follows it when the project changes. A manual pick is kept. Without an owner
 the old company default applies.
 Automated: [project owner default](../../ui/src/components/NewIssueDialog.test.tsx)
-and [route routing](../../server/src/__tests__/project-task-routing-routes.test.ts).
+and [route routing](../../server/src/__tests__/project-task-routing-routes.test.ts);
+journeys across create, native tools, MCP `create_task`, inherited-project PATCH and
+challenges in [project-owner-routing-journey](../../server/src/__tests__/project-owner-routing-journey.test.ts).
 
 ### `task-list`
 
