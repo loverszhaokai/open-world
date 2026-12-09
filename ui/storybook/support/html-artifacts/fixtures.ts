@@ -63,3 +63,9 @@ const post = href => parent.parent.postMessage({type: 'paperclip:html-preview-op
 post('https://growth.nb-internal.com/no-click');
 setTimeout(() => post('https://growth.nb-internal.com/no-click-late'), 1500);
 </script></body>`);
+
+// Keeps asking the host to open Growth pages; activation from typing on the host must not count.
+export const growthSpamHtml = growthLinksHtml.replace("</body>", `<script>
+let spam = 0;
+setInterval(() => parent.parent.postMessage({type: 'paperclip:html-preview-open-link', href: 'https://growth.nb-internal.com/spam/' + ++spam}, '*'), 200);
+</script></body>`);

@@ -113,6 +113,28 @@ test("one click opens at most one allowlisted tab, even when the script asks twi
   expect(await tab.evaluate(() => window.opener)).toBeNull();
 });
 
+// PEN-1604: typing elsewhere on the host grants activation too, so it must not let a
+// visual's scripts open tabs; only activation while focus is in the preview counts.
+test("typing on the host page while the visual keeps posting opens no tabs", async ({ page, context }) => {
+  const seen = await watch(context);
+  await page.addInitScript(() => {
+    if (window !== window.top) return;
+    const received: string[] = [];
+    (window as unknown as { received: string[] }).received = received;
+    addEventListener("message", (event) => { if (event.data?.type === "paperclip:html-preview-open-link") received.push(event.data.href); });
+  });
+  await openStory(page, "html-artifacts-01-preview--growth-links-spam");
+  await page.evaluate(() => document.body.prepend(Object.assign(document.createElement("textarea"), { ariaLabel: "Comment" })));
+  const comment = page.getByRole("textbox", { name: "Comment" });
+  await comment.click();
+  const text = "typing a comment on the host page ".repeat(9);
+  await comment.pressSequentially(text, { delay: 30 }); // ~10s of real key presses
+  await expect(comment).toHaveValue(text);
+  expect(context.pages().map((p) => p.url())).toEqual([page.url()]);
+  expect(seen.growth).toEqual([]);
+  expect((await page.evaluate(() => (window as unknown as { received: string[] }).received)).length).toBeGreaterThan(30);
+});
+
 for (const [label, device] of [["Pixel 7", devices["Pixel 7"]], ["iPhone 13 viewport", devices["iPhone 13"]]] as const) {
   test(`tap opens Growth in a new tab on a phone (${label}, Chromium mobile emulation)`, async ({ browser, baseURL }, testInfo) => {
     const { defaultBrowserType: _ignored, ...options } = device;

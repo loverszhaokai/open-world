@@ -11,7 +11,7 @@ Bundle styles/scripts/resources inline or as data URIs; put external source link
 Markdown. The one exception is a clickable `<a href>` to an allowlisted HTTPS host
 (currently `https://growth.nb-internal.com/...`), written with
 `target="_blank" rel="noopener noreferrer"`; Paperclip opens it in a new tab with the
-reader's own login. Other hosts, `http:`, IP addresses, credentials, ports, `src`,
+reader's own login (HTML attachments previewed in Paperclip get the same allowlist). Other hosts, `http:`, IP addresses, credentials, ports, `src`,
 CSS `url()`, `srcset`, `poster` and `@import` stay rejected. The existing sandbox/CSP
 and the UI's link allowlist remain authoritative, not the helper's lint.
 

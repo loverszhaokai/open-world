@@ -16,8 +16,11 @@ export function HtmlArtifactPreview({ html, title }: { html: string; title: stri
       const artifact = frameRef.current?.contentWindow?.[0];
       if (!artifact || event.source !== artifact || event.data?.type !== HTML_PREVIEW_OPEN_LINK) return;
       const url = htmlPreviewLinkTarget(event.data.href);
-      // Only a real click: artifact scripts can post this message at any time.
-      if (!url || navigator.userActivation?.isActive === false || event.timeStamp - lastLinkOpenedAt < OPEN_LINK_INTERVAL_MS) return;
+      // Only a real click in this preview: artifact scripts can post this message at
+      // any time, and typing or clicking elsewhere on the host also grants activation.
+      // Browsers without userActivation fail closed.
+      const focused = document.activeElement === frameRef.current;
+      if (!url || !focused || !navigator.userActivation?.isActive || event.timeStamp - lastLinkOpenedAt < OPEN_LINK_INTERVAL_MS) return;
       lastLinkOpenedAt = event.timeStamp;
       window.open(url, "_blank", "noopener,noreferrer");
     }

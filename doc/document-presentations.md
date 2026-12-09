@@ -33,11 +33,15 @@ Outbound links (PEN-1601): neither frame gets popup or navigation rights. A trus
 script in the artifact frame forwards clicks on absolute `https:` `<a href>` links to
 the host page by `postMessage`. The host accepts only messages from its own artifact
 frame, re-validates the URL (`https:`, exact host in `HTML_PREVIEW_LINK_HOSTS`, default
-`growth.nb-internal.com`; no credentials, no explicit port), requires user activation,
-allows one open per second, and calls `window.open(url, "_blank", "noopener,noreferrer")`.
+`growth.nb-internal.com`; no credentials, no explicit port), requires user activation
+while focus is in that preview's iframe (typing elsewhere on the host also grants
+activation; browsers without `navigator.userActivation` fail closed), allows one open per
+second, and calls `window.open(url, "_blank", "noopener,noreferrer")`.
 The new tab is a normal top-level page with the browser's own login and no opener or
 referrer. Artifact scripts can post the same message after any click in the visual, so
-they can open allowlisted URLs, never other hosts. Remote subresources stay blocked.
+they can open allowlisted URLs, never other hosts. `HtmlArtifactPreview` also renders
+task/file HTML attachments, which do not pass `validateVisual`; they get the same
+host-allowlisted links. Remote subresources stay blocked.
 Height is bounded, with a user-operated expansion; there is no resize message bridge.
 Verified content requests hash actual bytes server-side, including on HTTP installations.
 Failed/missing/mismatched visual files leave full Markdown accessible. Copy report still
