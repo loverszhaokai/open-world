@@ -1787,7 +1787,7 @@ describe("agent issue mutation checkout ownership", () => {
 
     const res = await request(await createApp(ownerActor())).patch(`/api/issues/${issueId}`).send({
       status: "blocked",
-      unblockDescriptor: { owner: unblockOwner, action: "Review the blocker" },
+      unblockDescriptor: { owner: unblockOwner, action: "Review the blocker", condition: "Blocker review recorded" },
     });
 
     expect(res.status, JSON.stringify(res.body)).toBe(403);
@@ -1802,7 +1802,7 @@ describe("agent issue mutation checkout ownership", () => {
     mockIssueService.getById.mockResolvedValue(makeIssue({ status: "blocked" }));
 
     const res = await request(await createApp(ownerActor())).patch(`/api/issues/${issueId}`).send({
-      unblockDescriptor: { owner: unblockOwner, action: "Review the blocker" },
+      unblockDescriptor: { owner: unblockOwner, action: "Review the blocker", condition: "Blocker review recorded" },
     });
 
     expect(res.status, JSON.stringify(res.body)).toBe(403);
@@ -1819,7 +1819,7 @@ describe("agent issue mutation checkout ownership", () => {
 
     const res = await request(await createApp(boardActor())).patch(`/api/issues/${issueId}`).send({
       status: "blocked",
-      unblockDescriptor: { owner: "board", action: "Review the blocker" },
+      unblockDescriptor: { owner: "board", action: "Review the blocker", condition: "Blocker review recorded" },
     });
 
     expect(res.status, JSON.stringify(res.body)).toBe(200);
@@ -1827,9 +1827,27 @@ describe("agent issue mutation checkout ownership", () => {
       issueId,
       expect.objectContaining({
         status: "blocked",
-        unblockDescriptor: { owner: "board", action: "Review the blocker" },
+        unblockDescriptor: { owner: "board", action: "Review the blocker", condition: "Blocker review recorded" },
       }),
     );
+  });
+
+  it.each([
+    ["missing", { owner: "board", action: "Review the blocker" }],
+    ["blank", { owner: "board", action: "Review the blocker", condition: "   " }],
+  ])("rejects entering blocked with a %s unblock condition as 422", async (_label, unblockDescriptor) => {
+    mockIssueService.getById.mockResolvedValue(makeIssue({ status: "in_progress" }));
+
+    const res = await request(await createApp(boardActor())).patch(`/api/issues/${issueId}`).send({
+      status: "blocked",
+      unblockDescriptor,
+    });
+
+    expect(res.status, JSON.stringify(res.body)).toBe(422);
+    expect(res.body.error).toBe(
+      "unblockDescriptor requires owner, action and condition (what counts as unblocked)",
+    );
+    expect(mockIssueService.update).not.toHaveBeenCalled();
   });
 
   it("rejects peer-agent status updates that would clear a recovery action they do not own", async () => {

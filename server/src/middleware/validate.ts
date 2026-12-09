@@ -30,6 +30,14 @@ export function isExistingBranchSemanticsZodIssue(issue: Pick<ZodIssue, "path">)
   );
 }
 
+// A blocked registration must say who unblocks, what they do, and what counts
+// as unblocked. Missing or blank descriptor fields are the same 422 as the
+// "entering blocked without a path" guard, not a generic shape error.
+function isUnblockDescriptorFieldZodIssue(issue: Pick<ZodIssue, "path">): boolean {
+  const index = issue.path.indexOf("unblockDescriptor");
+  return index >= 0 && index === issue.path.length - 2;
+}
+
 export function validateIssueMutationBody(schema: ZodSchema) {
   return (req: Request, _res: Response, next: NextFunction) => {
     try {
@@ -43,6 +51,16 @@ export function validateIssueMutationBody(schema: ZodSchema) {
         // Same body shape as the generic Zod 400 response, so the
         // field-specific details are preserved verbatim.
         throw unprocessable("Validation error", err.issues);
+      }
+      if (
+        err instanceof ZodError &&
+        err.issues.length > 0 &&
+        err.issues.every(isUnblockDescriptorFieldZodIssue)
+      ) {
+        throw unprocessable(
+          "unblockDescriptor requires owner, action and condition (what counts as unblocked)",
+          err.issues,
+        );
       }
       throw err;
     }

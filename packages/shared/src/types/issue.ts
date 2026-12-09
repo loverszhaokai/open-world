@@ -624,6 +624,11 @@ export type IssueUnblockOwner = { agentId: string } | { userId: string } | "boar
 export interface IssueUnblockDescriptor {
   owner: IssueUnblockOwner;
   action: string;
+  /**
+   * What, once received, counts as unblocked. Required on API input; absent
+   * on descriptors stored before PEN-1078 and on system-generated blockers.
+   */
+  condition?: string;
 }
 
 export interface IssueRecoveryAction {

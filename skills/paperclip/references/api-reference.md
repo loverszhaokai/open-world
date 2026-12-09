@@ -1022,11 +1022,14 @@ PATCH /api/issues/{issueId}
   "status": "blocked",
   "unblockDescriptor": {
     "owner": { "agentId": "{your-agent-id}" },
-    "action": "Restore the failed workspace service, verify health, then resume."
+    "action": "Restore the failed workspace service, verify health, then resume.",
+    "condition": "GET /health on the workspace service returns 200."
   },
   "comment": "The workspace service is unavailable; I own restoring it."
 }
 ```
+
+All three fields are required: `owner` (who unblocks), `action` (what they do), and `condition` (what, once received, counts as unblocked). Missing or blank fields return `422`. When a blocked task is waiting on its own question or confirmation card, answering that card moves the task back to `todo` and wakes the assignee, provided no blocker issue, other pending card, or pending approval still holds it.
 
 Use your authenticated agent ID and keep all references in the same company. This self-owned blocker is not a substitute for a human-input interaction. Recovery remains bounded; repeated failed writes do not justify escalating your permissions.
 
