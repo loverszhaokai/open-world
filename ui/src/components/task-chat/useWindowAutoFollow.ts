@@ -1,4 +1,4 @@
-import { readThreadScrollAnchor, threadScrollAnchorDelta, type ThreadScrollAnchor } from "./scroll-anchor";
+import { hasThreadScrollAnchor, readThreadScrollAnchor, threadScrollAnchorDelta, type ThreadScrollAnchor } from "./scroll-anchor";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { useTaskChatScrollNavigation } from "./scroll-navigation";
 
@@ -37,6 +37,8 @@ export function useWindowAutoFollow(contentKey: unknown, enabled: boolean): void
   const initialPositionApplied = useRef(false);
   const appliedNavigation = useRef({ key: navigation.key, hash: navigation.hash });
   const anchorRef = useRef<ThreadScrollAnchor | null>(null);
+  // scrollY this hook last set itself; see TaskMessageScroller's ownScrollTopRef.
+  const ownScrollYRef = useRef<number | null>(null);
   const rememberAnchor = () => {
     lastScrollYRef.current = window.scrollY;
     const root = document.querySelector('[data-testid="task-chat-thread"]');
@@ -44,20 +46,34 @@ export function useWindowAutoFollow(contentKey: unknown, enabled: boolean): void
     if (initialPositionApplied.current) navigation.remember(window.scrollY, anchorRef.current);
   };
   const reconcile = () => {
+    const before = window.scrollY;
+    const root = document.querySelector('[data-testid="task-chat-thread"]');
+    const keepAnchor = !pinnedRef.current && !!root && hasThreadScrollAnchor(root, anchorRef.current);
     if (pinnedRef.current) scrollWindowToBottom();
-    else {
-      const root = document.querySelector('[data-testid="task-chat-thread"]');
-      if (root) {
-        const delta = threadScrollAnchorDelta(root, anchorRef.current, 0);
-        if (delta) window.scrollTo({ top: window.scrollY + delta, behavior: "auto" });
-      }
+    else if (root) {
+      const delta = threadScrollAnchorDelta(root, anchorRef.current, 0);
+      if (delta) window.scrollTo({ top: window.scrollY + delta, behavior: "auto" });
     }
-    rememberAnchor();
+    if (window.scrollY !== before) ownScrollYRef.current = window.scrollY;
+    // As in TaskMessageScroller: the anchor holds, don't re-sample it mid-layout.
+    if (keepAnchor) {
+      lastScrollYRef.current = window.scrollY;
+      if (initialPositionApplied.current) navigation.remember(window.scrollY, anchorRef.current);
+    } else rememberAnchor();
   };
 
   useEffect(() => {
     if (!enabled) return;
     const onScroll = () => {
+      if (ownScrollYRef.current !== null) {
+        const own = window.scrollY === ownScrollYRef.current;
+        ownScrollYRef.current = null;
+        // Our own restore/compensation: keep the anchor, don't re-read it.
+        if (own) {
+          reconcile();
+          return;
+        }
+      }
       // Content or viewport growth can leave a gap below the old bottom before
       // ResizeObserver runs. Only an upward scroll gives up existing follow
       // intent; a scroll event at the same position must not strand the output.
@@ -107,8 +123,11 @@ export function useWindowAutoFollow(contentKey: unknown, enabled: boolean): void
       const top = root ? navigation.initialPosition(root, 0, window.scrollY) : null;
       if (top !== null) {
         window.scrollTo({ top, behavior: "auto" });
+        ownScrollYRef.current = window.scrollY;
         pinnedRef.current = windowPinned();
-        rememberAnchor();
+        const saved = root ? navigation.savedAnchor(root) : null;
+        if (saved) anchorRef.current = saved;
+        else rememberAnchor();
       }
       initialPositionApplied.current = true;
     }

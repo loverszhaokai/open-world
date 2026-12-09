@@ -160,11 +160,13 @@ function TaskChatBubbleContent({
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   // History loads folded; a reply that streams or lands after the reveal opens
   // expanded so it never folds while being read. The choice survives the
-  // live-to-durable remount through the thread's expansion memory.
+  // live-to-durable remount through the thread's expansion memory, and Back
+  // remounts it as it was left (the memory is scoped to the history entry).
   const historySettled = useContext(TaskChatHistorySettled);
   const [replyExpanded, setReplyExpanded] = useTaskChatExpansion(
     `reply-fold:${item.id}`,
     Boolean(item.streaming || historySettled?.current),
+    true,
   );
   // Keep MarkdownBody's memo boundary intact when only the live tail changes.
   // A fresh callback here reparses every historical response on every update.
@@ -296,6 +298,7 @@ function TaskChatBubbleContent({
               onExpandedChange={setReplyExpanded}
               disabled={item.streaming === true}
               keepPositionOnCollapse
+              collapseBeforeMeasure
             >
               <MarkdownBody softBreaks linkIssueReferences onImageClick={openImage}>
                 {bodyText}

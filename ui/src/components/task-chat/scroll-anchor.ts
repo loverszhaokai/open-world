@@ -14,6 +14,14 @@ export function readThreadScrollAnchor(root: Element, viewportTop: number, viewp
   return null;
 }
 
+export function hasThreadScrollAnchor(root: Element, anchor: ThreadScrollAnchor | null): anchor is ThreadScrollAnchor {
+  if (!anchor) return false;
+  for (const row of root.querySelectorAll<HTMLElement>("[data-thread-anchor]")) {
+    if (row.dataset.threadAnchor === anchor.id) return true;
+  }
+  return false;
+}
+
 export function threadScrollAnchorDelta(root: Element, anchor: ThreadScrollAnchor | null, viewportTop: number): number {
   if (!anchor) return 0;
   // IDs are opaque and need not be safe CSS selectors.

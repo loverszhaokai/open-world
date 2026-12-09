@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { readThreadScrollAnchor, threadScrollAnchorDelta, type ThreadScrollAnchor } from "./scroll-anchor";
+import { hasThreadScrollAnchor, readThreadScrollAnchor, threadScrollAnchorDelta, type ThreadScrollAnchor } from "./scroll-anchor";
 import { cn } from "@/lib/utils";
 import { useStreamlinedTaskChatPresentation } from "./presentation-mode";
 import { ArrowDown, ArrowUp } from "lucide-react";
@@ -54,6 +54,10 @@ export function TaskMessageScroller({ children, contentKey, className }: TaskMes
   const pinnedRef = useRef(true);
   const easingRef = useRef(false);
   const clientHeightRef = useRef<number | null>(null);
+  // The scrollTop this component last set itself. Its scroll event arrives a
+  // frame later, possibly after rows changed height (e.g. replies folding as
+  // they measure); that event must not be read as the reader moving.
+  const ownScrollTopRef = useRef<number | null>(null);
   const scrollbarIdleTimerRef = useRef<number | null>(null);
   const scrollbarIdleDelayRef = useRef<number | null>(null);
   const [pillPhase, setPillPhase] = useState<PillPhase>("hidden");
@@ -136,18 +140,36 @@ export function TaskMessageScroller({ children, contentKey, className }: TaskMes
       pinnedRef.current = true;
       hidePill();
     }
+    const before = el.scrollTop;
+    const keepAnchor = !pinnedRef.current && hasThreadScrollAnchor(el, anchorRef.current);
     if (pinnedRef.current) scrollToBottom();
     else {
       const delta = threadScrollAnchorDelta(el, anchorRef.current, el.getBoundingClientRect().top);
       if (delta) el.scrollTop += delta;
     }
-    rememberAnchor();
-  }, [rememberAnchor, scrollToBottom, hidePill]);
+    if (el.scrollTop !== before) ownScrollTopRef.current = el.scrollTop;
+    // The anchor row is back at its offset, so the anchor still holds. Don't
+    // re-sample it: mid-layout (rows still measuring) a different first-visible
+    // row could replace it and shift the reading spot once layout settles.
+    if (keepAnchor) {
+      if (initialPositionApplied.current) navigation.remember(el.scrollTop, anchorRef.current);
+    } else rememberAnchor();
+  }, [rememberAnchor, scrollToBottom, hidePill, navigation.key, navigation.hash, navigation.ready]);
 
   const handleScroll = useCallback(() => {
     if (!ref.current?.clientHeight) return;
     // Back-to-top appears once the reader is more than a screen down.
     setShowTop(ref.current.scrollTop > ref.current.clientHeight);
+    if (ownScrollTopRef.current !== null) {
+      const own = ref.current.scrollTop === ownScrollTopRef.current;
+      ownScrollTopRef.current = null;
+      if (own) {
+        // Our own restore/compensation: keep the reading anchor (re-applying
+        // it to any layout change since) instead of re-reading it here.
+        reconcileContent();
+        return;
+      }
+    }
     rememberAnchor();
     showScrollbarWhileScrolling();
     // A growing composer shrinks this viewport. Some browsers dispatch the
@@ -174,6 +196,7 @@ export function TaskMessageScroller({ children, contentKey, className }: TaskMes
     else showPill();
   }, [
     rememberAnchor,
+    reconcileContent,
     followViewportResize,
     isPinned,
     hidePill,
@@ -268,8 +291,11 @@ export function TaskMessageScroller({ children, contentKey, className }: TaskMes
       const top = navigation.initialPosition(el, el.getBoundingClientRect().top, el.scrollTop);
       if (top !== null) {
         el.scrollTop = top;
+        ownScrollTopRef.current = el.scrollTop;
         pinnedRef.current = isPinned();
-        rememberAnchor();
+        const saved = navigation.savedAnchor(el);
+        if (saved) anchorRef.current = saved;
+        else rememberAnchor();
       }
       initialPositionApplied.current = true;
     }
