@@ -25,6 +25,9 @@ Agent access: [companion](../agent-access-map/inbox-search.md).
 ### `inbox`
 
 Use Inbox links or the corresponding task views when the combined list is enabled.
+Unread task rows sort by creation time, oldest first, regardless of priority or
+recent activity. With grouping or nesting enabled, this applies within each
+group and sibling list. Needs me and Read retain their priority ordering.
 
 ### `decisions`
 

@@ -1,3 +1,4 @@
+import type { Issue } from "@paperclipai/shared";
 import type { InboxOrderPin } from "./inboxOrderPin";
 import { INBOX_ARCHIVE_CONFIRMATION_GRACE_MS } from "./inboxArchiveCache";
 import {
@@ -20,6 +21,11 @@ export function pinnedInboxAttentionTiers(pin: InboxOrderPin, nowMs: number): Ma
     }
   }
   return tiers;
+}
+
+function oldestCreatedFirst(a: Issue, b: Issue): number {
+  return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+    || a.id.localeCompare(b.id);
 }
 
 /** Unread wins when a task is both unread and waiting on the viewer. */
@@ -54,10 +60,18 @@ export function buildAttentionInboxSections(
       ...section,
       key: groupBy === "none" ? keys[index]! : `${keys[index]}:${section.key}`,
       label: `${labels[index]}${section.label ? ` · ${section.label}` : ""}${index === 1 ? ` · ${section.displayItems.length}` : ""}`,
-      displayItems: [...section.displayItems].sort((a, b) => rank(a) - rank(b) || b.timestamp - a.timestamp),
+      displayItems: [...section.displayItems].sort((a, b) => {
+        // Unread tasks form a FIFO queue, independent of priority or later activity.
+        if (index === 0 && a.kind === "issue" && b.kind === "issue") {
+          return oldestCreatedFirst(a.issue, b.issue);
+        }
+        return rank(a) - rank(b) || b.timestamp - a.timestamp;
+      }),
       childrenByIssueId: new Map([...section.childrenByIssueId].map(([id, children]) => [
-        id, [...children].sort((a, b) => taskPriorityRank(a.priority) - taskPriorityRank(b.priority)
-          || new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()),
+        id, [...children].sort((a, b) => index === 0
+          ? oldestCreatedFirst(a, b)
+          : taskPriorityRank(a.priority) - taskPriorityRank(b.priority)
+            || new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()),
       ])),
     }));
   });

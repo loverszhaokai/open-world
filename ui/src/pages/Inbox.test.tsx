@@ -485,11 +485,11 @@ describe("Inbox toolbar", () => {
     act(() => root.unmount());
   });
 
-  it("renders unread before Needs me before read, with P0 before P3 within unread", async () => {
+  it("renders unread oldest first before Needs me and read, regardless of priority or updates", async () => {
     routerMock.location.pathname = "/inbox/mine";
     localStorage.setItem("paperclip:inbox:group-by", "none");
-    const unreadLow = createIssue({ id: "ul", title: "Unread low", priority: "low", isUnreadForMe: true });
-    const unreadCritical = createIssue({ id: "uc", title: "Unread critical", priority: "critical", isUnreadForMe: true });
+    const unreadLow = createIssue({ id: "ul", title: "Unread low", priority: "low", isUnreadForMe: true, createdAt: new Date("2026-01-01"), updatedAt: new Date("2026-12-09") });
+    const unreadCritical = createIssue({ id: "uc", title: "Unread critical", priority: "critical", isUnreadForMe: true, createdAt: new Date("2026-01-02"), updatedAt: new Date("2026-01-03") });
     const waiting = createIssue({ id: "n", title: "Needs action", priority: "critical", hasPendingRequestForMe: true });
     const read = createIssue({ id: "r", title: "Already read", priority: "critical" });
     apiMocks.issuesList.mockResolvedValue([read, waiting, unreadLow, unreadCritical]);
@@ -500,7 +500,7 @@ describe("Inbox toolbar", () => {
       await act(async () => root.render(<QueryClientProvider client={client}><Inbox /></QueryClientProvider>));
       await vi.waitFor(() => {
         const titles = [...container.querySelectorAll('[data-slot="task-row-title"]')].map((row) => row.textContent);
-        expect(titles).toEqual(["Unread critical", "Unread low", "Needs action", "Already read"]);
+        expect(titles).toEqual(["Unread low", "Unread critical", "Needs action", "Already read"]);
       });
       expect(container.querySelectorAll('[aria-label="Priority P0"]')).toHaveLength(3);
       expect(container.querySelectorAll('[aria-label="Priority P3"]')).toHaveLength(1);
@@ -513,8 +513,8 @@ describe("Inbox toolbar", () => {
   it("keeps an unread row in place after r, removes its dot, and retiers at an attention boundary", async () => {
     routerMock.location.pathname = "/inbox/mine";
     localStorage.setItem("paperclip:inbox:group-by", "none");
-    const b = createIssue({ id: "b", title: "Pinned B", priority: "medium", isUnreadForMe: true });
-    const a = createIssue({ id: "a", title: "Pinned A", priority: "low", isUnreadForMe: true });
+    const b = createIssue({ id: "b", title: "Pinned B", priority: "medium", isUnreadForMe: true, createdAt: new Date("2026-01-01") });
+    const a = createIssue({ id: "a", title: "Pinned A", priority: "low", isUnreadForMe: true, createdAt: new Date("2026-01-02") });
     const c = createIssue({ id: "c", title: "Pinned C", priority: "critical" });
     apiMocks.issuesList.mockResolvedValue([b, a, c]);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });

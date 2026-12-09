@@ -10,14 +10,14 @@ function issue(id: string, priority: Issue["priority"], extra: Partial<Issue> = 
 }
 
 describe("Inbox attention ordering", () => {
-  it("orders unread, needs me, read and P0–P3 inside each, without duplicate needs-me rows", () => {
+  it("orders unread oldest first and other tiers by priority, without duplicate needs-me rows", () => {
     const issues = [
       issue("read-p0", "critical"),
-      issue("unread-p3", "low", { isUnreadForMe: true }),
+      issue("unread-p3", "low", { isUnreadForMe: true, createdAt: new Date("2026-01-01") }),
       issue("needs-p1", "high", { hasPendingRequestForMe: true }),
-      issue("both-p0", "critical", { isUnreadForMe: true, hasPendingRequestForMe: true }),
-      issue("unread-p2", "medium", { isUnreadForMe: true }),
-      issue("unread-p1", "high", { isUnreadForMe: true }),
+      issue("both-p0", "critical", { isUnreadForMe: true, hasPendingRequestForMe: true, createdAt: new Date("2026-01-04") }),
+      issue("unread-p2", "medium", { isUnreadForMe: true, createdAt: new Date("2026-01-02") }),
+      issue("unread-p1", "high", { isUnreadForMe: true, createdAt: new Date("2026-01-03") }),
       issue("needs-p0", "critical", { hasPendingRequestForMe: true }),
     ];
     const sections = buildAttentionInboxSections(
@@ -27,7 +27,7 @@ describe("Inbox attention ordering", () => {
     );
     expect(sections.map((section) => [section.key, section.displayItems.map((item) => item.kind === "issue" && item.issue.id)]))
       .toEqual([
-        ["unread", ["both-p0", "unread-p1", "unread-p2", "unread-p3"]],
+        ["unread", ["unread-p3", "unread-p2", "unread-p1", "both-p0"]],
         ["needs-me", ["needs-p0", "needs-p1"]],
         ["read", ["read-p0"]],
       ]);
@@ -60,4 +60,16 @@ describe("Inbox attention ordering", () => {
     expect(section!.displayItems.map((item) => item.kind === "issue" && item.issue.id)).toEqual(["root-critical", "parent-low"]);
     expect(section!.childrenByIssueId.get("parent-low")!.map((row) => row.id)).toEqual(["child-high", "child-low"]);
   });
+  it("orders grouped unread roots and siblings by creation, ignoring descendant activity", () => {
+    const rows = [
+      issue("new-root", "critical", { createdAt: new Date("2026-01-03") }),
+      issue("old-root", "low", { createdAt: new Date("2026-01-01") }),
+      issue("new-child", "critical", { parentId: "old-root", createdAt: new Date("2026-01-04") }),
+      issue("old-child", "low", { parentId: "old-root", createdAt: new Date("2026-01-02"), updatedAt: new Date("2026-12-09") }),
+    ].map((row) => ({ ...row, isUnreadForMe: true, projectId: "p" }));
+    const [section] = buildAttentionInboxSections(getInboxWorkItems({ issues: rows, approvals: [] }), null, "project", {}, true, new Set());
+    expect(section!.displayItems.map((item) => item.kind === "issue" && item.issue.id)).toEqual(["old-root", "new-root"]);
+    expect(section!.childrenByIssueId.get("old-root")!.map((row) => row.id)).toEqual(["old-child", "new-child"]);
+  });
+
 });
