@@ -8,6 +8,8 @@ import { AgentAvatar, type AvatarAgent } from "../AgentAvatar";
 import { Identity } from "../Identity";
 import { paperclipHumanAvatarUrl } from "@/lib/issue-chat-human-author";
 import { useCallback, useContext, useState, type ReactNode } from "react";
+import { FoldCurtain } from "@/components/FoldCurtain";
+import { TaskChatHistorySettled, useTaskChatExpansion } from "./expansion-state";
 import { useEmailComment } from "@/components/EmailMessageCard";
 import type { IssueAttachment } from "@paperclipai/shared";
 import { IssueGalleryContext } from "@/context/IssueGalleryContext";
@@ -69,6 +71,11 @@ interface TaskChatBubbleProps {
   actions?: ReactNode;
   attachments?: IssueAttachment[];
 }
+
+/** About 12 lines of text-sm (20px line height) before a finished reply folds. */
+const LONG_REPLY_COLLAPSED_HEIGHT_PX = 240;
+/** Fold only when it hides at least ~4 more lines. */
+const LONG_REPLY_ACTIVATION_BUFFER_PX = 80;
 
 function initialsForName(name: string) {
   const parts = name.trim().split(/\s+/);
@@ -151,6 +158,14 @@ function TaskChatBubbleContent({
   // Task attachments share the page gallery; standalone images retain the bubble viewer.
   const openIssueGallery = useContext(IssueGalleryContext);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  // History loads folded; a reply that streams or lands after the reveal opens
+  // expanded so it never folds while being read. The choice survives the
+  // live-to-durable remount through the thread's expansion memory.
+  const historySettled = useContext(TaskChatHistorySettled);
+  const [replyExpanded, setReplyExpanded] = useTaskChatExpansion(
+    `reply-fold:${item.id}`,
+    Boolean(item.streaming || historySettled?.current),
+  );
   // Keep MarkdownBody's memo boundary intact when only the live tail changes.
   // A fresh callback here reparses every historical response on every update.
   const openImage = useCallback((src: string) => {
@@ -258,20 +273,35 @@ function TaskChatBubbleContent({
               : "w-full bg-transparent px-1 text-foreground",
           )}
         >
-          <MarkdownBody
-            // The own-message bubble sits on the solid --liveness-blue accent, so the
-            // prose body text must follow the bubble's `text-white` rather than
-            // the default light-mode prose color (which reads as black on blue).
-            // `paperclip-markdown-on-accent` flips prose tokens to currentColor
-            // (== inherited white) in both themes; dark mode was already correct
-            // only because `prose-invert` happened to lighten the text.
-            className={isOwnMessage ? "paperclip-markdown-on-accent" : undefined}
-            softBreaks
-            linkIssueReferences
-            onImageClick={openImage}
-          >
-            {bodyText}
-          </MarkdownBody>
+          {isHuman ? (
+            <MarkdownBody
+              // The own-message bubble sits on the solid --liveness-blue accent, so the
+              // prose body text must follow the bubble's `text-white` rather than
+              // the default light-mode prose color (which reads as black on blue).
+              // `paperclip-markdown-on-accent` flips prose tokens to currentColor
+              // (== inherited white) in both themes; dark mode was already correct
+              // only because `prose-invert` happened to lighten the text.
+              className={isOwnMessage ? "paperclip-markdown-on-accent" : undefined}
+              softBreaks
+              linkIssueReferences
+              onImageClick={openImage}
+            >
+              {bodyText}
+            </MarkdownBody>
+          ) : (
+            <FoldCurtain
+              collapsedHeight={LONG_REPLY_COLLAPSED_HEIGHT_PX}
+              activationBuffer={LONG_REPLY_ACTIVATION_BUFFER_PX}
+              expanded={replyExpanded}
+              onExpandedChange={setReplyExpanded}
+              disabled={item.streaming === true}
+              keepPositionOnCollapse
+            >
+              <MarkdownBody softBreaks linkIssueReferences onImageClick={openImage}>
+                {bodyText}
+              </MarkdownBody>
+            </FoldCurtain>
+          )}
         </div>
       ) : null}
       {!artifactsV1 && imageRefs.length > 0 ? (
