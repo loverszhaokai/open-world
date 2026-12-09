@@ -16,3 +16,10 @@ export function useTaskChatExpansion(id: string, initial: boolean): [boolean, Di
   }, [id, memory]);
   return [open, update];
 }
+
+/**
+ * Flips to true once the thread's initial history has been revealed. Replies
+ * that mount afterwards arrived live (streamed, or swapped in from the live
+ * tail), so they open expanded instead of folding under the reader.
+ */
+export const TaskChatHistorySettled = createContext<{ current: boolean } | null>(null);

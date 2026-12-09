@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { readThreadScrollAnchor, threadScrollAnchorDelta, type ThreadScrollAnchor } from "./scroll-anchor";
 import { cn } from "@/lib/utils";
 import { useStreamlinedTaskChatPresentation } from "./presentation-mode";
-import { ArrowDown } from "lucide-react";
+import { ArrowDown, ArrowUp } from "lucide-react";
 import { parseCssTimeMs } from "./motion-tokens";
 import { useTaskChatScrollNavigation } from "./scroll-navigation";
 
@@ -57,6 +57,7 @@ export function TaskMessageScroller({ children, contentKey, className }: TaskMes
   const scrollbarIdleTimerRef = useRef<number | null>(null);
   const scrollbarIdleDelayRef = useRef<number | null>(null);
   const [pillPhase, setPillPhase] = useState<PillPhase>("hidden");
+  const [showTop, setShowTop] = useState(false);
 
   const showScrollbarWhileScrolling = useCallback(() => {
     const el = ref.current;
@@ -145,6 +146,8 @@ export function TaskMessageScroller({ children, contentKey, className }: TaskMes
 
   const handleScroll = useCallback(() => {
     if (!ref.current?.clientHeight) return;
+    // Back-to-top appears once the reader is more than a screen down.
+    setShowTop(ref.current.scrollTop > ref.current.clientHeight);
     rememberAnchor();
     showScrollbarWhileScrolling();
     // A growing composer shrinks this viewport. Some browsers dispatch the
@@ -198,6 +201,20 @@ export function TaskMessageScroller({ children, contentKey, className }: TaskMes
       hidePill();
     }
   }, [isPinned, hidePill]);
+
+  // Jumping to the top is an explicit leave-the-bottom intent: drop follow so
+  // streamed output cannot drag the reader back down. Long distance, so jump
+  // instantly; the latest pill then offers the way back.
+  const handleJumpToTop = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    easingRef.current = false;
+    pinnedRef.current = false;
+    el.scrollTop = 0;
+    setShowTop(false);
+    rememberAnchor();
+    if (!isPinned()) showPill();
+  }, [isPinned, rememberAnchor, showPill]);
 
   // A user gesture during the smooth glide cancels the re-follow: stop
   // treating scroll events as easing and consider the user unpinned.
@@ -298,6 +315,21 @@ export function TaskMessageScroller({ children, contentKey, className }: TaskMes
           )}
         >
           <ArrowDown className="h-4 w-4" />
+        </button>
+      ) : null}
+      {showTop ? (
+        <button
+          type="button"
+          aria-label="Scroll to top"
+          title="Scroll to top"
+          onClick={handleJumpToTop}
+          className={cn(
+            "absolute right-3 flex size-8 items-center justify-center rounded-full border border-border bg-background shadow-sm hover:bg-muted",
+            streamlined ? "bottom-7" : "bottom-3",
+          )}
+          data-testid="task-chat-scroll-top"
+        >
+          <ArrowUp className="h-4 w-4" />
         </button>
       ) : null}
     </div>

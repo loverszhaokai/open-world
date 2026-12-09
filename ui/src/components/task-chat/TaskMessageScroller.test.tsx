@@ -258,6 +258,38 @@ describe("TaskMessageScroller", () => {
     expect(el.scrollTop).toBe(100);
   });
 
+  it("shows back-to-top only after scrolling more than one screen from the top", async () => {
+    render(1);
+    const el = scroller();
+    fakeGeometry(el, { scrollHeight: 3000, clientHeight: 400 });
+    const top = () => container.querySelector<HTMLButtonElement>('button[aria-label="Scroll to top"]');
+    await scrollTo(el, 300);
+    expect(top()).toBeNull();
+    await scrollTo(el, 900);
+    await vi.waitFor(() => expect(top()).not.toBeNull());
+    expect(top()!.className).toContain("right-3");
+    expect(top()!.className).toContain("bottom-7");
+  });
+
+  it("jumps to the top and stops auto-following new content", async () => {
+    render(1);
+    const el = scroller();
+    fakeGeometry(el, { scrollHeight: 3000, clientHeight: 400 });
+    await scrollTo(el, 2600); // pinned at the bottom
+    await waitForPill(false);
+    await scrollTo(el, 1200);
+    await scrollTo(el, 2600); // re-pinned, still more than a screen down
+    const top = () => container.querySelector<HTMLButtonElement>('button[aria-label="Scroll to top"]');
+    await vi.waitFor(() => expect(top()).not.toBeNull());
+    flushSync(() => top()!.click());
+    expect(el.scrollTop).toBe(0);
+    await waitForPill(true);
+    // Streamed output must not drag the reader back to the bottom.
+    render(2);
+    expect(el.scrollTop).toBe(0);
+    await vi.waitFor(() => expect(top()).toBeNull());
+  });
+
   it("follows a shrinking viewport while pinned so a growing composer cannot cover the latest text", async () => {
     let triggerResize = () => {};
     vi.stubGlobal(

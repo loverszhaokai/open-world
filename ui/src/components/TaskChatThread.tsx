@@ -13,7 +13,8 @@ import type { ActivityEvent, IssueQueuedCommentQueue, TaskBrowser } from "@paper
 import { useProjectCreatedItems } from "@/hooks/useProjectCreatedItems";
 import { skillCreatedItems } from "@/components/task-chat/skill-created-items";
 import { requiresExecutionReconciliation } from "@paperclipai/shared";
-import { TaskChatExpansionState } from "@/components/task-chat/expansion-state";
+import { TaskChatExpansionState, TaskChatHistorySettled } from "@/components/task-chat/expansion-state";
+import { TaskChatWindowJumpControls } from "@/components/task-chat/TaskChatWindowJumpControls";
 import { TaskChatScrollReady, useTaskChatScrollNavigation } from "@/components/task-chat/scroll-navigation";
 import {
   useCallback,
@@ -2909,6 +2910,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
         }
       : null;
   const expansionState = useRef(new Map<string, boolean>());
+  const historySettled = useRef(false);
   const autoFollowContentKey = `${threadContentKey}:${composerTakeover?.id ?? "composer"}`;
 
   // Mobile (PAP-360): the app shell scrolls the DOCUMENT (Layout's main is
@@ -3015,6 +3017,11 @@ export function TaskChatThread(props: TaskChatThreadProps) {
     const frame = requestAnimationFrame(() => setRevealedHistoryKey(historyKey));
     return () => cancelAnimationFrame(frame);
   }, [historyPending, historyRevealed, historyKey]);
+  // Replies mounted with the revealed history start folded; anything that
+  // mounts after this commit arrived live and starts expanded.
+  useEffect(() => {
+    historySettled.current = historyRevealed;
+  }, [historyRevealed, historyKey]);
   useEffect(() => {
     if (!historyRevealed || !issueId) return;
     scheduleIssueDetailPaintMeasure(ISSUE_DETAIL_CONTENT_PAINT_MARK, ISSUE_DETAIL_CONTENT_MEASURE);
@@ -3029,6 +3036,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
   return (
     <TaskChatRequestHistoryContext.Provider value={issueId ?? "unknown"}>
     <TaskChatExpansionState.Provider value={expansionState.current}>
+    <TaskChatHistorySettled.Provider value={historySettled}>
       <TaskChatScrollReady.Provider value={!historyPending || historyWaitExpired}>
         <TaskChatWindowScroll
           contentKey={isMobile ? autoFollowContentKey : 0}
@@ -3250,6 +3258,14 @@ export function TaskChatThread(props: TaskChatThreadProps) {
             ) : null}
             {showComposer ? (
               <TaskChatComposerDock mobile={isMobile} streamlined={streamlinedUiEnabled} concealed={!historyRevealed}>
+                {isMobile ? (
+                  // Float just above the composer: clear of the input and,
+                  // since the dock rides above it, the bottom nav.
+                  <TaskChatWindowJumpControls
+                    enabled={historyRevealed}
+                    className="absolute bottom-full right-2 mb-2"
+                  />
+                ) : null}
                 {prepareInitialContent ? (
                   <>
                     {composerAccessory}
@@ -3360,10 +3376,16 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                   </>
                 ) : null}
               </TaskChatComposerDock>
+            ) : isMobile ? (
+              <TaskChatWindowJumpControls
+                enabled={historyRevealed}
+                className="fixed bottom-(--tc-composer-bottom) right-3 z-20 mb-2"
+              />
             ) : null}
           </div>
         </TaskChatPresentationProvider>
       </TaskChatScrollReady.Provider>
+    </TaskChatHistorySettled.Provider>
     </TaskChatExpansionState.Provider>
     </TaskChatRequestHistoryContext.Provider>
   );
