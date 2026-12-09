@@ -150,12 +150,76 @@ describe("issue detail click → render timing", () => {
     expect(marks.get(ISSUE_DETAIL_NAVIGATE_MARK)).toBe(100);
   });
 
+  it("keeps the click start through the canonical UUID → identifier redirect", async () => {
+    now = 1000;
+    markIssueDetailNavigationStart("/PEN/issues/0f8c1d2e-uuid", "click", 990);
+    beginIssueDetailNavigation("0f8c1d2e-uuid");
+    // Issue loads: the header effect annotates and schedules its paint, then the
+    // canonicalize effect redirects (replace: true, so no new start is recorded).
+    now = 1600;
+    annotateIssueDetailNavigation({ issueId: "0f8c1d2e-uuid", identifier: "PEN-9" });
+    scheduleIssueDetailPaintMeasure(ISSUE_DETAIL_HEADER_PAINT_MARK, ISSUE_DETAIL_HEADER_MEASURE);
+    endIssueDetailNavigation();
+    beginIssueDetailNavigation("PEN-9");
+    // The same component keeps its paint effects (issue.id is unchanged), so the
+    // header paint scheduled before the redirect must still count.
+    now = 1650;
+    await vi.runAllTimersAsync();
+    await paint(ISSUE_DETAIL_CONTENT_PAINT_MARK, ISSUE_DETAIL_CONTENT_MEASURE, 1800);
+
+    const reports = await sentReports();
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({
+      issueRef: "PEN-9",
+      identifier: "PEN-9",
+      startSource: "click",
+      cold: false,
+      reason: "complete",
+      headerMs: 660,
+      contentMs: 810,
+    });
+  });
+
+  it("keeps a cold page load cold through the canonical redirect", async () => {
+    navigationEntry = { name: "http://localhost/issues/0f8c1d2e-uuid", requestStart: 10, responseStart: 40 };
+    now = 900;
+    beginIssueDetailNavigation("0f8c1d2e-uuid");
+    now = 1600;
+    annotateIssueDetailNavigation({ issueId: "0f8c1d2e-uuid", identifier: "PEN-9" });
+    // Even if something records a start for the redirect target, the remount keeps the load start.
+    markIssueDetailNavigationStart("/PEN/issues/PEN-9", "navigate");
+    endIssueDetailNavigation();
+    beginIssueDetailNavigation("PEN-9");
+    await paint(ISSUE_DETAIL_HEADER_PAINT_MARK, ISSUE_DETAIL_HEADER_MEASURE, 1700);
+    await paint(ISSUE_DETAIL_CONTENT_PAINT_MARK, ISSUE_DETAIL_CONTENT_MEASURE, 1800);
+
+    const [report] = await sentReports();
+    expect(report).toMatchObject({ startSource: "document", cold: true, headerMs: 1700, contentMs: 1800, ttfbMs: 30 });
+  });
+
+  it("sends the unfinished report and starts fresh when the next mount is another issue", async () => {
+    now = 100;
+    markIssueDetailNavigationStart("/PEN/issues/PEN-6", "click", 100);
+    beginIssueDetailNavigation("PEN-6");
+    await paint(ISSUE_DETAIL_HEADER_PAINT_MARK, ISSUE_DETAIL_HEADER_MEASURE, 300);
+    now = 500;
+    markIssueDetailNavigationStart("/PEN/issues/PEN-7", "click", 500);
+    endIssueDetailNavigation();
+    beginIssueDetailNavigation("PEN-7");
+    expect(marks.get(ISSUE_DETAIL_NAVIGATE_MARK)).toBe(500);
+    await Promise.resolve();
+    const reports = await sentReports();
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({ issueRef: "PEN-6", reason: "navigated", headerMs: 200, contentMs: null });
+  });
+
   it("flushes a partial report when the user leaves before the conversation paints", async () => {
     now = 100;
     markIssueDetailNavigationStart("/PEN/issues/PEN-5", "click", 100);
     beginIssueDetailNavigation("PEN-5");
     await paint(ISSUE_DETAIL_HEADER_PAINT_MARK, ISSUE_DETAIL_HEADER_MEASURE, 400);
     endIssueDetailNavigation();
+    await Promise.resolve();
     const [report] = await sentReports();
     expect(report).toMatchObject({ reason: "left", headerMs: 300, contentMs: null });
   });

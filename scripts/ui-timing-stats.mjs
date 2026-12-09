@@ -2,7 +2,10 @@
 // p50 / p90 of issue-detail "click → render" timings written by
 // POST /api/telemetry/ui-timing (server/src/routes/ui-timing.ts).
 //
-//   node scripts/ui-timing-stats.mjs [path/to/ui-timing.jsonl] [--hours 24]
+//   node scripts/ui-timing-stats.mjs <path/to/ui-timing.jsonl> [--hours 24]
+//
+// The file is <logging.logDir>/ui-timing.jsonl (or PAPERCLIP_UI_TIMING_LOG), as
+// resolved by the server; pass it explicitly or set PAPERCLIP_UI_TIMING_LOG.
 //
 // The running server serves the same numbers at GET /api/telemetry/ui-timing/stats?hours=24.
 import fs from "node:fs";
@@ -10,7 +13,11 @@ import fs from "node:fs";
 const args = process.argv.slice(2);
 const hoursIndex = args.indexOf("--hours");
 const hours = hoursIndex >= 0 ? Number(args.splice(hoursIndex, 2)[1]) : 24;
-const logPath = args[0] ?? process.env.PAPERCLIP_UI_TIMING_LOG ?? "/data/zhaokai/services/paperclip/logs/ui-timing.jsonl";
+const logPath = args[0] ?? process.env.PAPERCLIP_UI_TIMING_LOG;
+if (!logPath) {
+  console.error("usage: node scripts/ui-timing-stats.mjs <path/to/ui-timing.jsonl> [--hours 24]");
+  process.exit(2);
+}
 const since = Date.now() - hours * 3_600_000;
 
 const rows = [];
@@ -44,4 +51,15 @@ line("load → header (cold)", cold, "headerMs");
 line("load → content (cold)", cold, "contentMs");
 line("mount → content (no click)", rows.filter((row) => row.startSource === "mount"), "contentMs");
 line("LCP (cold)", cold, "lcpMs");
-line("INP", rows, "inpMs");
+line("nav click duration (inpMs)", rows, "inpMs");
+
+const slowest = rows
+  .filter((row) => typeof row.contentMs === "number")
+  .sort((a, b) => b.contentMs - a.contentMs)
+  .slice(0, 5);
+if (slowest.length > 0) {
+  console.log("\nslowest to content:");
+  for (const row of slowest) {
+    console.log(`  ${String(row.identifier ?? row.issueRef).padEnd(12)} ${String(Math.round(row.contentMs)).padStart(6)}ms  ${row.startSource.padEnd(8)} runs=${row.runCount ?? "-"} comments=${row.commentCount ?? "-"}  ${row.at}`);
+  }
+}

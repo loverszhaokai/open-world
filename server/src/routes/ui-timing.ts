@@ -36,6 +36,8 @@ export const uiTimingReportSchema = z.object({
   commentCount: count,
   ttfbMs: durationMs,
   lcpMs: durationMs,
+  // Longest interaction seen up to the report (sent at content paint), so in
+  // practice the duration of the click that opened the issue, not page-lifetime INP.
   inpMs: durationMs,
 });
 
@@ -85,6 +87,19 @@ function appendRecord(logPath: string, record: UiTimingRecord): void {
     // No file yet.
   }
   fs.appendFileSync(logPath, `${JSON.stringify(record)}\n`);
+}
+
+const STATS_CACHE_MS = 30_000;
+let recordsCache: { logPath: string; readAt: number; records: UiTimingRecord[] } | null = null;
+
+/** Reads are synchronous and up to 2 × 20MB, so reuse them briefly across stats calls. */
+function readUiTimingRecordsCached(logPath: string, nowMs: number): UiTimingRecord[] {
+  if (recordsCache && recordsCache.logPath === logPath && nowMs - recordsCache.readAt < STATS_CACHE_MS) {
+    return recordsCache.records;
+  }
+  const records = readUiTimingRecords(logPath);
+  recordsCache = { logPath, readAt: nowMs, records };
+  return records;
 }
 
 export function readUiTimingRecords(logPath: string): UiTimingRecord[] {
@@ -153,13 +168,14 @@ export function summarizeUiTimings(records: UiTimingRecord[], options: { since?:
       lcpMs: summarizeMetric(usable.map((row) => row.lcpMs)),
       inpMs: summarizeMetric(usable.map((row) => row.inpMs)),
     },
+    // The log is instance-wide and readable by any board user or agent, so no
+    // issue identifiers here; scripts/ui-timing-stats.mjs on the host shows them.
     slowest: [...usable]
       .filter((row) => typeof row.contentMs === "number")
       .sort((a, b) => (b.contentMs ?? 0) - (a.contentMs ?? 0))
       .slice(0, 5)
       .map((row) => ({
         at: row.at,
-        issue: row.identifier ?? row.issueRef,
         startSource: row.startSource,
         headerMs: row.headerMs ?? null,
         contentMs: row.contentMs ?? null,
@@ -203,6 +219,7 @@ export function uiTimingRoutes(options: {
       logger.info({ event: "ui_timing_reported", ...record, sampleRate }, "ui timing reported");
       try {
         appendRecord(logPath, record);
+        if (recordsCache?.logPath === logPath) recordsCache = null;
       } catch (error) {
         logger.warn({ err: error, logPath }, "failed to append ui timing record");
       }
@@ -214,8 +231,9 @@ export function uiTimingRoutes(options: {
     assertBoardOrAgent(req);
     const hoursRaw = Number(req.query.hours);
     const hours = Number.isFinite(hoursRaw) && hoursRaw > 0 ? Math.min(hoursRaw, 24 * 90) : DEFAULT_STATS_HOURS;
-    const since = new Date(now().getTime() - hours * 3_600_000);
-    res.json({ sampleRate, ...summarizeUiTimings(readUiTimingRecords(logPath), { since }) });
+    const nowMs = now().getTime();
+    const since = new Date(nowMs - hours * 3_600_000);
+    res.json({ sampleRate, ...summarizeUiTimings(readUiTimingRecordsCached(logPath, nowMs), { since }) });
   });
 
   return router;

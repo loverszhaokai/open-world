@@ -121,7 +121,8 @@ export function useNavigate(): ReturnType<typeof RouterDom.useNavigate> {
       }
       const resolvedTo = resolveTo(to, companyPrefix);
       const pathname = typeof resolvedTo === "string" ? resolvedTo : resolvedTo.pathname;
-      if (pathname) markIssueDetailNavigationStart(pathname, "navigate");
+      // replace: true is a redirect (e.g. canonical issue URL), not a user-started navigation.
+      if (pathname && !options?.replace) markIssueDetailNavigationStart(pathname, "navigate");
       navigate(resolvedTo, options);
     }) as ReturnType<typeof RouterDom.useNavigate>,
     [navigate, companyPrefix],

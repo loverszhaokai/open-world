@@ -124,7 +124,8 @@ describe("ui timing routes", () => {
     expect(res.body.reports).toBe(4);
     expect(res.body.warm.clickToHeaderMs).toMatchObject({ n: 4, p50: 200, p90: 400 });
     expect(res.body.warm.clickToContentMs).toMatchObject({ n: 4, p50: 800, p90: 1600 });
-    expect(res.body.slowest[0]).toMatchObject({ issue: "PEN-1567", contentMs: 1600, runCount: 6 });
+    expect(res.body.slowest[0]).toMatchObject({ contentMs: 1600, runCount: 6 });
+    expect(res.body.slowest[0]).not.toHaveProperty("issue");
   });
 });
 

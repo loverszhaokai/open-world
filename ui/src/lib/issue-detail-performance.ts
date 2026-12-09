@@ -48,12 +48,14 @@ export type IssueDetailTimingReport = {
   inpMs: number | null;
 };
 
-type PendingReport = Omit<IssueDetailTimingReport, "reason"> & {
-  generation: number;
-  start: { startTime: number; target: string | undefined };
-};
+type PendingReport = Omit<IssueDetailTimingReport, "reason"> & { generation: number };
 
 let pendingReport: PendingReport | null = null;
+// Set between an unmount and the next mount of the same commit. A remount of the
+// same issue (StrictMode, or the canonical UUID → identifier redirect, which keeps
+// the component and its paint effects) adopts it and keeps measuring from the
+// original start; otherwise it is sent once the commit settles.
+let handedOffReport: PendingReport | null = null;
 let issueDetailNavigationSeen = false;
 let latestLcpMs: number | null = null;
 let longestInteractionMs = 0;
@@ -156,12 +158,9 @@ function sendReport(report: IssueDetailTimingReport): void {
   }
 }
 
-/** Send whatever the current navigation has measured. Reports with no paint are dropped. */
-export function flushIssueDetailTiming(reason: IssueDetailReportReason): IssueDetailTimingReport | null {
-  const pending = pendingReport;
-  pendingReport = null;
+function sendPendingReport(pending: PendingReport | null, reason: IssueDetailReportReason): IssueDetailTimingReport | null {
   if (!pending || (pending.headerMs === null && pending.contentMs === null)) return null;
-  const { generation: _generation, start: _start, ...fields } = pending;
+  const { generation: _generation, ...fields } = pending;
   const report: IssueDetailTimingReport = {
     ...fields,
     reason,
@@ -172,9 +171,34 @@ export function flushIssueDetailTiming(reason: IssueDetailReportReason): IssueDe
   return report;
 }
 
+/** Send whatever the current navigation has measured. Reports with no paint are dropped. */
+export function flushIssueDetailTiming(reason: IssueDetailReportReason): IssueDetailTimingReport | null {
+  const pending = pendingReport;
+  pendingReport = null;
+  return sendPendingReport(pending, reason);
+}
+
+function isSameIssue(report: PendingReport, issueRef: string): boolean {
+  return (
+    report.issueRef === issueRef ||
+    normalizeIssueRef(report.identifier) === issueRef ||
+    normalizeIssueRef(report.issueId) === issueRef
+  );
+}
+
 export function beginIssueDetailNavigation(routeIssueRef?: string | null): void {
+  const issueRef = normalizeIssueRef(routeIssueRef);
+  const handedOff = handedOffReport;
+  handedOffReport = null;
+  if (handedOff && issueRef && isSameIssue(handedOff, issueRef)) {
+    // Same issue remounting: keep the start, generation and in-flight paint measures.
+    handedOff.issueRef = issueRef;
+    pendingReport = handedOff;
+    return;
+  }
   issueDetailNavigationGeneration += 1;
   if (!supportsPerformanceMarks()) return;
+  sendPendingReport(handedOff, "navigated");
   flushIssueDetailTiming("navigated");
 
   performance.clearMarks(ISSUE_DETAIL_NAVIGATE_MARK);
@@ -185,8 +209,6 @@ export function beginIssueDetailNavigation(routeIssueRef?: string | null): void 
   for (const gate of readinessState.keys()) performance.clearMarks(`issue-detail:gate:${gate}`);
   readinessState.clear();
 
-  const issueRef = normalizeIssueRef(routeIssueRef);
-  const capturedTarget = window.__PAPERCLIP_ISSUE_DETAIL_NAVIGATE_TARGET__;
   const captured = takeNavigationStart(issueRef);
   // A full page load straight onto an issue starts at navigation timing 0.
   const cold = !captured && !issueDetailNavigationSeen && documentLoadedOnIssueDetail();
@@ -202,7 +224,6 @@ export function beginIssueDetailNavigation(routeIssueRef?: string | null): void 
     v: 1,
     kind: "issue-detail",
     generation: issueDetailNavigationGeneration,
-    start: { startTime: start.startTime, target: captured ? capturedTarget : undefined },
     issueRef,
     issueId: null,
     identifier: null,
@@ -221,19 +242,21 @@ export function beginIssueDetailNavigation(routeIssueRef?: string | null): void 
 
 /** Leaving the issue page (unmount) closes the measurement window. */
 export function endIssueDetailNavigation(): void {
-  issueDetailNavigationGeneration += 1;
   const pending = pendingReport;
-  if (pending && pending.headerMs === null && pending.contentMs === null && typeof window !== "undefined") {
-    // Nothing painted (e.g. a StrictMode remount): hand the start to the next mount.
-    pendingReport = null;
-    if (pending.startSource === "document") issueDetailNavigationSeen = false;
-    if (pending.startSource === "click" || pending.startSource === "navigate") {
-      window.__PAPERCLIP_ISSUE_DETAIL_NAVIGATE_START__ = pending.start.startTime;
-      if (pending.start.target) window.__PAPERCLIP_ISSUE_DETAIL_NAVIGATE_TARGET__ = pending.start.target;
-    }
+  pendingReport = null;
+  if (!pending) {
+    issueDetailNavigationGeneration += 1;
     return;
   }
-  flushIssueDetailTiming("left");
+  // The next mount runs in this same commit; if it is not this issue again, the
+  // user left, so close the window (dropping late paints) and send what we have.
+  handedOffReport = pending;
+  void Promise.resolve().then(() => {
+    if (handedOffReport !== pending) return;
+    handedOffReport = null;
+    issueDetailNavigationGeneration += 1;
+    sendPendingReport(pending, "left");
+  });
 }
 
 export function annotateIssueDetailNavigation(fields: {
@@ -340,6 +363,7 @@ export function installIssueDetailTiming(): void {
 /** Test-only: reset module state between cases. */
 export function resetIssueDetailTimingForTests(): void {
   pendingReport = null;
+  handedOffReport = null;
   issueDetailNavigationSeen = false;
   latestLcpMs = null;
   longestInteractionMs = 0;
