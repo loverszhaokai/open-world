@@ -3024,7 +3024,10 @@ export function TaskChatThread(props: TaskChatThreadProps) {
   }, [historyRevealed, historyKey]);
   useEffect(() => {
     if (!historyRevealed || !issueId) return;
-    scheduleIssueDetailPaintMeasure(ISSUE_DETAIL_CONTENT_PAINT_MARK, ISSUE_DETAIL_CONTENT_MEASURE);
+    scheduleIssueDetailPaintMeasure(ISSUE_DETAIL_CONTENT_PAINT_MARK, ISSUE_DETAIL_CONTENT_MEASURE, {
+      runCount: runs.length,
+      commentCount: comments.length,
+    });
   }, [historyRevealed, issueId]);
   const retryHistory = () => {
     onRetryInitialHistory?.();

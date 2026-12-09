@@ -11,6 +11,7 @@ import {
   normalizeCompanyPrefix,
 } from "@/lib/company-routes";
 import { parseIssuePathIdFromPath } from "@/lib/issue-reference";
+import { markIssueDetailNavigationStart } from "@/lib/issue-detail-performance";
 
 function resolveTo(to: To, companyPrefix: string | null): To {
   if (typeof to === "string") {
@@ -118,7 +119,10 @@ export function useNavigate(): ReturnType<typeof RouterDom.useNavigate> {
         navigate(to);
         return;
       }
-      navigate(resolveTo(to, companyPrefix), options);
+      const resolvedTo = resolveTo(to, companyPrefix);
+      const pathname = typeof resolvedTo === "string" ? resolvedTo : resolvedTo.pathname;
+      if (pathname) markIssueDetailNavigationStart(pathname, "navigate");
+      navigate(resolvedTo, options);
     }) as ReturnType<typeof RouterDom.useNavigate>,
     [navigate, companyPrefix],
   );
