@@ -29,6 +29,15 @@ UI uses the existing opaque-origin iframe, restrictive CSP and native Markdown b
 A trusted opaque outer frame also blocks navigation of the untrusted inner frame;
 CSP inside an artifact alone cannot prevent its own location navigation. Both frames
 remain sandboxed without same-origin privileges.
+Outbound links (PEN-1601): neither frame gets popup or navigation rights. A trusted
+script in the artifact frame forwards clicks on absolute `https:` `<a href>` links to
+the host page by `postMessage`. The host accepts only messages from its own artifact
+frame, re-validates the URL (`https:`, exact host in `HTML_PREVIEW_LINK_HOSTS`, default
+`growth.nb-internal.com`; no credentials, no explicit port), requires user activation,
+allows one open per second, and calls `window.open(url, "_blank", "noopener,noreferrer")`.
+The new tab is a normal top-level page with the browser's own login and no opener or
+referrer. Artifact scripts can post the same message after any click in the visual, so
+they can open allowlisted URLs, never other hosts. Remote subresources stay blocked.
 Height is bounded, with a user-operated expansion; there is no resize message bridge.
 Verified content requests hash actual bytes server-side, including on HTTP installations.
 Failed/missing/mismatched visual files leave full Markdown accessible. Copy report still

@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { TextAttachmentPreview } from "@/components/task-side-panel/TaskAttachmentPanel";
-import { reportHtml, securityHtml } from "../../../support/html-artifacts/fixtures";
+import { growthLinksHtml, growthUnclickedHtml, reportHtml, securityHtml } from "../../../support/html-artifacts/fixtures";
 
 function Preview({ html = reportHtml, title = "repository-usage.html", width = 800 }: { html?: string; title?: string; width?: number }) {
   return <main className="min-h-screen bg-background p-4 text-foreground">
@@ -30,6 +30,8 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 export const InteractiveReport: Story = {};
 export const SecurityChecks: Story = { args: { html: securityHtml, title: "isolation-checks.html" } };
+export const GrowthLinks: Story = { args: { html: growthLinksHtml, title: "growth-links.html" } };
+export const GrowthLinksUnclicked: Story = { args: { html: growthUnclickedHtml, title: "growth-unclicked.html" } };
 export const Empty: Story = { args: { html: "", title: "empty.html" } };
 export const Mobile: Story = { args: { width: 360 }, globals: { viewport: { value: "mobile", isRotated: false } } };
 export const Light: Story = { globals: { theme: "light" } };

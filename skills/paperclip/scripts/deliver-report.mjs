@@ -3,10 +3,40 @@ import { createHash } from "node:crypto";
 import { resolve, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 
+/** Link hosts the Paperclip UI opens in a new tab (ui/src/lib/html-preview.ts HTML_PREVIEW_LINK_HOSTS). */
+export const LINK_HOSTS = ["growth.nb-internal.com"];
+const ANCHOR_TAG = /<a(?=[\s/>])((?:"[^"]*"|'[^']*'|[^'">])*)>/gi;
+const ATTRIBUTE = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+
+function checkLink(href, attributes) {
+  // Character references could hide a different URL from this regex lint; only &amp; is decoded.
+  if (/&(?!amp;)/i.test(href)) throw new Error(`Link href must not use character references other than &amp;: ${href}`);
+  let url;
+  try { url = new URL(href.replaceAll("&amp;", "&")); } catch { url = null; }
+  if (!url || url.protocol !== "https:" || url.username || url.password || url.port || !LINK_HOSTS.includes(url.hostname)) {
+    throw new Error(`Visual links must be https://${LINK_HOSTS.join(" or https://")} (no credentials or port); put other links in Markdown: ${href}`);
+  }
+  const rel = (attributes.get("rel") ?? "").toLowerCase().split(/\s+/);
+  if ((attributes.get("target") ?? "").trim().toLowerCase() !== "_blank" || !rel.includes("noopener") || !rel.includes("noreferrer")) {
+    throw new Error(`Visual links require target="_blank" rel="noopener noreferrer": ${href}`);
+  }
+}
+
 export function validateVisual(html) {
   if (typeof html !== "string" || !html.trim()) throw new Error("Report requires a nonempty HTML visual layer");
   if (Buffer.byteLength(html) > 2 * 1024 * 1024) throw new Error("Visual exceeds 2 MiB");
-  // Authoring lint only. The existing opaque-origin sandbox/CSP owns security.
+  // Authoring lint only. The opaque-origin sandbox/CSP and the UI's link
+  // allowlist own security; this lint cannot control what scripts do at runtime.
+  // <a href> may point at an allowlisted HTTPS host; that href is then removed
+  // from the resource scan below. Everything else stays data:/# only.
+  html = html.replace(ANCHOR_TAG, (tag, attrs) => {
+    const hrefs = [...attrs.matchAll(ATTRIBUTE)].filter((m) => m[1].toLowerCase() === "href");
+    if (hrefs.length > 1) throw new Error("Link has more than one href");
+    const href = hrefs[0] && (hrefs[0][2] ?? hrefs[0][3] ?? hrefs[0][4] ?? "");
+    if (href === undefined || href.trim().startsWith("#")) return tag;
+    checkLink(href.trim(), new Map([...attrs.matchAll(ATTRIBUTE)].map((m) => [m[1].toLowerCase(), m[2] ?? m[3] ?? m[4] ?? ""])));
+    return `<a${attrs.slice(0, hrefs[0].index)}${attrs.slice(hrefs[0].index + hrefs[0][0].length)}>`;
+  });
   const resourceUrls = [...html.matchAll(/\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)]
     .map((match) => match[1] ?? match[2] ?? match[3]);
   const cssUrls = [...html.matchAll(/url\(\s*["']?\s*([^)'"\s]+)["']?\s*\)/gi)].map((match) => match[1]);

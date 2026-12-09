@@ -8,7 +8,12 @@ one-sentence conclusion, responsive single-column phone layout and readable text
 Add keyboard-operable interaction only when it explains a choice (scenario switch,
 filter, step reveal). Label real data, examples and unverified assumptions clearly.
 Bundle styles/scripts/resources inline or as data URIs; put external source links in
-Markdown. The existing sandbox/CSP remains authoritative, not the helper's lint.
+Markdown. The one exception is a clickable `<a href>` to an allowlisted HTTPS host
+(currently `https://growth.nb-internal.com/...`), written with
+`target="_blank" rel="noopener noreferrer"`; Paperclip opens it in a new tab with the
+reader's own login. Other hosts, `http:`, IP addresses, credentials, ports, `src`,
+CSS `url()`, `srcset`, `poster` and `@import` stay rejected. The existing sandbox/CSP
+and the UI's link allowlist remain authoritative, not the helper's lint.
 
 ## API runtimes: bundled entry point
 
