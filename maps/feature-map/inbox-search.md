@@ -27,7 +27,11 @@ Agent access: [companion](../agent-access-map/inbox-search.md).
 Use Inbox links or the corresponding task views when the combined list is enabled.
 Unread task rows sort by creation time, oldest first, regardless of priority or
 recent activity. With grouping or nesting enabled, this applies within each
-group and sibling list. Needs me and Read retain their priority ordering.
+group and sibling list. Needs me sorts by how long each item has waited on
+you, longest first: a task waits from its oldest still-open card you can answer,
+or from its latest entry into a review waiting on you; an approval waits from
+when it was requested. Comments, edits and priority never move it; items whose
+start is unknown sink to the bottom. Read keeps its priority ordering.
 
 ### `decisions`
 

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
 import {
@@ -2757,6 +2757,69 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
 
       await db.update(issues).set({ status: "in_progress" }).where(eq(issues.id, reviewIssueId));
       expect(await needsMeIds(companyId)).toEqual([]);
+    });
+
+    it("PEN-1623 reports when each wait began; comments, edits and newer cards do not move it", async () => {
+      const companyId = randomUUID();
+      const agentId = randomUUID();
+      const cardIssueId = randomUUID();
+      const reviewIssueId = randomUUID();
+      const reEnteredReviewId = randomUUID();
+      await seedIssueCompany(db, companyId);
+      await seedCodexCoder(db, companyId, agentId);
+      const t = (minutes: number) => new Date(Date.UTC(2026, 11, 1, 0, minutes));
+      await db.insert(issues).values([
+        { id: cardIssueId, companyId, title: "Cards", status: "blocked", priority: "low",
+          createdByAgentId: agentId, assigneeAgentId: agentId, createdAt: t(0), updatedAt: t(90) },
+        { id: reviewIssueId, companyId, title: "Review", status: "in_review", priority: "critical",
+          createdByAgentId: agentId, assigneeUserId: userId, createdAt: t(0), updatedAt: t(90) },
+        { id: reEnteredReviewId, companyId, title: "Back in review", status: "in_review", priority: "medium",
+          createdByAgentId: agentId, assigneeUserId: userId, createdAt: t(0) },
+      ]);
+      const card = (createdAt: Date, extra: Record<string, unknown> = {}) => ({
+        companyId, issueId: cardIssueId, kind: "ask_user_questions", status: "pending", payload: questionPayload,
+        createdByAgentId: agentId, addresseeUserId: userId, createdAt, ...extra,
+      });
+      await db.insert(issueThreadInteractions).values([
+        card(t(5), { status: "answered", resolvedAt: t(6) }),
+        card(t(10)),
+        card(t(40)),
+      ] as never);
+      const entered = (issueId: string, from: string, createdAt: Date) => ({
+        companyId, actorType: "agent", actorId: agentId, action: "issue.updated", entityType: "issue",
+        entityId: issueId, details: { status: "in_review", _previous: { status: from } }, createdAt,
+      });
+      await db.insert(activityLog).values([
+        entered(reviewIssueId, "in_progress", t(20)),
+        // Resending in_review is not a new transition.
+        { ...entered(reviewIssueId, "in_progress", t(50)), details: { status: "in_review", _previous: {} } },
+        entered(reEnteredReviewId, "in_progress", t(1)),
+        entered(reEnteredReviewId, "in_progress", t(30)),
+      ] as never);
+      await db.insert(issueComments).values([
+        { companyId, issueId: cardIssueId, authorAgentId: agentId, body: "Ping", createdAt: t(80) },
+        { companyId, issueId: reviewIssueId, authorUserId: userId, body: "Looking", createdAt: t(80) },
+      ]);
+
+      const since = async () => Object.fromEntries((await svc.list(companyId, { needsUserId: userId }))
+        .map((issue) => [issue.id, issue.needsMeSince?.toISOString() ?? null]));
+      expect(await since()).toEqual({
+        [cardIssueId]: t(10).toISOString(),
+        [reviewIssueId]: t(20).toISOString(),
+        [reEnteredReviewId]: t(30).toISOString(),
+      });
+
+      // Answering the oldest card leaves the next still-open one as the start.
+      await db.update(issueThreadInteractions).set({ status: "answered", resolvedAt: t(85) })
+        .where(and(eq(issueThreadInteractions.issueId, cardIssueId), eq(issueThreadInteractions.createdAt, t(10))));
+      expect((await since())[cardIssueId]).toBe(t(40).toISOString());
+
+      // Tasks that wait on nobody carry null.
+      const touched = await svc.list(companyId, { touchedByUserId: userId });
+      expect(touched.find((issue) => issue.id === reEnteredReviewId)?.needsMeSince?.toISOString()).toBe(t(30).toISOString());
+      await db.update(issues).set({ status: "in_progress" }).where(eq(issues.id, reEnteredReviewId));
+      expect((await svc.list(companyId, { statsUserId: userId })).find((issue) => issue.id === reEnteredReviewId)?.needsMeSince)
+        .toBeNull();
     });
   });
 

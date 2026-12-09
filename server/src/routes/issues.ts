@@ -2987,6 +2987,9 @@ function toCompactIssue(issue: any): CompactIssue {
     ...(issue.hasPendingRequestForMe !== undefined
       ? { hasPendingRequestForMe: issue.hasPendingRequestForMe }
       : {}),
+    ...(issue.needsMeSince !== undefined
+      ? { needsMeSince: issue.needsMeSince }
+      : {}),
     ...(issue.subtreeAttention ? { subtreeAttention: issue.subtreeAttention } : {}),
     activeRecoveryAction: issue.activeRecoveryAction ?? null,
     interruption: issue.interruption ?? null,
