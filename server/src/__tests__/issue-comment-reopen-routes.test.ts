@@ -1530,6 +1530,7 @@ describe("issue comment reopen routes", () => {
         authorizationReason: "allow_board_actor",
         clientRequestId: undefined,
         mirrorToSlack: true,
+        notifyKind: null,
         presentation: {
           kind: "system_notice",
           tone: "warning",

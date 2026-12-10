@@ -2491,14 +2491,14 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
       ].sort());
     });
 
-    it("③ addComment persists notifyKind and a routine agent comment stays dark", async () => {
+    it("③ addComment persists all notify kinds and defaults without changing unread parity", async () => {
       const companyId = randomUUID();
       const agentId = randomUUID();
-      const routineIssueId = randomUUID();
-      const resultIssueId = randomUUID();
+      const kinds = [undefined, null, "result", "progress", "routine"] as const;
+      const kindIssueIds = kinds.map(() => randomUUID());
       await seedIssueCompany(db, companyId);
       await seedCodexCoder(db, companyId, agentId);
-      await db.insert(issues).values([routineIssueId, resultIssueId].map((id, index) => ({
+      await db.insert(issues).values(kindIssueIds.map((id, index) => ({
         id,
         companyId,
         title: `Persisted kind ${index}`,
@@ -2509,11 +2509,14 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
         createdAt: hourAgo(),
       })));
 
-      const routine = await svc.addComment(routineIssueId, "Nothing new.", { agentId }, { notifyKind: "routine" });
-      const result = await svc.addComment(resultIssueId, "Done, see report.", { agentId }, { notifyKind: "result" });
-      expect(routine.notifyKind).toBe("routine");
-      expect(result.notifyKind).toBe("result");
-      expect(await unreadIds(companyId)).toEqual([resultIssueId]);
+      for (const [index, notifyKind] of kinds.entries()) {
+        const comment = await svc.addComment(
+          kindIssueIds[index], "Update.", { agentId },
+          notifyKind === undefined ? undefined : { notifyKind },
+        );
+        expect(comment.notifyKind).toBe(notifyKind ?? null);
+      }
+      expect(await unreadIds(companyId)).toEqual(kindIssueIds.slice(0, 3).sort());
     });
 
     it("② brings a task you never touched into Mine when someone @mentions you", async () => {
