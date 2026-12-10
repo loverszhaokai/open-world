@@ -952,7 +952,11 @@ describe("issue update comment wakeups", () => {
     );
   });
 
-  it.each(["post", "patch"] as const)("passes notifyKind through %s comments", async (method) => {
+  it.each(
+    (["post", "patch"] as const).flatMap((method) =>
+      ([undefined, null, "result", "progress", "routine"] as const).map((notifyKind) => ({ method, notifyKind })),
+    ),
+  )("passes notifyKind=$notifyKind through $method comments", async ({ method, notifyKind }) => {
     const existing = makeIssue({ assigneeAgentId: ASSIGNEE_AGENT_ID, assigneeUserId: null, status: "in_progress" });
     mockIssueService.getById.mockResolvedValue(existing);
     mockIssueService.update.mockResolvedValue({ ...existing });
@@ -962,12 +966,12 @@ describe("issue update comment wakeups", () => {
 
     const app = await createApp();
     const res = method === "post"
-      ? await request(app).post(`/api/issues/${existing.id}/comments`).send({ body: "Nothing new.", notifyKind: "routine" })
-      : await request(app).patch(`/api/issues/${existing.id}`).send({ comment: "Nothing new.", notifyKind: "routine" });
+      ? await request(app).post(`/api/issues/${existing.id}/comments`).send({ body: "Nothing new.", notifyKind })
+      : await request(app).patch(`/api/issues/${existing.id}`).send({ comment: "Nothing new.", notifyKind });
 
     expect(res.status).toBe(method === "post" ? 201 : 200);
     expect(mockIssueService.addComment).toHaveBeenCalledWith(existing.id, "Nothing new.", expect.anything(),
-      expect.objectContaining({ notifyKind: "routine" }), expect.anything());
+      expect.objectContaining({ notifyKind: notifyKind ?? null }), expect.anything());
     expect(mockIssueService.update.mock.calls.every(([, patch]) => !("notifyKind" in (patch ?? {})))).toBe(true);
   });
 
