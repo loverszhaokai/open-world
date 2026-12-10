@@ -1,3 +1,4 @@
+import type { Issue } from "@paperclipai/shared";
 import type { InboxOrderPin } from "./inboxOrderPin";
 import { INBOX_ARCHIVE_CONFIRMATION_GRACE_MS } from "./inboxArchiveCache";
 import {
@@ -20,6 +21,38 @@ export function pinnedInboxAttentionTiers(pin: InboxOrderPin, nowMs: number): Ma
     }
   }
   return tiers;
+}
+
+function oldestCreatedFirst(a: Issue, b: Issue): number {
+  return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+    || a.id.localeCompare(b.id);
+}
+
+function timeOrNull(value: Date | string | null | undefined): number | null {
+  if (value === null || value === undefined) return null;
+  const time = new Date(value).getTime();
+  return Number.isFinite(time) ? time : null;
+}
+
+/**
+ * When the viewer's current wait began (PEN-1623): the server's needsMeSince for
+ * tasks (oldest open card, or entry into a review waiting on them) and the
+ * request time for approvals. Never task creation, priority, or activity.
+ */
+function waitingSince(item: InboxWorkItem): number | null {
+  if (item.kind === "issue") return timeOrNull(item.issue.needsMeSince);
+  if (item.kind === "approval") return timeOrNull(item.approval.createdAt);
+  return null;
+}
+
+/** Longest wait first; unknown or invalid starts sink to the end; ties by key. */
+function longestWaitingFirst(a: number | null, b: number | null, aKey: string, bKey: string): number {
+  if (a !== b) {
+    if (a === null) return 1;
+    if (b === null) return -1;
+    return a - b;
+  }
+  return aKey < bKey ? -1 : aKey > bKey ? 1 : 0;
 }
 
 /** Unread wins when a task is both unread and waiting on the viewer. */
@@ -54,10 +87,24 @@ export function buildAttentionInboxSections(
       ...section,
       key: groupBy === "none" ? keys[index]! : `${keys[index]}:${section.key}`,
       label: `${labels[index]}${section.label ? ` · ${section.label}` : ""}${index === 1 ? ` · ${section.displayItems.length}` : ""}`,
-      displayItems: [...section.displayItems].sort((a, b) => rank(a) - rank(b) || b.timestamp - a.timestamp),
+      displayItems: [...section.displayItems].sort((a, b) => {
+        // Unread tasks form a FIFO queue, independent of priority or later activity.
+        if (index === 0 && a.kind === "issue" && b.kind === "issue") {
+          return oldestCreatedFirst(a.issue, b.issue);
+        }
+        // Needs me is a queue too: whoever has waited longest comes first.
+        if (index === 1) {
+          return longestWaitingFirst(waitingSince(a), waitingSince(b), getInboxWorkItemKey(a), getInboxWorkItemKey(b));
+        }
+        return rank(a) - rank(b) || b.timestamp - a.timestamp;
+      }),
       childrenByIssueId: new Map([...section.childrenByIssueId].map(([id, children]) => [
-        id, [...children].sort((a, b) => taskPriorityRank(a.priority) - taskPriorityRank(b.priority)
-          || new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()),
+        id, [...children].sort((a, b) => index === 0
+          ? oldestCreatedFirst(a, b)
+          : index === 1
+            ? longestWaitingFirst(timeOrNull(a.needsMeSince), timeOrNull(b.needsMeSince), a.id, b.id)
+            : taskPriorityRank(a.priority) - taskPriorityRank(b.priority)
+              || new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()),
       ])),
     }));
   });
