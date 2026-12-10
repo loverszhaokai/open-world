@@ -108,7 +108,7 @@ function TicketRow({ ticket }: { ticket: ReleaseTrainTicket }) {
   return (
     <li className="flex flex-wrap items-baseline gap-x-2 text-xs" data-testid="release-train-ticket">
       <TicketLink identifier={ticket.identifier} />
-      <span className="min-w-0 max-w-[24rem] truncate">{ticket.title}</span>
+      <span className="min-w-0 max-w-(--sz-24rem) truncate">{ticket.title}</span>
       <span
         className={cn(
           "font-medium",

@@ -26,7 +26,7 @@ const COLUMN = {
   note: "lg:w-48",
   blockers: "lg:w-44",
   owner: "lg:w-32",
-  status: "w-[4.75rem]",
+  status: "w-(--sz-4_75rem)",
 } as const;
 
 function Empty({ label = "—" }: { label?: string }) {
