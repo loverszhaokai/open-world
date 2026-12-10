@@ -452,6 +452,7 @@ export {
   issueExecutionWorkspaceSettingsSchema,
   checkoutIssueSchema,
   issueCommentAuthorTypeSchema,
+  issueCommentNotifyKindSchema,
   issueCommentPresentationSchema,
   issueCommentMetadataRowSchema,
   issueCommentMetadataSectionSchema,

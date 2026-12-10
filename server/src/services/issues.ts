@@ -105,6 +105,7 @@ import type {
   AcceptedPlanDecomposition,
   IssueComment,
   IssueCommentAuthorType,
+  IssueCommentNotifyKind,
   IssueCommentDerivedAuthorSource,
   IssueCommentMetadata,
   IssueCommentPresentation,
@@ -3018,6 +3019,13 @@ function commentHeldByLiveRunCondition(companyId: string) {
   )`;
 }
 
+// Agents mark in-flight updates `progress` and no-change check-ins `routine`;
+// neither lights the inbox. An unset kind behaves like `result`, so comments
+// from callers that do not mark anything keep the previous behavior.
+function quietNotifyKindCondition() {
+  return sql<boolean>`COALESCE(${issueComments.notifyKind}, 'result') IN ('progress', 'routine')`;
+}
+
 function commentMentionsUserCondition(userId: string) {
   return sql<boolean>`POSITION(${`](user://${userId})`} IN ${issueComments.body}) > 0`;
 }
@@ -3115,6 +3123,8 @@ function explicitlyMarkedUnreadCondition(companyId: string, userId: string) {
  * - comments from others light the task; agent comments posted since a live
  *   run on the task started wait for it to end, human comments and @mentions
  *   of you light immediately; fast-response receipts never light;
+ * - agent comments marked `progress` or `routine` never light (③); unmarked
+ *   and `result` comments light as above;
  * - system notices never light (②④);
  * - entering in_review lights only when the review waits on you (①);
  * - a task you created lights once per real completion by someone else (⑤);
@@ -3146,7 +3156,10 @@ function unreadForUserCondition(companyId: string, userId: string) {
           AND (
             ${otherHumanCommentCondition(userId)}
             OR ${commentMentionsUserCondition(userId)}
-            OR NOT ${commentHeldByLiveRunCondition(companyId)}
+            OR (
+              NOT ${commentHeldByLiveRunCondition(companyId)}
+              AND NOT ${quietNotifyKindCondition()}
+            )
           )
       )
       OR (
@@ -13310,6 +13323,8 @@ export function issueService(db: Db) {
         authorType?: IssueCommentAuthorType | null;
         presentation?: IssueCommentPresentation | null;
         metadata?: IssueCommentMetadata | null;
+        /** Agent-declared notify intent; only agent comments honor it for unread. */
+        notifyKind?: IssueCommentNotifyKind | null;
         attachmentIds?: string[];
         authorizationReason?: string | null;
         /** Server-only final assistant response, never a tool/progress comment. */
@@ -13607,6 +13622,7 @@ export function issueService(db: Db) {
           clientRequestId: options?.clientRequestId ?? null,
           presentation,
           metadata,
+          notifyKind: options?.notifyKind ?? null,
           sourceTrust: options?.sourceTrust ?? null,
           createdAt: validCreatedAt ?? currentInsertTimestamp!,
           ...(currentInsertTimestamp
