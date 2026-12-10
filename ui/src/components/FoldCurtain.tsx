@@ -31,6 +31,13 @@ interface FoldCurtainProps {
    * reader clicked it by compensating the nearest scroll container (or window).
    */
   keepPositionOnCollapse?: boolean;
+  /**
+   * Clip to the collapsed height from the first render instead of after the
+   * first measurement. Otherwise a long body mounts at full height and shrinks
+   * one commit later, after a parent may already have restored a scroll
+   * position against the taller layout (e.g. Back to a long thread).
+   */
+  collapseBeforeMeasure?: boolean;
 }
 
 function scrollParentOf(el: HTMLElement): HTMLElement | null {
@@ -91,6 +98,7 @@ export function FoldCurtain({
   onExpandedChange,
   disabled = false,
   keepPositionOnCollapse = false,
+  collapseBeforeMeasure = false,
 }: FoldCurtainProps) {
   const collapsedHeight = useResponsiveCollapsedHeight(explicitCollapsedHeight);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -118,6 +126,10 @@ export function FoldCurtain({
 
   const shouldCurtain = !disabled && hasMeasured && naturalHeight >= collapsedHeight + activationBuffer;
   const isClipped = shouldCurtain && !expanded;
+  // Before measuring, a body that may fold is held at the collapsed height:
+  // after measurement it can only grow (short bodies, toggle row), never
+  // shrink, so a scroll position restored in between is not clamped.
+  const clipUntilMeasured = collapseBeforeMeasure && !hasMeasured && !disabled && !expanded;
 
   // Runs after the collapse commit, before paint and before any ResizeObserver
   // reconciliation, so the reader never sees the jump.
@@ -170,7 +182,7 @@ export function FoldCurtain({
           contentClassName,
         )}
         style={{
-          maxHeight: isClipped
+          maxHeight: isClipped || clipUntilMeasured
             ? `${collapsedHeight}px`
             : shouldCurtain
               ? `${naturalHeight}px`

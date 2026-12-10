@@ -2,11 +2,13 @@
 
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
+import { useLayoutEffect, useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ThemeProvider } from "@/context/ThemeContext";
 import { FoldCurtain } from "@/components/FoldCurtain";
 import { TaskChatBubble } from "./TaskChatBubble";
 import { TaskChatExpansionState, TaskChatHistorySettled } from "./expansion-state";
+import { TaskChatScrollNavigation, useTaskChatEntryExpansion } from "./scroll-navigation";
 import type { TaskChatMessageItem } from "./task-chat-model";
 
 const LONG_TEXT = Array.from({ length: 40 }, (_, index) => `Line ${index + 1} of the full reply.`).join("\n\n");
@@ -87,6 +89,18 @@ describe("TaskChatBubble full replies", () => {
     expect(container.textContent).toContain("Line 40 of the full reply.");
   });
 
+  it("keeps a live reply fully visible when Back remounts it as history", () => {
+    // Back must not reintroduce folding when a live reply becomes history.
+    const memory = new Map<string, boolean>();
+    render({}, { settled: true, memory });
+    flushSync(() => root.unmount());
+    root = createRoot(container);
+    render({}, { settled: false, memory });
+    expect(toggle()).toBeUndefined();
+    expect(clip()).toBeNull();
+    expect(container.textContent).toContain("Line 40 of the full reply.");
+  });
+
   it("does not fold human messages", () => {
     render({ author: "human", isCurrentUser: true });
     expect(toggle()).toBeUndefined();
@@ -150,5 +164,108 @@ describe("FoldCurtain keepPositionOnCollapse", () => {
     // 140 - 700 = -560: the scroller moves up by the height the toggle lost.
     expect(scrollTop).toBe(440);
     expect(scrollEvents).toBeGreaterThan(0);
+  });
+});
+
+describe("FoldCurtain collapseBeforeMeasure", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    flushSync(() => root.unmount());
+    container.remove();
+  });
+
+  // Child layout effects run before the curtain measures and before any parent
+  // (e.g. a scroll owner restoring Back's position) reads the layout.
+  function FirstLayout({ onLayout }: { onLayout: (maxHeight: string) => void }) {
+    const ref = useRef<HTMLSpanElement>(null);
+    useLayoutEffect(() => onLayout(ref.current!.parentElement!.style.maxHeight), [onLayout]);
+    return <span ref={ref}>{LONG_TEXT}</span>;
+  }
+
+  it.each([
+    [true, "240px"],
+    [false, ""],
+  ])("with collapseBeforeMeasure=%s the first layout is clipped to %j", (collapseBeforeMeasure, expected) => {
+    let first: string | null = null;
+    flushSync(() =>
+      root.render(
+        <FoldCurtain collapsedHeight={240} collapseBeforeMeasure={collapseBeforeMeasure}>
+          <FirstLayout onLayout={(maxHeight) => { first ??= maxHeight; }} />
+        </FoldCurtain>,
+      ),
+    );
+    expect(first).toBe(expected);
+  });
+
+  it("does not pre-clip a body that starts expanded or disabled", () => {
+    const seen: string[] = [];
+    const onLayout = (maxHeight: string) => { seen.push(maxHeight); };
+    flushSync(() =>
+      root.render(
+        <>
+          <FoldCurtain collapsedHeight={240} collapseBeforeMeasure expanded><FirstLayout onLayout={onLayout} /></FoldCurtain>
+          <FoldCurtain collapsedHeight={240} collapseBeforeMeasure disabled><FirstLayout onLayout={onLayout} /></FoldCurtain>
+        </>,
+      ),
+    );
+    expect(seen).toEqual(["", ""]);
+  });
+});
+
+describe("useTaskChatEntryExpansion", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    flushSync(() => root.unmount());
+    container.remove();
+  });
+
+  function Probe({ onMemory }: { onMemory: (memory: Map<string, boolean>) => void }) {
+    onMemory(useTaskChatEntryExpansion());
+    return null;
+  }
+
+  function mount(key: string, restore: boolean, mountKey: number) {
+    let memory: Map<string, boolean> | null = null;
+    flushSync(() =>
+      root.render(
+        <TaskChatScrollNavigation.Provider value={{ key, hash: "", restore }}>
+          <Probe key={mountKey} onMemory={(next) => { memory = next; }} />
+        </TaskChatScrollNavigation.Provider>,
+      ),
+    );
+    return memory!;
+  }
+
+  it("restores an entry's expansions on Back and starts a new entry from the current ones", () => {
+    const first = mount("expansion-entry-a", false, 1);
+    first.set("reply-fold:1", true);
+    // Leave and come Back to the same entry: same expansions.
+    flushSync(() => root.render(null));
+    expect(mount("expansion-entry-a", true, 2)).toBe(first);
+    // A new visit to the task (PUSH) starts fresh.
+    flushSync(() => root.render(null));
+    expect(mount("expansion-entry-b", false, 3).size).toBe(0);
+    // A new entry within the same mount (e.g. a #comment link) keeps what is on screen.
+    const before = mount("expansion-entry-c", false, 4);
+    before.set("reply-fold:2", true);
+    const after = mount("expansion-entry-d", false, 4);
+    expect(after).not.toBe(before);
+    expect(after.get("reply-fold:2")).toBe(true);
   });
 });

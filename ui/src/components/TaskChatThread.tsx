@@ -15,7 +15,7 @@ import { skillCreatedItems } from "@/components/task-chat/skill-created-items";
 import { requiresExecutionReconciliation } from "@paperclipai/shared";
 import { TaskChatExpansionState, TaskChatHistorySettled } from "@/components/task-chat/expansion-state";
 import { TaskChatWindowJumpControls } from "@/components/task-chat/TaskChatWindowJumpControls";
-import { TaskChatScrollReady, useTaskChatScrollNavigation } from "@/components/task-chat/scroll-navigation";
+import { TaskChatScrollReady, useTaskChatEntryExpansion, useTaskChatScrollNavigation } from "@/components/task-chat/scroll-navigation";
 import {
   useCallback,
   useEffect,
@@ -2909,7 +2909,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
               : runtimeRequestReplacesComposerSkip(selectedPendingInput.item),
         }
       : null;
-  const expansionState = useRef(new Map<string, boolean>());
+  const expansionState = useTaskChatEntryExpansion();
   const historySettled = useRef(false);
   const autoFollowContentKey = `${threadContentKey}:${composerTakeover?.id ?? "composer"}`;
 
@@ -3024,7 +3024,12 @@ export function TaskChatThread(props: TaskChatThreadProps) {
   }, [historyRevealed, historyKey]);
   useEffect(() => {
     if (!historyRevealed || !issueId) return;
-    scheduleIssueDetailPaintMeasure(ISSUE_DETAIL_CONTENT_PAINT_MARK, ISSUE_DETAIL_CONTENT_MEASURE);
+    // Counts are read when the history first reveals (what the first paint had to render),
+    // so they are intentionally left out of the deps.
+    scheduleIssueDetailPaintMeasure(ISSUE_DETAIL_CONTENT_PAINT_MARK, ISSUE_DETAIL_CONTENT_MEASURE, {
+      runCount: runs.length,
+      commentCount: comments.length,
+    });
   }, [historyRevealed, issueId]);
   const retryHistory = () => {
     onRetryInitialHistory?.();
@@ -3035,7 +3040,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
 
   return (
     <TaskChatRequestHistoryContext.Provider value={issueId ?? "unknown"}>
-    <TaskChatExpansionState.Provider value={expansionState.current}>
+    <TaskChatExpansionState.Provider value={expansionState}>
     <TaskChatHistorySettled.Provider value={historySettled}>
       <TaskChatScrollReady.Provider value={!historyPending || historyWaitExpired}>
         <TaskChatWindowScroll
