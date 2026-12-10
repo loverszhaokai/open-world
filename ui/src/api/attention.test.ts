@@ -43,3 +43,20 @@ describe("attentionApi.list", () => {
     expect(mockApi.get).toHaveBeenCalledWith("/companies/company-1/attention");
   });
 });
+
+describe("attentionApi.recentDeliveries (PEN-1297)", () => {
+  beforeEach(() => {
+    mockApi.get.mockReset();
+    mockApi.get.mockResolvedValue({ items: [], nextCursor: null });
+  });
+
+  it("encodes the search, cursor and limit, and drops a blank search", async () => {
+    await attentionApi.recentDeliveries("company-1", { q: " PEN-834 ", cursor: "next/page", limit: 20 });
+    expect(mockApi.get).toHaveBeenCalledWith(
+      "/companies/company-1/attention/deliveries?q=PEN-834&cursor=next%2Fpage&limit=20",
+    );
+
+    await attentionApi.recentDeliveries("company-1", { q: "  " });
+    expect(mockApi.get).toHaveBeenLastCalledWith("/companies/company-1/attention/deliveries");
+  });
+});

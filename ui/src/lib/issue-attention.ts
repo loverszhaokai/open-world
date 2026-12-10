@@ -1,3 +1,4 @@
+import { taskPriorityRank } from "./task-priority";
 import type { Issue, IssueSubtreeAttention } from "@paperclipai/shared";
 
 /**
@@ -5,16 +6,15 @@ import type { Issue, IssueSubtreeAttention } from "@paperclipai/shared";
  * which segment its readable subtree belongs to; this module only freezes
  * that placement while the page is open and words the row hints.
  */
-export type IssueAttentionSegment = IssueSubtreeAttention["segment"];
+export type IssueAttentionSegment = "unread" | "needs_me" | "read" | "done";
 
 /** Segments that hold open work, in display order. "done" pages separately. */
-export const ISSUE_ATTENTION_OPEN_SEGMENTS = ["needs_me", "unread", "active", "todo"] as const satisfies readonly IssueAttentionSegment[];
+export const ISSUE_ATTENTION_OPEN_SEGMENTS = ["unread", "needs_me", "read"] as const satisfies readonly IssueAttentionSegment[];
 
 export const ISSUE_ATTENTION_SEGMENT_LABELS: Record<IssueAttentionSegment, string> = {
   needs_me: "需要我",
   unread: "未读",
-  active: "进行中",
-  todo: "待开始",
+  read: "已读",
   done: "已完成",
 };
 
@@ -35,12 +35,11 @@ export function isClosedIssueStatus(status: string): boolean {
 
 /** The row's segment; falls back to its own fields when the server sent none. */
 export function issueAttentionSegment(issue: Issue): IssueAttentionSegment {
-  if (issue.subtreeAttention) return issue.subtreeAttention.segment;
-  if (issue.hasPendingRequestForMe) return "needs_me";
-  if (issue.isUnreadForMe) return "unread";
-  if (issue.status === "in_progress" || issue.status === "in_review" || issue.status === "blocked") return "active";
-  if (issue.status === "todo" || issue.status === "backlog") return "todo";
-  return "done";
+  const attention = issue.subtreeAttention;
+  if (issue.isUnreadForMe || attention?.unread || attention?.segment === "unread") return "unread";
+  if (issue.hasPendingRequestForMe || attention?.needsMe || attention?.segment === "needs_me") return "needs_me";
+  if (attention?.segment === "done" || (!attention && isClosedIssueStatus(issue.status))) return "done";
+  return "read";
 }
 
 export function isIssueUnclaimed(issue: Pick<Issue, "assigneeAgentId" | "assigneeUserId">): boolean {
@@ -57,16 +56,10 @@ function updatedDesc(a: Issue, b: Issue): number {
 }
 
 /**
- * Order inside one segment: newest first, with blocked-on-others last in
- * "active" and unclaimed work first in "todo".
+ * Order inside each segment: P0–P3, then newest first.
  */
-export function sortAttentionSegment(segment: IssueAttentionSegment, issues: Issue[]): Issue[] {
-  const rank = (issue: Issue) => {
-    if (segment === "active") return issue.subtreeAttention?.waitingOnOthers ? 1 : 0;
-    if (segment === "todo") return isIssueUnclaimed(issue) ? 0 : 1;
-    return 0;
-  };
-  return [...issues].sort((a, b) => rank(a) - rank(b) || updatedDesc(a, b));
+export function sortAttentionSegment(_segment: IssueAttentionSegment, issues: Issue[]): Issue[] {
+  return [...issues].sort((a, b) => taskPriorityRank(a.priority) - taskPriorityRank(b.priority) || updatedDesc(a, b));
 }
 
 export type IssueAttentionSnapshot = {
@@ -78,7 +71,7 @@ export type IssueAttentionSnapshot = {
 };
 
 function emptyOrder(): Record<IssueAttentionSegment, string[]> {
-  return { needs_me: [], unread: [], active: [], todo: [], done: [] };
+  return { unread: [], needs_me: [], read: [], done: [] };
 }
 
 /** Freeze where every open root sits right now. */
@@ -141,7 +134,7 @@ export function arrangeIssueAttention(
     if (frozenSegment === undefined) {
       pending.add(issue.id);
       arrivals.set(segment, [...(arrivals.get(segment) ?? []), issue]);
-    } else if (frozenSegment !== segment) {
+    } else if (frozenSegment !== segment || frozen.issueById.get(issue.id)?.priority !== issue.priority) {
       pending.add(issue.id);
     }
   }
@@ -202,7 +195,7 @@ export function orderAttentionTree(items: Issue[]): Issue[] {
     else roots.push(issue);
   }
   children.sort((a, b) =>
-    Number(isClosedIssueStatus(a.status)) - Number(isClosedIssueStatus(b.status)) || updatedDesc(a, b));
+    Number(isClosedIssueStatus(a.status)) - Number(isClosedIssueStatus(b.status)) || taskPriorityRank(a.priority) - taskPriorityRank(b.priority) || updatedDesc(a, b));
   return [...roots, ...children];
 }
 

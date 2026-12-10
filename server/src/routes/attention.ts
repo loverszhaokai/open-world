@@ -55,5 +55,24 @@ export function attentionRoutes(db: Db) {
     res.json(feed);
   });
 
+  // "最近交付" lookup (PEN-1297): read-only history of done issues with a
+  // deliverable document. Same board-only gate and read condition as the feed.
+  router.get("/companies/:companyId/attention/deliveries", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    assertBoard(req);
+    if (!req.actor.userId) {
+      res.status(403).json({ error: "Board user context required" });
+      return;
+    }
+
+    const q = req.query.q === undefined || req.query.q === "" ? undefined : optionalQueryString(req.query.q, "q");
+    const cursor = optionalQueryString(req.query.cursor, "cursor");
+    const limitValue = optionalQueryString(req.query.limit, "limit");
+    const limit = limitValue === undefined ? undefined : Number(limitValue);
+    if (limit !== undefined && !Number.isInteger(limit)) throw badRequest("limit must be an integer");
+    res.json(await svc.listRecentDeliveries(companyId, { actor: req.actor, q, cursor, limit }));
+  });
+
   return router;
 }

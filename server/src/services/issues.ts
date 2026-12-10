@@ -5,7 +5,7 @@ import { readNativeMonitorSource } from "./native-runtime/native-monitor-deliver
 import { readNativeContinuationSource } from "./native-runtime/native-continuation-delivery.js";
 import { assertNoCaseHandoffMutation, cancelCaseHandoffsForIssue, completeTerminalCaseHandoffsForIssue } from "./heartbeat/case-handoff-lifecycle.js";
 import { measureRunPhase } from "./execution-preparation-timing.js";
-import { automaticReadRecoveryCleanupCondition, awaitingUserReviewCondition, directHumanCommentCondition, humanCreatedIssueCondition, needsUserCondition, pendingUserRequestCondition, touchedByUserCondition } from "./issue-participation.js";
+import { answerableUserRequestPredicate, automaticReadRecoveryCleanupCondition, awaitingUserReviewCondition, directHumanCommentCondition, enteredInReviewActivityCondition, humanCreatedIssueCondition, needsUserCondition, pendingUserRequestCondition, touchedByUserCondition } from "./issue-participation.js";
 import { resolveProjectDefaultWorkspaceId } from "./project-default-workspace.js";
 import { type AuthorizationActor, executionWorkspaceReadSqlCondition, projectReadSqlCondition } from "./authorization.js";
 import { assertExecutionWorkspaceRecordAccess, assertTaskWorkspaceSourceProjectAccess } from "./task-workspace-access.js";
@@ -1950,6 +1950,7 @@ type IssueUserCommentStats = {
   issueId: string;
   isUnreadForMe: boolean;
   hasPendingRequestForMe: boolean;
+  needsMeSince: Date | null;
   myLastCommentAt: Date | null;
   lastExternalCommentAt: Date | null;
 };
@@ -5319,6 +5320,34 @@ async function userCommentStatsForIssues(
       pendingUserRequestCondition(companyId, userId),
     ));
     const pendingRequestIds = new Set(pendingRequestRows.map((row: { id: string }) => row.id));
+    // PEN-1623: when the current Needs me wait began — the oldest pending card
+    // this user can answer, or the latest real entry into a review waiting on
+    // them, whichever is earlier. Joins keep the column references qualified.
+    const cardSinceRows = await dbOrTx.select({
+      id: issues.id,
+      since: sql<Date | string | null>`MIN(${issueThreadInteractions.createdAt})`,
+    }).from(issues)
+      .innerJoin(issueThreadInteractions, answerableUserRequestPredicate(companyId, userId))
+      .where(and(eq(issues.companyId, companyId), inArray(issues.id, issueIdChunk)))
+      .groupBy(issues.id);
+    const reviewSinceRows = await dbOrTx.select({
+      id: issues.id,
+      since: sql<Date | string | null>`MAX(${activityLog.createdAt})`,
+    }).from(issues)
+      .innerJoin(activityLog, enteredInReviewActivityCondition(companyId))
+      .where(and(
+        eq(issues.companyId, companyId),
+        inArray(issues.id, issueIdChunk),
+        awaitingUserReviewCondition(userId),
+      ))
+      .groupBy(issues.id);
+    const needsMeSinceById = new Map<string, Date>();
+    for (const row of [...cardSinceRows, ...reviewSinceRows] as Array<{ id: string; since: Date | string | null }>) {
+      if (row.since === null) continue;
+      const since = new Date(row.since);
+      const current = needsMeSinceById.get(row.id);
+      if (!current || since < current) needsMeSinceById.set(row.id, since);
+    }
     const commentsByIssueId = new Map<string, { myLastCommentAt: Date | null; lastExternalCommentAt: Date | null }>(
       rows.map((row: { issueId: string; myLastCommentAt: Date | null; lastExternalCommentAt: Date | null }) => [row.issueId, row]),
     );
@@ -5328,6 +5357,7 @@ async function userCommentStatsForIssues(
       lastExternalCommentAt: commentsByIssueId.get(issueId)?.lastExternalCommentAt ?? null,
       isUnreadForMe: unreadIds.has(issueId),
       hasPendingRequestForMe: pendingRequestIds.has(issueId),
+      needsMeSince: needsMeSinceById.get(issueId) ?? null,
     });
   }
   return stats;
@@ -9004,6 +9034,7 @@ export function issueService(db: Db) {
             : {}),
           hasPendingRequestForMe:
             statsByIssueId.get(row.id)?.hasPendingRequestForMe ?? false,
+          needsMeSince: statsByIssueId.get(row.id)?.needsMeSince ?? null,
           ...(subtreeAttentionByIssueId?.has(row.id)
             ? { subtreeAttention: subtreeAttentionByIssueId.get(row.id) }
             : {}),

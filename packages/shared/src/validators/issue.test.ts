@@ -193,32 +193,47 @@ describe("issue validators", () => {
         unblockDescriptor: {
           owner: { agentId: "00000000-0000-4000-8000-000000000001" },
           action: "Review the finding",
+          condition: "Finding marked reviewed",
         },
       }).unblockDescriptor,
     ).toEqual({
       owner: { agentId: "00000000-0000-4000-8000-000000000001" },
       action: "Review the finding",
+      condition: "Finding marked reviewed",
     });
+    expect(
+      updateIssueSchema.safeParse({
+        status: "blocked",
+        unblockDescriptor: { owner: "board", action: "Review" },
+      }).success,
+    ).toBe(false);
+    expect(
+      updateIssueSchema.safeParse({
+        status: "blocked",
+        unblockDescriptor: { owner: "board", action: "Review", condition: "  " },
+      }).success,
+    ).toBe(false);
     expect(
       updateIssueSchema.safeParse({
         status: "blocked",
         unblockDescriptor: {
           owner: { agentId: "not-a-uuid" },
           action: "Review",
+          condition: "Reviewed",
         },
       }).success,
     ).toBe(false);
     expect(
       updateIssueSchema.safeParse({
         status: "blocked",
-        unblockDescriptor: { owner: "board", action: "   " },
+        unblockDescriptor: { owner: "board", action: "   ", condition: "Reviewed" },
       }).success,
     ).toBe(false);
     expect(
       createIssueSchema.safeParse({
         title: "Invalid descriptor status",
         status: "todo",
-        unblockDescriptor: { owner: "board", action: "Review" },
+        unblockDescriptor: { owner: "board", action: "Review", condition: "Reviewed" },
       }).success,
     ).toBe(false);
   });

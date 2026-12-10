@@ -113,7 +113,6 @@ import {
   isIssueUnclaimed,
   issueAttentionProgress,
   issueAttentionReasonSummary,
-  issueAttentionSegment,
   orderAttentionTree,
   ISSUE_ATTENTION_SEGMENT_LABELS,
   type IssueAttentionSegment,
@@ -562,7 +561,6 @@ const attentionHintBadgeClass = "ml-1.5 px-1.5 text-(length:--text-nano)";
 /** Badges and the progress / reason tail on a root row under the attention sort. */
 function renderAttentionHints(issue: Issue, isLive: boolean): ReactNode {
   const attention = issue.subtreeAttention;
-  const segment = issueAttentionSegment(issue);
   const progress = issueAttentionProgress(attention);
   const reason = attention && attention.descendantTotal > 0 ? issueAttentionReasonSummary(attention) : "";
   const firstBlocker = issue.blockedBy?.[0];
@@ -578,7 +576,7 @@ function renderAttentionHints(issue: Issue, isLive: boolean): ReactNode {
           等 {firstBlocker?.identifier ?? "他人"}
         </Badge>
       ) : null}
-      {segment === "todo" && isIssueUnclaimed(issue) ? (
+      {(issue.status === "todo" || issue.status === "backlog") && isIssueUnclaimed(issue) ? (
         <Badge variant="outline" className={cn(attentionHintBadgeClass, "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300")}>
           未分配
         </Badge>
@@ -2591,6 +2589,7 @@ function StreamlinedIssuesList({
                     >
                       <IssueRow
                         issue={issue}
+                        onPriorityChange={(priority) => onUpdateIssue(issue.id, { priority })}
                         presentation={rowPresentation}
                         issueLinkState={issueLinkState}
                         selected={selectedNavKey === `issue:${issue.id}`}

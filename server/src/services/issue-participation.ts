@@ -2,6 +2,7 @@ import { sql, type SQL } from "drizzle-orm";
 import { activityLog, chatConversations, chatMessageLinks, issueComments, issues, issueThreadInteractions } from "@paperclipai/db";
 import { HUMAN_TASK_ORIGIN_KINDS } from "@paperclipai/shared";
 import { activeIssueInteractionCondition } from "./issue-question-context.js";
+import { issueEnteredInReviewActivity } from "./issue-review-policy.js";
 
 // Mine participation fails closed. Add new user-authored issue mutation actions
 // here instead of admitting every issue activity, because reads, previews, and
@@ -146,7 +147,14 @@ export function awaitingUserReviewCondition(userId: string) {
 export function answerableUserRequestCondition(companyId: string, userId: string) {
   return sql<boolean>`EXISTS (
     SELECT 1 FROM ${issueThreadInteractions}
-    WHERE ${issueThreadInteractions.companyId} = ${companyId}
+    WHERE ${answerableUserRequestPredicate(companyId, userId)}
+  )`;
+}
+
+/** Row-level form of answerableUserRequestCondition, for joins on issue_thread_interactions. */
+export function answerableUserRequestPredicate(companyId: string, userId: string) {
+  return sql<boolean>`(
+      ${issueThreadInteractions.companyId} = ${companyId}
       AND ${issueThreadInteractions.issueId} = ${issues.id}
       AND ${issueThreadInteractions.status} = 'pending'
       AND ${issues.status} NOT IN ('done', 'cancelled')
@@ -175,6 +183,17 @@ export function needsUserCondition(companyId: string, userId: string) {
   return sql<boolean>`(
     ${answerableUserRequestCondition(companyId, userId)}
     OR ${awaitingUserReviewCondition(userId)}
+  )`;
+}
+
+/** A real transition of this issue into in_review (PEN-1096 / PEN-1623). */
+export function enteredInReviewActivityCondition(companyId: string) {
+  return sql<boolean>`(
+    ${activityLog.companyId} = ${companyId}
+    AND ${activityLog.entityType} = 'issue'
+    AND ${activityLog.entityId} = ${issues.id}::text
+    AND ${activityLog.action} = 'issue.updated'
+    AND ${issueEnteredInReviewActivity()}
   )`;
 }
 

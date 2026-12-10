@@ -50,6 +50,7 @@ import {
 import { AttentionInteractionResolver } from "./AttentionInteractionResolver";
 import { DecisionResolver } from "./DecisionResolver";
 import { DeliveryReviewActions } from "./DeliveryReviewActions";
+import { DeliveryDocumentLink, MissingDeliveryDocument } from "./DeliveryDocumentLink";
 import { StalledReviewActions } from "./StalledReviewActions";
 import { readIssueReviewPolicyMetadata } from "../lib/review-policy";
 
@@ -387,6 +388,17 @@ export const AttentionQueueRow = memo(function AttentionQueueRow({
         </span>
         <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{detailLine}</p>
       </div>
+
+      {/* Review cards that are not delivery cards still need their deliverable
+          one click away (PEN-1297). A plain link: it adds no verb and no
+          permission — Approve stays exactly as the server offered it. */}
+      {!isHidden && item.sourceKind === "review" && item.detail?.kind === "generic" && item.detail.document !== undefined && (
+        <div className="-mt-2" data-attention-review-document="true">
+          {item.detail.document
+            ? <DeliveryDocumentLink document={item.detail.document} />
+            : <MissingDeliveryDocument />}
+        </div>
+      )}
 
       {/* Collapsed-only content. It has no counterpart to morph into — the
           thumbnail strip becomes a full gallery, and an inline row's footer is

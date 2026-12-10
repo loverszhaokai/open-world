@@ -128,13 +128,14 @@ import {
 import { prefetchIssueThread } from "../lib/issue-thread-queries";
 import { getIssueDetailQueryOptions } from "../lib/issueDetailCache";
 import {
+  annotateIssueDetailNavigation,
   beginIssueDetailNavigation,
+  endIssueDetailNavigation,
   recordIssueDetailReadiness,
   ISSUE_DETAIL_CONTENT_MEASURE,
   ISSUE_DETAIL_CONTENT_PAINT_MARK,
   ISSUE_DETAIL_HEADER_MEASURE,
   ISSUE_DETAIL_HEADER_PAINT_MARK,
-  reportIssueDetailWebVitals,
   scheduleIssueDetailPaintMeasure,
 } from "../lib/issue-detail-performance";
 import {
@@ -3459,16 +3460,13 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
   );
 
   useLayoutEffect(() => {
-    beginIssueDetailNavigation();
-  }, [issueId]);
-
-  useEffect(() => {
-    if (!(import.meta.env.DEV || import.meta.env.MODE === "qa")) return;
-    return reportIssueDetailWebVitals();
+    beginIssueDetailNavigation(issueId);
+    return endIssueDetailNavigation;
   }, [issueId]);
 
   useEffect(() => {
     if (!issue) return;
+    annotateIssueDetailNavigation({ issueId: issue.id, identifier: issue.identifier ?? null });
     scheduleIssueDetailPaintMeasure(
       ISSUE_DETAIL_HEADER_PAINT_MARK,
       ISSUE_DETAIL_HEADER_MEASURE,
@@ -3480,6 +3478,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     scheduleIssueDetailPaintMeasure(
       ISSUE_DETAIL_CONTENT_PAINT_MARK,
       ISSUE_DETAIL_CONTENT_MEASURE,
+      { commentCount: comments.length },
     );
   }, [classicTaskInterfaceEnabled, commentsLoading, issue?.id]);
   const linkedCommentId = location.hash.startsWith("#comment-")

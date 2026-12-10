@@ -624,6 +624,11 @@ export type IssueUnblockOwner = { agentId: string } | { userId: string } | "boar
 export interface IssueUnblockDescriptor {
   owner: IssueUnblockOwner;
   action: string;
+  /**
+   * What, once received, counts as unblocked. Required on API input; absent
+   * on descriptors stored before PEN-1078 and on system-generated blockers.
+   */
+  condition?: string;
 }
 
 export interface IssueRecoveryAction {
@@ -985,6 +990,8 @@ export interface Issue {
   isUnreadForMe?: boolean;
   /** A pending card on this task is addressed to the Mine user. */
   hasPendingRequestForMe?: boolean;
+  /** When the current Needs me wait on the list's user began; null when not waiting (PEN-1623). */
+  needsMeSince?: Date | null;
   /** Tasks attention sort: present when the list asked for it (PEN-708). */
   subtreeAttention?: IssueSubtreeAttention;
   archivedAt?: Date | null;
@@ -1049,6 +1056,8 @@ export type CompactIssue = Pick<
   isUnreadForMe?: boolean;
   /** A pending card on this task is addressed to the Mine user. */
   hasPendingRequestForMe?: boolean;
+  /** When the current Needs me wait on the list's user began; null when not waiting (PEN-1623). */
+  needsMeSince?: Date | null;
   /** Tasks attention sort: present when the list asked for it (PEN-708). */
   subtreeAttention?: IssueSubtreeAttention;
   archivedAt?: Date | null;

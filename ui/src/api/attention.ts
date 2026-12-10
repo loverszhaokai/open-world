@@ -1,4 +1,9 @@
-import type { AttentionFeed, AttentionFeedQuery } from "@paperclipai/shared";
+import type {
+  AttentionFeed,
+  AttentionFeedQuery,
+  AttentionRecentDeliveriesPage,
+  AttentionRecentDeliveriesQuery,
+} from "@paperclipai/shared";
 import { api } from "./client";
 
 export const attentionApi = {
@@ -20,5 +25,19 @@ export const attentionApi = {
     if (options.limit !== undefined) params.set("limit", String(options.limit));
     const query = params.toString();
     return api.get<AttentionFeed>(`/companies/${companyId}/attention${query ? `?${query}` : ""}`);
+  },
+  /**
+   * "最近交付" lookup (PEN-1297): done issues with a deliverable document,
+   * newest first. Read-only history, kept out of the feed and its badge.
+   */
+  recentDeliveries: (companyId: string, options: AttentionRecentDeliveriesQuery = {}) => {
+    const params = new URLSearchParams();
+    if (options.q?.trim()) params.set("q", options.q.trim());
+    if (options.cursor) params.set("cursor", options.cursor);
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
+    const query = params.toString();
+    return api.get<AttentionRecentDeliveriesPage>(
+      `/companies/${companyId}/attention/deliveries${query ? `?${query}` : ""}`,
+    );
   },
 };

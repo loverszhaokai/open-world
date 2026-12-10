@@ -752,6 +752,8 @@ const createIssueBaseSchema = z.object({
         z.literal("board"),
       ]),
       action: multilineTextSchema.pipe(z.string().trim().min(1).max(2_000)),
+      // What, once received, counts as unblocked (PEN-1078).
+      condition: multilineTextSchema.pipe(z.string().trim().min(1).max(2_000)),
     })
     .strict()
     .optional()

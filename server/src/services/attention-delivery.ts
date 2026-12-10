@@ -1,4 +1,4 @@
-import type { AttentionDeliverySummaryPart } from "@paperclipai/shared";
+import type { AttentionDeliveryDocument, AttentionDeliverySummaryPart } from "@paperclipai/shared";
 
 /** Delivery cards older than this are pinned to the top of the desk (PEN-1076). */
 export const DELIVERY_OVERDUE_MS = 24 * 60 * 60 * 1_000;
@@ -116,6 +116,32 @@ export function extractDeliverySummary(body: string | null | undefined): Deliver
 
   const docMatch = body.match(/\]\([^)\s]*\/issues\/[^)\s#]+#document-([A-Za-z0-9_.-]+)\)/);
   return { conclusionLines, keyNumbers, linkedDocumentKey: docMatch?.[1] ?? null };
+}
+
+/** The document key that is always the deliverable when present (PEN-1298 CPO rule). */
+export const DELIVERY_REPORT_DOCUMENT_KEY = "report";
+
+/**
+ * Pick the deliverable document (PEN-1297, rule set by CPO in PEN-1298): the
+ * `report` document wins; otherwise the most recently updated one. `source`
+ * says which branch applied and `documentCount` lets the card show 另有 N 份.
+ * `documents` must be ordered most recently updated first.
+ */
+export function pickDeliveryDocument(input: {
+  documents: Array<{ key: string; title: string | null }>;
+  href: (key: string) => string;
+}): AttentionDeliveryDocument | null {
+  const { documents } = input;
+  if (documents.length === 0) return null;
+  const report = documents.find((doc) => doc.key === DELIVERY_REPORT_DOCUMENT_KEY);
+  const chosen = report ?? documents[0]!;
+  return {
+    key: chosen.key,
+    title: chosen.title,
+    href: input.href(chosen.key),
+    source: report ? "report" : "latest_updated",
+    documentCount: documents.length,
+  };
 }
 
 export function missingDeliveryParts(input: {

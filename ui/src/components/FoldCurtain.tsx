@@ -21,6 +21,33 @@ interface FoldCurtainProps {
   contentClassName?: string;
   /** Extra classes for the Show more/less button (e.g. contrast lift on a colored bubble). */
   toggleClassName?: string;
+  /** Controlled expansion; pair with onExpandedChange. Uncontrolled when omitted. */
+  expanded?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
+  /** Render the content unclipped and without a toggle (e.g. while it is still streaming). */
+  disabled?: boolean;
+  /**
+   * Collapsing a long body moves its toggle far up. Keep the toggle where the
+   * reader clicked it by compensating the nearest scroll container (or window).
+   */
+  keepPositionOnCollapse?: boolean;
+  /**
+   * Clip to the collapsed height from the first render instead of after the
+   * first measurement. Otherwise a long body mounts at full height and shrinks
+   * one commit later, after a parent may already have restored a scroll
+   * position against the taller layout (e.g. Back to a long thread).
+   */
+  collapseBeforeMeasure?: boolean;
+}
+
+function scrollParentOf(el: HTMLElement): HTMLElement | null {
+  for (let node = el.parentElement; node; node = node.parentElement) {
+    const overflowY = getComputedStyle(node).overflowY;
+    if ((overflowY === "auto" || overflowY === "scroll") && node.scrollHeight > node.clientHeight) {
+      return node;
+    }
+  }
+  return null;
 }
 
 const MOBILE_BREAKPOINT = 640;
@@ -67,11 +94,19 @@ export function FoldCurtain({
   className,
   contentClassName,
   toggleClassName,
+  expanded: controlledExpanded,
+  onExpandedChange,
+  disabled = false,
+  keepPositionOnCollapse = false,
+  collapseBeforeMeasure = false,
 }: FoldCurtainProps) {
   const collapsedHeight = useResponsiveCollapsedHeight(explicitCollapsedHeight);
   const contentRef = useRef<HTMLDivElement>(null);
+  const toggleRef = useRef<HTMLDivElement>(null);
+  const collapseFromTopRef = useRef<number | null>(null);
   const [naturalHeight, setNaturalHeight] = useState(0);
-  const [expanded, setExpanded] = useState(false);
+  const [uncontrolledExpanded, setUncontrolledExpanded] = useState(false);
+  const expanded = controlledExpanded ?? uncontrolledExpanded;
   const [hasMeasured, setHasMeasured] = useState(false);
   const [allowTransition, setAllowTransition] = useState(false);
 
@@ -89,8 +124,46 @@ export function FoldCurtain({
     return () => observer.disconnect();
   }, []);
 
-  const shouldCurtain = hasMeasured && naturalHeight >= collapsedHeight + activationBuffer;
+  const shouldCurtain = !disabled && hasMeasured && naturalHeight >= collapsedHeight + activationBuffer;
   const isClipped = shouldCurtain && !expanded;
+  // Before measuring, a body that may fold is held at the collapsed height:
+  // after measurement it can only grow (short bodies, toggle row), never
+  // shrink, so a scroll position restored in between is not clamped.
+  const clipUntilMeasured = collapseBeforeMeasure && !hasMeasured && !disabled && !expanded;
+
+  // Runs after the collapse commit, before paint and before any ResizeObserver
+  // reconciliation, so the reader never sees the jump.
+  useLayoutEffect(() => {
+    const previousTop = collapseFromTopRef.current;
+    collapseFromTopRef.current = null;
+    const toggle = toggleRef.current;
+    if (previousTop === null || !toggle || expanded) return;
+    const delta = toggle.getBoundingClientRect().top - previousTop;
+    if (!delta) return;
+    const scroller = scrollParentOf(toggle);
+    if (scroller) {
+      scroller.scrollTop += delta;
+      // Let scroll owners (e.g. TaskMessageScroller) re-read their reading
+      // anchor now, instead of undoing this compensation on their next resize.
+      scroller.dispatchEvent(new Event("scroll"));
+    } else {
+      window.scrollTo({ top: window.scrollY + delta, behavior: "auto" });
+      window.dispatchEvent(new Event("scroll"));
+    }
+  }, [expanded]);
+
+  const toggleExpanded = () => {
+    const next = !expanded;
+    if (!next && keepPositionOnCollapse && toggleRef.current) {
+      collapseFromTopRef.current = toggleRef.current.getBoundingClientRect().top;
+      // Collapse instantly so the compensation lands on the final layout.
+      setAllowTransition(false);
+    } else {
+      setAllowTransition(true);
+    }
+    if (controlledExpanded === undefined) setUncontrolledExpanded(next);
+    onExpandedChange?.(next);
+  };
 
   const maskStyle = isClipped
     ? {
@@ -109,7 +182,7 @@ export function FoldCurtain({
           contentClassName,
         )}
         style={{
-          maxHeight: isClipped
+          maxHeight: isClipped || clipUntilMeasured
             ? `${collapsedHeight}px`
             : shouldCurtain
               ? `${naturalHeight}px`
@@ -122,16 +195,13 @@ export function FoldCurtain({
         {children}
       </div>
       {shouldCurtain ? (
-        <div className="fold-curtain__toggle mt-2 flex justify-center print:hidden">
+        <div ref={toggleRef} className="fold-curtain__toggle mt-2 flex justify-center print:hidden">
           <Button
             type="button"
             variant="ghost"
             size="sm"
             aria-expanded={expanded}
-            onClick={() => {
-              setAllowTransition(true);
-              setExpanded((v) => !v);
-            }}
+            onClick={toggleExpanded}
             className={cn("h-7 px-2 text-xs text-muted-foreground hover:text-foreground", toggleClassName)}
           >
             {expanded ? lessLabel : moreLabel}

@@ -653,6 +653,9 @@ export const queryKeys = {
   releaseTrainIssue: (companyId: string, identifier: string) =>
     ["dashboard", companyId, "release-train", "issue", identifier] as const,
   attention: (companyId: string) => ["attention", companyId] as const,
+  /** Under the attention prefix so an accepted delivery refreshes the lookup too (PEN-1297). */
+  attentionRecentDeliveries: (companyId: string, q: string) =>
+    ["attention", companyId, "recent-deliveries", q] as const,
   decisions: {
     list: (companyId: string, status?: string) =>
       ["decisions", companyId, status ?? "__all-statuses__"] as const,

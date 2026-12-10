@@ -870,17 +870,31 @@ describeEmbeddedPostgres("cost and finance aggregate overflow handling", () => {
       },
     ]);
 
-    await db.insert(activityLog).values({
-      companyId,
-      runId: linkedViaActivityRunId,
-      actorType: "agent",
-      actorId: agentId,
-      agentId,
-      action: "issue.checked_out",
-      entityType: "issue",
-      entityId: childIssueId,
-      details: {},
-    });
+    await db.insert(activityLog).values([
+      {
+        companyId,
+        runId: linkedViaActivityRunId,
+        actorType: "agent",
+        actorId: agentId,
+        agentId,
+        action: "issue.checked_out",
+        entityType: "issue",
+        entityId: childIssueId,
+        details: {},
+      },
+      // Repeated and cross-path links must not double-count a run.
+      ...[linkedViaActivityRunId, grandchildRunId, grandchildRunId].map((runId) => ({
+        companyId,
+        runId,
+        actorType: "agent" as const,
+        actorId: agentId,
+        agentId,
+        action: "issue.comment_added",
+        entityType: "issue",
+        entityId: childIssueId,
+        details: {},
+      })),
+    ]);
 
     const summary = await costs.issueTreeSummary(companyId, rootIssueId);
 

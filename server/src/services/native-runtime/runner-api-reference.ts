@@ -139,7 +139,8 @@ export const runnerApiReference: Record<string, { section: string; description?:
             "owner": {
               "agentId": "{your-agent-id}"
             },
-            "action": "Restore the failed workspace service, verify health, then resume."
+            "action": "Restore the failed workspace service, verify health, then resume.",
+            "condition": "GET /health on the workspace service returns 200."
           },
           "comment": "The workspace service is unavailable; I own restoring it."
         }

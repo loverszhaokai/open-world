@@ -1,12 +1,12 @@
 import { useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, ChevronDown, FileText, Loader2, MessageCircleQuestion, UserRoundPen } from "lucide-react";
+import { CheckCircle2, ChevronDown, Loader2, MessageCircleQuestion, UserRoundPen } from "lucide-react";
 import type { Agent, AttentionDeliveryDetail, AttentionDeliverySummaryPart } from "@paperclipai/shared";
-import { Link } from "@/lib/router";
 import { issuesApi } from "../api/issues";
 import { useToastActions } from "../context/ToastContext";
 import { queryKeys } from "../lib/queryKeys";
 import { relativeTime } from "../lib/utils";
+import { DeliveryDocumentLink } from "./DeliveryDocumentLink";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/textarea";
@@ -219,16 +219,7 @@ function DeliverySummary({ detail }: { detail: AttentionDeliveryDetail }) {
           ))}
         </ul>
       )}
-      {detail.document && (
-        <Link
-          to={detail.document.href}
-          className="inline-flex items-center gap-1 self-start text-xs font-medium text-primary hover:underline"
-          onClick={(event) => event.stopPropagation()}
-        >
-          <FileText className="h-3.5 w-3.5" aria-hidden />
-          {detail.document.title?.trim() || detail.document.key}
-        </Link>
-      )}
+      {detail.document && <DeliveryDocumentLink document={detail.document} className="self-start" />}
     </div>
   );
 }

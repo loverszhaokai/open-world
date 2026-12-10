@@ -1,7 +1,7 @@
 import { documentPresentations } from "@paperclipai/db";
 import { normalizeEscapedLineBreaks } from "@paperclipai/shared/validators/text";
 import { notifyDeliveryWork, DELIVERY_QUEUES } from "./delivery-work-notifications.js";
-import { historicalQuestionCondition } from "./issue-question-context.js";
+import { activeIssueInteractionCondition, historicalQuestionCondition } from "./issue-question-context.js";
 import {
   currentContinuationOrigins,
   deliveredContinuationCommentIds,
@@ -28,6 +28,7 @@ import {
 import type { Db } from "@paperclipai/db";
 import {
   agents,
+  approvals,
   chatVoiceSessions,
   authUsers,
   companySecretProposals,
@@ -36,6 +37,7 @@ import {
   heartbeatRuns,
   runIdentityContexts,
   issueComments,
+  issueApprovals,
   issueDocuments,
   issueQuestionResponseDeliveries,
   issueThreadInteractions,
@@ -2205,6 +2207,76 @@ export function issueThreadInteractionService(
     }
   }
 
+  // A blocked task parked on a card resumes once that card is answered and
+  // nothing else still holds it: no unresolved blocker issues, no other
+  // pending card, no pending approval. Caller must hold the issue row lock.
+  async function shouldResumeBlockedIssueAfterResolution(
+    tx: Parameters<Parameters<Db["transaction"]>[0]>[0],
+    issue: { id: string; companyId: string; status: string; assigneeAgentId: string | null },
+    resolvedInteractionId: string,
+  ) {
+    if (issue.status !== "blocked" || !issue.assigneeAgentId) return false;
+    // System-generated blocks (native provider rejection/overload, recovery)
+    // store a board-owned descriptor without `condition`; answering an
+    // unrelated card must not resume them onto a model already known to fail.
+    const descriptor = await tx
+      .select({ unblockDescriptor: issues.unblockDescriptor })
+      .from(issues)
+      .where(eq(issues.id, issue.id))
+      .then((rows) => rows[0]?.unblockDescriptor ?? null);
+    if (descriptor && descriptor.owner === "board" && !descriptor.condition) return false;
+    const readiness = await issueService(db).getDependencyReadiness(issue.id, tx);
+    if (readiness.unresolvedBlockerCount > 0) return false;
+    const [otherPending, pendingApproval] = await Promise.all([
+      tx.select({ id: issueThreadInteractions.id })
+        .from(issueThreadInteractions)
+        .where(and(
+          eq(issueThreadInteractions.companyId, issue.companyId),
+          eq(issueThreadInteractions.issueId, issue.id),
+          eq(issueThreadInteractions.status, "pending"),
+          ne(issueThreadInteractions.id, resolvedInteractionId),
+          activeIssueInteractionCondition(),
+        ))
+        .limit(1),
+      // Only `pending` holds the task; `revision_requested` intentionally
+      // resumes it so the agent can revise.
+      tx.select({ id: approvals.id })
+        .from(issueApprovals)
+        .innerJoin(approvals, eq(issueApprovals.approvalId, approvals.id))
+        .where(and(
+          eq(issueApprovals.companyId, issue.companyId),
+          eq(issueApprovals.issueId, issue.id),
+          eq(approvals.status, "pending"),
+        ))
+        .limit(1),
+    ]);
+    return otherPending.length === 0 && pendingApproval.length === 0;
+  }
+
+  async function logBlockedIssueResumed(
+    tx: Parameters<Parameters<Db["transaction"]>[0]>[0],
+    issue: { id: string; companyId: string },
+    interaction: { id: string; kind: string },
+    actor: InteractionActor,
+  ) {
+    await logActivity(tx as unknown as Db, {
+      companyId: issue.companyId,
+      actorType: actor.agentId ? "agent" : actor.userId ? "user" : "system",
+      actorId: actor.agentId ?? actor.userId ?? actor.systemId ?? "system",
+      agentId: actor.agentId ?? null,
+      runId: actor.runId ?? null,
+      action: "issue.blocked_resumed_by_interaction",
+      entityType: "issue",
+      entityId: issue.id,
+      details: {
+        status: "todo",
+        _previous: { status: "blocked" },
+        interactionId: interaction.id,
+        interactionKind: interaction.kind,
+      },
+    });
+  }
+
   async function acceptRequestConfirmation(args: {
     issue: { id: string; companyId: string };
     current: IssueThreadInteractionRow;
@@ -2384,8 +2456,17 @@ export function issueThreadInteractionService(
           actor: args.actor,
         })
       ) {
+        const resumesBlocked =
+          issueContext.status === "blocked" &&
+          (await shouldResumeBlockedIssueAfterResolution(
+            tx,
+            { ...issueContext, assigneeAgentId: lockedCurrent.createdByAgentId },
+            lockedCurrent.id,
+          ));
         const returnStatus =
-          issueContext.status === "blocked" ? "blocked" : "todo";
+          issueContext.status === "blocked" && !resumesBlocked
+            ? "blocked"
+            : "todo";
         const returnedIssue = await issueService(db).update(
           args.issue.id,
           {
@@ -2429,6 +2510,28 @@ export function issueThreadInteractionService(
             assigneeUserId: executionIssue.assigneeUserId ?? null,
             status: executionIssue.status,
             workMode: executionIssue.workMode,
+          };
+        }
+      } else if (
+        await shouldResumeBlockedIssueAfterResolution(tx, issueContext, lockedCurrent.id)
+      ) {
+        const resumedIssue = await issueService(db).update(
+          args.issue.id,
+          {
+            status: "todo",
+            actorAgentId: args.actor.agentId ?? null,
+            actorUserId: args.actor.userId ?? null,
+          },
+          tx,
+          postCommitActivityPublications,
+        );
+        if (resumedIssue) {
+          await logBlockedIssueResumed(tx, args.issue, lockedCurrent, args.actor);
+          continuationIssue = {
+            id: resumedIssue.id,
+            assigneeAgentId: resumedIssue.assigneeAgentId ?? null,
+            assigneeUserId: resumedIssue.assigneeUserId ?? null,
+            status: resumedIssue.status,
           };
         }
       } else {
@@ -5198,10 +5301,11 @@ export function issueThreadInteractionService(
         }
       }
 
+      const postCommitActivityPublications: ActivityPublication[] = [];
       const updated = await db.transaction(async (tx) => {
         // Serialize against task completion/cancellation and use the persisted
         // status, including when the caller read the task before it closed.
-        const [issueRow] = await tx.select({ status: issues.status }).from(issues)
+        const [issueRow] = await tx.select({ status: issues.status, assigneeAgentId: issues.assigneeAgentId }).from(issues)
           .where(and(eq(issues.id, issue.id), eq(issues.companyId, issue.companyId))).for("update");
         if (!issueRow) throw interactionNotFoundError();
         let historicalAnswer = false;
@@ -5252,6 +5356,28 @@ export function issueThreadInteractionService(
         const answered = hydrateInteraction(row) as AskUserQuestionsInteraction;
         // This answer updates conversation history only. It must not resume
         // the completed source run or enqueue new work for the closed task.
+        // Resume before queueing delivery so the answer wake finds the task
+        // actionable instead of still parked as blocked.
+        if (
+          !historicalAnswer &&
+          (await shouldResumeBlockedIssueAfterResolution(
+            tx,
+            { id: issue.id, companyId: issue.companyId, ...issueRow },
+            interactionId,
+          ))
+        ) {
+          const resumed = await issueService(db).update(
+            issue.id,
+            {
+              status: "todo",
+              actorAgentId: actor.agentId ?? null,
+              actorUserId: actor.userId ?? null,
+            },
+            tx,
+            postCommitActivityPublications,
+          );
+          if (resumed) await logBlockedIssueResumed(tx, issue, current, actor);
+        }
         if (!historicalAnswer) {
           await notifyDeliveryWork(tx, DELIVERY_QUEUES.question);
           await tx
@@ -5275,6 +5401,7 @@ export function issueThreadInteractionService(
         mutationOptions.onIdenticalReplay?.();
         return hydrateInteraction(updated.row);
       }
+      for (const publication of postCommitActivityPublications) publishActivity(publication);
       await touchIssue(db, issue.id);
       const answered = hydrateInteraction(updated.row);
       await emitInteractionResolvedTelemetry(db, answered);

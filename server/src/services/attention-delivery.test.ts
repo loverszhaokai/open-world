@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractDeliverySummary, missingDeliveryParts } from "./attention-delivery.js";
+import { extractDeliverySummary, missingDeliveryParts, pickDeliveryDocument } from "./attention-delivery.js";
 
 describe("extractDeliverySummary", () => {
   it("prefers explicit 结论 / 关键数字 labels", () => {
@@ -78,5 +78,40 @@ describe("missingDeliveryParts", () => {
     expect(missingDeliveryParts({ conclusionLines: [], keyNumbers: [], hasDocument: false }))
       .toEqual(["conclusion", "numbers", "document"]);
     expect(missingDeliveryParts({ conclusionLines: ["a"], keyNumbers: ["1%"], hasDocument: true })).toEqual([]);
+  });
+});
+
+describe("pickDeliveryDocument (PEN-1297, rule from PEN-1298)", () => {
+  const href = (key: string) => `/PEN/issues/PEN-1#document-${key}`;
+
+  it("returns null when the issue has no document", () => {
+    expect(pickDeliveryDocument({ documents: [], href })).toBeNull();
+  });
+
+  it("prefers the report document even when another one is newer", () => {
+    expect(pickDeliveryDocument({
+      documents: [{ key: "notes", title: "Notes" }, { key: "report", title: "Report" }],
+      href,
+    })).toEqual({
+      key: "report",
+      title: "Report",
+      href: "/PEN/issues/PEN-1#document-report",
+      source: "report",
+      documentCount: 2,
+    });
+  });
+
+  it("falls back to the most recently updated document when there is no report", () => {
+    // PEN-912 shape: daily + today, no report.
+    expect(pickDeliveryDocument({
+      documents: [{ key: "today", title: "Today" }, { key: "daily", title: "Daily" }],
+      href,
+    })).toEqual({
+      key: "today",
+      title: "Today",
+      href: "/PEN/issues/PEN-1#document-today",
+      source: "latest_updated",
+      documentCount: 2,
+    });
   });
 });

@@ -1,3 +1,4 @@
+import { taskPriorityLabels } from "../lib/task-priority";
 import { useState } from "react";
 import { ArrowUp, ArrowDown, Minus, AlertTriangle } from "lucide-react";
 import { cn } from "../lib/utils";
@@ -6,10 +7,10 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Button } from "@/components/ui/button";
 
 const priorityConfig: Record<string, { icon: typeof ArrowUp; color: string; label: string }> = {
-  critical: { icon: AlertTriangle, color: priorityColor.critical ?? priorityColorDefault, label: "Critical" },
-  high: { icon: ArrowUp, color: priorityColor.high ?? priorityColorDefault, label: "High" },
-  medium: { icon: Minus, color: priorityColor.medium ?? priorityColorDefault, label: "Medium" },
-  low: { icon: ArrowDown, color: priorityColor.low ?? priorityColorDefault, label: "Low" },
+  critical: { icon: AlertTriangle, color: priorityColor.critical ?? priorityColorDefault, label: "P0 · Critical" },
+  high: { icon: ArrowUp, color: priorityColor.high ?? priorityColorDefault, label: "P1 · High" },
+  medium: { icon: Minus, color: priorityColor.medium ?? priorityColorDefault, label: "P2 · Medium" },
+  low: { icon: ArrowDown, color: priorityColor.low ?? priorityColorDefault, label: "P3 · Low" },
 };
 
 const allPriorities = ["critical", "high", "medium", "low"];
@@ -19,13 +20,15 @@ interface PriorityIconProps {
   onChange?: (priority: string) => void;
   className?: string;
   showLabel?: boolean;
+  showCode?: boolean;
 }
 
-export function PriorityIcon({ priority, onChange, className, showLabel }: PriorityIconProps) {
+export function PriorityIcon({ priority, onChange, className, showLabel, showCode }: PriorityIconProps) {
   const [open, setOpen] = useState(false);
   const config = priorityConfig[priority] ?? priorityConfig.medium!;
   const Icon = config.icon;
 
+  const code = taskPriorityLabels[priority] ?? "P2";
   const icon = (
     <span
       className={cn(
@@ -39,9 +42,17 @@ export function PriorityIcon({ priority, onChange, className, showLabel }: Prior
     </span>
   );
 
+  const badge = <span aria-label={`Priority ${code}`} className="inline-flex shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">{code}</span>;
+  if (!onChange && showCode) return badge;
   if (!onChange) return showLabel ? <span className="inline-flex items-center gap-1.5">{icon}<span className="text-sm">{config.label}</span></span> : icon;
 
-  const trigger = showLabel ? (
+  const trigger = showCode ? (
+    <button type="button" aria-label={`Change priority (current: ${config.label})`}
+      className="relative z-10 inline-flex shrink-0 rounded focus-visible:outline-none focus-visible:ring-(length:--rad-3) focus-visible:ring-ring"
+      onClick={(event) => event.stopPropagation()}>
+      {badge}
+    </button>
+  ) : showLabel ? (
     <button
       type="button"
       aria-label={`Change priority (current: ${config.label})`}

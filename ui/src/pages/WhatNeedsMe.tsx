@@ -50,6 +50,7 @@ import { DecisionQueueRail } from "../components/DecisionQueueRail";
 import { DecisionDateChips, type AttentionCustomRange } from "../components/DecisionDateChips";
 import { DecisionResolver } from "../components/DecisionResolver";
 import { IssueGroupHeader } from "../components/IssueGroupHeader";
+import { RecentDeliveries } from "../components/RecentDeliveries";
 
 /** Curtain rows never expand; module-level so memoized rows see one identity. */
 const noopToggleExpand = () => {};
@@ -741,6 +742,8 @@ export function WhatNeedsMe() {
       )}
 
       <div className="space-y-4">
+        <RecentDeliveries companyId={selectedCompanyId} />
+
         <Curtain
           label="Decided"
           count={decisionHistoryCount(decidedDecisions?.length)}

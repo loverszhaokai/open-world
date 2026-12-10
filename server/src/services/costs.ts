@@ -266,24 +266,6 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
               AND ${issues.harnessKind} IS NULL
           `;
 
-      const cteSeedText = options.excludeRoot
-        ? sql`
-            SELECT (${issues.id})::text AS id
-            FROM ${issues}
-            WHERE ${issues.companyId} = ${companyId}
-              AND ${issues.parentId} = ${issueId}
-              AND ${issues.hiddenAt} IS NULL
-              AND ${issues.harnessKind} IS NULL
-          `
-        : sql`
-            SELECT (${issues.id})::text AS id
-            FROM ${issues}
-            WHERE ${issues.companyId} = ${companyId}
-              AND ${issues.id} = ${issueId}
-              AND ${issues.hiddenAt} IS NULL
-              AND ${issues.harnessKind} IS NULL
-          `;
-
       const issueTreeCondition = sql<boolean>`
         ${issues.id} IN (
           WITH RECURSIVE issue_tree(id) AS (
@@ -300,34 +282,42 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         )
       `;
 
+      // Resolve the tree's run ids first, then aggregate only those runs.
+      // `= ANY (ARRAY(...))` keeps both lookups on their indexes
+      // (heartbeat_runs_company_ctx_issue_created_idx, activity_log_entity_type_id_idx);
+      // filtering heartbeat_runs directly forced a company-wide scan that
+      // detoasted every context_snapshot (~2s per request, PEN-1615).
       const runSummarySql = sql`
         WITH RECURSIVE issue_tree(id) AS (
-          ${cteSeedText}
+          ${cteSeed}
           UNION ALL
-          SELECT (${childIssues.id})::text
+          SELECT ${childIssues.id}
           FROM ${issues} ${childIssues}
-          JOIN issue_tree ON (${childIssues.parentId})::text = issue_tree.id
+          JOIN issue_tree ON ${childIssues.parentId} = issue_tree.id
           WHERE ${childIssues.companyId} = ${companyId}
             AND ${childIssues.hiddenAt} IS NULL
             AND ${childIssues.harnessKind} IS NULL
+        ),
+        tree_run_ids(id) AS (
+          SELECT ${heartbeatRuns.id}
+          FROM ${heartbeatRuns}
+          WHERE ${heartbeatRuns.companyId} = ${companyId}
+            AND ${heartbeatRuns.contextSnapshot} ->> 'issueId' = ANY (ARRAY(SELECT (id)::text FROM issue_tree))
+          UNION
+          SELECT ${activityLog.runId}
+          FROM ${activityLog}
+          WHERE ${activityLog.companyId} = ${companyId}
+            AND ${activityLog.entityType} = 'issue'
+            AND ${activityLog.entityId} = ANY (ARRAY(SELECT (id)::text FROM issue_tree))
+            AND ${activityLog.runId} IS NOT NULL
         )
         SELECT
-          count(distinct ${heartbeatRuns.id})::int AS "runCount",
+          count(*)::int AS "runCount",
           coalesce(sum(extract(epoch from (coalesce(${heartbeatRuns.finishedAt}, now()) - ${heartbeatRuns.startedAt})) * 1000), 0)::double precision AS "runtimeMs"
         FROM ${heartbeatRuns}
         WHERE ${heartbeatRuns.companyId} = ${companyId}
           AND ${heartbeatRuns.startedAt} IS NOT NULL
-          AND (
-            ${heartbeatRuns.contextSnapshot} ->> 'issueId' IN (SELECT id FROM issue_tree)
-            OR EXISTS (
-              SELECT 1
-              FROM ${activityLog}
-              JOIN issue_tree ON ${activityLog.entityId} = issue_tree.id
-              WHERE ${activityLog.companyId} = ${companyId}
-                AND ${activityLog.entityType} = 'issue'
-                AND ${activityLog.runId} = ${heartbeatRuns.id}
-            )
-          )
+          AND ${heartbeatRuns.id} IN (SELECT id FROM tree_run_ids)
       `;
 
       // Run cost-event aggregation and run-duration aggregation in parallel.

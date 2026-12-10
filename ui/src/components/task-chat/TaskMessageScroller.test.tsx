@@ -158,6 +158,46 @@ describe("TaskMessageScroller", () => {
     expect(viewport.scrollTop).toBe(500);
   });
 
+  it("keeps the restored anchor when rows shift before the restore's own scroll event", async () => {
+    // Back remounts long replies; they finish measuring (gaining a fold
+    // toggle) after the restore set scrollTop but before its scroll event.
+    let shift = 0;
+    function mount(restore: boolean) {
+      flushSync(() => root.render(
+        <TaskChatScrollNavigation.Provider value={{ key: "shift-entry", hash: "", restore }}>
+          <TaskMessageScroller contentKey="thread">
+            <div ref={(node) => { if (node) fakeGeometry(node.parentElement!); }}>
+              {[0, 300, 600].map((top, index) => <div key={index} data-thread-anchor={`row-${index}`} ref={(node) => {
+                if (!node) return;
+                node.getBoundingClientRect = () => {
+                  const rowTop = top + (index > 0 ? shift : 0) - scroller().scrollTop;
+                  const height = 300 + (index === 0 ? shift : 0);
+                  return { top: rowTop, bottom: rowTop + height, height } as DOMRect;
+                };
+              }}>Row {index}</div>)}
+            </div>
+          </TaskMessageScroller>
+        </TaskChatScrollNavigation.Provider>,
+      ));
+    }
+    mount(false);
+    // Reading row-1, 20px of it scrolled past the top.
+    await scrollTo(scroller(), 320);
+    flushSync(() => root.render(null));
+    mount(true);
+    const viewport = scroller();
+    expect(viewport.scrollTop).toBe(320);
+    shift = 36;
+    await dispatch(viewport, new Event("scroll"));
+    // row-1 is still 20px past the top, not row-0 re-read at the old scrollTop.
+    expect(viewport.scrollTop).toBe(356);
+    // A real reader scroll afterwards is read normally.
+    await scrollTo(viewport, 600);
+    shift = 72;
+    await dispatch(viewport, new Event("scroll"));
+    expect(viewport.scrollTop).toBe(600);
+  });
+
   it("does not replace a saved reading position with a hidden route's geometry", async () => {
     function mount(restore: boolean) {
       flushSync(() => root.render(
@@ -256,6 +296,38 @@ describe("TaskMessageScroller", () => {
     // New content must not yank the held position.
     render(2);
     expect(el.scrollTop).toBe(100);
+  });
+
+  it("shows back-to-top only after scrolling more than one screen from the top", async () => {
+    render(1);
+    const el = scroller();
+    fakeGeometry(el, { scrollHeight: 3000, clientHeight: 400 });
+    const top = () => container.querySelector<HTMLButtonElement>('button[aria-label="Scroll to top"]');
+    await scrollTo(el, 300);
+    expect(top()).toBeNull();
+    await scrollTo(el, 900);
+    await vi.waitFor(() => expect(top()).not.toBeNull());
+    expect(top()!.className).toContain("right-3");
+    expect(top()!.className).toContain("bottom-7");
+  });
+
+  it("jumps to the top and stops auto-following new content", async () => {
+    render(1);
+    const el = scroller();
+    fakeGeometry(el, { scrollHeight: 3000, clientHeight: 400 });
+    await scrollTo(el, 2600); // pinned at the bottom
+    await waitForPill(false);
+    await scrollTo(el, 1200);
+    await scrollTo(el, 2600); // re-pinned, still more than a screen down
+    const top = () => container.querySelector<HTMLButtonElement>('button[aria-label="Scroll to top"]');
+    await vi.waitFor(() => expect(top()).not.toBeNull());
+    flushSync(() => top()!.click());
+    expect(el.scrollTop).toBe(0);
+    await waitForPill(true);
+    // Streamed output must not drag the reader back to the bottom.
+    render(2);
+    expect(el.scrollTop).toBe(0);
+    await vi.waitFor(() => expect(top()).toBeNull());
   });
 
   it("follows a shrinking viewport while pinned so a growing composer cannot cover the latest text", async () => {

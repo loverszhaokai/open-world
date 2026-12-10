@@ -2756,7 +2756,7 @@ describe("IssuesList", () => {
       const { root } = renderWithQueryClient(renderList(onActive), container);
 
       await waitForAssertion(() => {
-        expect(headers(container)).toEqual(["需要我 · 1", "进行中 · 1", "已完成 · 99+"]);
+        expect(headers(container)).toEqual(["需要我 · 1", "已读 · 1", "已完成 · 99+"]);
         // Open sub-tasks first, the closed one sinks; the folded Done segment shows no rows.
         expect(rowTitles(container)).toEqual(["Waiting on me", "Shipped parent", "Still going", "Finished child"]);
       }, 40);
@@ -2784,7 +2784,7 @@ describe("IssuesList", () => {
       act(() => root.unmount());
     });
 
-    it("unfolds Done on demand, pages it by cursor and remembers it", async () => {
+    it("unfolds Done on demand, pages it in priority order and remembers it", async () => {
       const { root } = renderWithQueryClient(renderList(), container);
       await waitForAssertion(() => expect(headers(container)).toContain("已完成 · 99+"), 40);
 
@@ -2794,7 +2794,8 @@ describe("IssuesList", () => {
 
       await waitForAssertion(() => expect(rowTitles(container)).toContain("All wrapped up"), 40);
       const doneCall = mockIssuesApi.list.mock.calls.find(([, filters]) => filters.subtreeOpen === false)![1];
-      expect(doneCall).toMatchObject({ rootsOnly: true, sortField: "updatedAt", sortDir: "desc", limit: 20 });
+      expect(doneCall).toMatchObject({ rootsOnly: true, offset: 0, limit: 20 });
+      expect(doneCall.sortField).toBeUndefined();
       const stored = JSON.parse(localStorage.getItem(taskCollectionPreferencesStorageKey({ companyId: "company-1", collectionKey }))!);
       expect(stored.viewState).toMatchObject({ sortField: "attention", attentionDoneExpanded: true });
       act(() => root.unmount());
@@ -2802,7 +2803,7 @@ describe("IssuesList", () => {
 
     it("keeps rows in place on a live update and offers a refresh pill (③)", async () => {
       const { root, queryClient } = renderWithQueryClient(renderList(), container);
-      await waitForAssertion(() => expect(headers(container)).toEqual(["需要我 · 1", "进行中 · 1", "已完成 · 99+"]), 40);
+      await waitForAssertion(() => expect(headers(container)).toEqual(["需要我 · 1", "已读 · 1", "已完成 · 99+"]), 40);
 
       // The review was answered: the task now belongs in progress.
       openRows = [{ ...needsMe, title: "Answered", subtreeAttention: attention("active", { active: 1 }) }, closedRoot];
@@ -2811,14 +2812,14 @@ describe("IssuesList", () => {
       });
       await waitForAssertion(() => {
         expect(rowTitles(container)[0]).toBe("Answered");
-        expect(headers(container)).toEqual(["需要我 · 1", "进行中 · 1", "已完成 · 99+"]);
+        expect(headers(container)).toEqual(["需要我 · 1", "已读 · 1", "已完成 · 99+"]);
         expect(container.querySelector("[data-testid='issue-attention-updates-pill']")?.textContent).toBe("1 条有更新 · 点此刷新");
       }, 40);
 
       act(() => { container.querySelector<HTMLButtonElement>("[data-testid='issue-attention-updates-pill']")!
         .dispatchEvent(new MouseEvent("click", { bubbles: true })); });
       await waitForAssertion(() => {
-        expect(headers(container)).toEqual(["进行中 · 2", "已完成 · 99+"]);
+        expect(headers(container)).toEqual(["已读 · 2", "已完成 · 99+"]);
         expect(container.querySelector("[data-testid='issue-attention-updates-pill']")).toBeNull();
       });
       act(() => root.unmount());

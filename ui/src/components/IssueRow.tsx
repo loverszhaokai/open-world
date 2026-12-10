@@ -1,3 +1,4 @@
+import { PriorityIcon } from "./PriorityIcon";
 import { IssueLabelChips } from "./IssueLabelChips";
 import { requiresExecutionReconciliation } from "@paperclipai/shared";
 import { useState, type CSSProperties, type ReactNode } from "react";
@@ -35,6 +36,7 @@ export type IssueRowDensity = "comfortable" | "compact";
 
 export interface IssueRowProps {
   issue: Issue;
+  onPriorityChange?: (priority: string) => void;
   issueLinkState?: unknown;
   selected?: boolean;
   /** Opt-in canonical collection layout. Legacy remains the default until each surface migrates. */
@@ -132,6 +134,7 @@ export function InboxArchiveButton({
 
 export function IssueRow({
   issue,
+  onPriorityChange,
   issueLinkState,
   selected = false,
   presentation = "legacy",
@@ -380,6 +383,7 @@ export function IssueRow({
               >
                 {issue.title}{titleSuffix}
               </span>}
+              <PriorityIcon priority={issue.priority} showCode onChange={onPriorityChange} />
               {recoveryIndicator}
               {mobileTitleMeta ? (
                 <span className="ml-auto shrink-0 whitespace-nowrap text-right text-xs text-muted-foreground sm:hidden">
@@ -482,6 +486,7 @@ export function IssueRow({
           >
             {issue.title}{titleSuffix}
           </span>
+          <PriorityIcon priority={issue.priority} showCode onChange={onPriorityChange} />
           {recoveryIndicator}
           {labelChips}
         </span>

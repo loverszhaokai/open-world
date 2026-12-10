@@ -1198,6 +1198,7 @@ describeEmbeddedPostgres(
       const unblockDescriptor = {
         owner: "board",
         action: "Review the low-trust stop",
+        condition: "Low-trust stop reviewed",
       } as const;
 
       await db

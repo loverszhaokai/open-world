@@ -43,6 +43,7 @@ import { PluginSlotOutlet } from "@/plugins/slots";
 import { SmokeLabDashboardCard } from "../components/SmokeLabDashboardCard";
 import { GoalProgressCard } from "../components/GoalProgressCard";
 import { ReleaseTrainCard } from "../components/ReleaseTrainCard";
+import { RecentDeliveries } from "../components/RecentDeliveries";
 
 const DASHBOARD_ACTIVITY_LIMIT = 10;
 
@@ -493,6 +494,9 @@ export function Dashboard() {
             // design-allow(card-pattern): class-string prop consumed by the plugin outlet; a component can't be passed here (C5a Run 3)
             itemClassName="rounded-lg border bg-card p-4 shadow-sm"
           />
+
+          {/* 最近交付 (PEN-1297/PEN-1298): above Recent Tasks; same component and data as /decisions, independent of enableDecisions */}
+          <RecentDeliveries companyId={selectedCompanyId!} />
 
           <div className="grid md:grid-cols-2 gap-4">
             {/* Recent Activity */}

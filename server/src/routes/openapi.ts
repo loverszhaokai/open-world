@@ -6211,6 +6211,24 @@ registry.registerPath({
   responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
 });
 
+registry.registerPath({
+  method: "get",
+  path: "/api/companies/{companyId}/attention/deliveries",
+  tags: ["inbox"],
+  summary: "List recent deliveries (done issues with a deliverable document)",
+  description:
+    "Read-only lookup behind the Decisions 最近交付 section. Newest completion first, keyset-paged by `cursor`; `q` matches identifier or title. Same board-only gate and issue read condition as the attention feed; never counted in the desk badge.",
+  request: {
+    params: z.object({ companyId: z.string() }),
+    query: z.object({
+      q: z.string().max(200).optional(),
+      cursor: z.string().min(1).optional(),
+      limit: z.coerce.number().int().min(1).max(50).optional(),
+    }),
+  },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden },
+});
+
 // ─── Decisions ──────────────────────────────────────────────────────────────
 
 // Decision queues and triage
@@ -6744,6 +6762,23 @@ registerCurrentRoute({
     403: r.forbidden,
     404: r.notFound,
   },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/telemetry/ui-timing",
+  tags: ["telemetry"],
+  summary: "Record an issue-detail click-to-render timing beacon (text/plain JSON body)",
+  responses: { 204: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/telemetry/ui-timing/stats",
+  tags: ["telemetry"],
+  summary: "Get p50/p90 of recorded issue-detail click-to-render timings",
+  request: { query: z.object({ hours: z.string().optional() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
 });
 
 registry.registerPath({
