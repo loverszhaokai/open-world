@@ -179,9 +179,9 @@ The skill/reference inventory and eval cases are the only normative behavior sou
 | skill:skills/paperclip/references/issue-documents.md:update-or-resolve-an-unclear-write:49 | optional_agent_tool | skills/paperclip/references/issue-documents.md:49 |
 | skill:skills/paperclip/references/issue-documents.md:default-two-layer-report-delivery:60 | optional_agent_tool | skills/paperclip/references/issue-documents.md:60 |
 | skill:skills/paperclip/references/report-delivery.md:default-report-delivery:1 | optional_agent_tool | skills/paperclip/references/report-delivery.md:1 |
-| skill:skills/paperclip/references/report-delivery.md:api-runtimes-bundled-entry-point:13 | optional_agent_tool | skills/paperclip/references/report-delivery.md:13 |
-| skill:skills/paperclip/references/report-delivery.md:updates-and-partial-failure:52 | optional_agent_tool | skills/paperclip/references/report-delivery.md:52 |
-| skill:skills/paperclip/references/report-delivery.md:native-runtimes:71 | optional_agent_tool | skills/paperclip/references/report-delivery.md:71 |
+| skill:skills/paperclip/references/report-delivery.md:api-runtimes-bundled-entry-point:18 | optional_agent_tool | skills/paperclip/references/report-delivery.md:18 |
+| skill:skills/paperclip/references/report-delivery.md:updates-and-partial-failure:57 | optional_agent_tool | skills/paperclip/references/report-delivery.md:57 |
+| skill:skills/paperclip/references/report-delivery.md:native-runtimes:76 | optional_agent_tool | skills/paperclip/references/report-delivery.md:76 |
 | skill:skills/paperclip/references/issue-workspaces.md:issue-workspace-runtime-controls:1 | optional_agent_tool | skills/paperclip/references/issue-workspaces.md:1 |
 | skill:skills/paperclip/references/issue-workspaces.md:discover-the-workspace:5 | optional_agent_tool | skills/paperclip/references/issue-workspaces.md:5 |
 | skill:skills/paperclip/references/issue-workspaces.md:choose-files-and-repositories:23 | optional_agent_tool | skills/paperclip/references/issue-workspaces.md:23 |

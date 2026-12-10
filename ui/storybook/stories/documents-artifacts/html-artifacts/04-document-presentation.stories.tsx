@@ -4,6 +4,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { IssueDocumentsSection } from "@/components/IssueDocumentsSection";
 import { storybookIssues, storybookIssueDocuments } from "../../../fixtures/paperclipData";
 import { prepareFixtureApi } from "../../../support/capability-gaps/api";
+import { growthLinksHtml } from "../../../support/html-artifacts/fixtures";
 const html = '<h1>Decision diagram</h1><button onclick="this.textContent=\'Scenario B\'">Scenario A</button>';
 const meta = {
   id: "html-artifacts-04-document",
@@ -25,7 +26,7 @@ const meta = {
       { path: `/api/issues/${doc.issueId}/documents/${doc.key}`, read: () => doc },
       { path: `/api/issues/${doc.issueId}/documents/${doc.key}/revisions`, read: () => history },
       { path: "/api/attachments/visual/content", read: () => parameters.failed
-        ? Response.json({ error: "Missing visual" }, { status: 404 }) : new Response(parameters.defaultReport ? defaultReportHtml : html) },
+        ? Response.json({ error: "Missing visual" }, { status: 404 }) : new Response(parameters.defaultReport ? defaultReportHtml : parameters.growthLinks ? growthLinksHtml : html) },
     ]).cleanup;
   },
 } satisfies Meta<typeof IssueDocumentsSection>;
@@ -37,3 +38,4 @@ export const Missing: Story = { parameters: { failed: true } };
 export const WithoutDiagram: Story = { parameters: { absent: true } };
 
 export const DefaultReport: Story = { parameters: { defaultReport: true } };
+export const GrowthLinks: Story = { parameters: { growthLinks: true } };

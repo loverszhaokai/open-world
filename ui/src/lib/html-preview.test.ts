@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { HTML_PREVIEW_CSP, htmlPreviewDocument, htmlPreviewSandboxDocument, isHtmlPreview } from "./html-preview";
+import { HTML_PREVIEW_CSP, HTML_PREVIEW_OPEN_LINK, htmlPreviewDocument, htmlPreviewLinkTarget, htmlPreviewSandboxDocument, isHtmlPreview } from "./html-preview";
 import { isTextAttachment } from "./issue-attachments";
 
 describe("HTML artifact previews", () => {
@@ -37,6 +37,23 @@ describe("HTML artifact previews", () => {
     expect(wrapper).toContain('sandbox="allow-scripts"');
     expect(wrapper).toContain("frame-src 'none'");
     expect(wrapper).toContain("&lt;script>");
+  });
+
+  it("opens only exact HTTPS Growth links and keeps both frames without popup rights (PEN-1601)", () => {
+    expect(htmlPreviewLinkTarget("https://growth.nb-internal.com/labs/adjust?days=7")).toBe("https://growth.nb-internal.com/labs/adjust?days=7");
+    expect(htmlPreviewLinkTarget("https://GROWTH.nb-internal.com:443/x")).toBe("https://growth.nb-internal.com/x");
+    for (const href of [
+      "http://growth.nb-internal.com/", "javascript:alert(1)", "data:text/html,x", "//growth.nb-internal.com/", "/x",
+      "https://growth.nb-internal.com.evil.invalid/", "https://evilgrowth.nb-internal.com/", "https://x.growth.nb-internal.com/",
+      "https://growth.nb-internal.com./", "https://growth.nb-internal.com@evil.invalid/", "https://u:p@growth.nb-internal.com/",
+      "https://growth.nb-internal.com:8443/", "http://172.31.26.17:5101/", `https://growth.nb-internal.com/${"x".repeat(5000)}`, null, 1, {},
+    ]) expect(htmlPreviewLinkTarget(href)).toBeNull();
+    const doc = htmlPreviewDocument("<a href='https://growth.nb-internal.com/'>Growth</a>");
+    expect(doc.indexOf(HTML_PREVIEW_OPEN_LINK)).toBeGreaterThan(doc.indexOf(HTML_PREVIEW_CSP));
+    expect(doc.indexOf(HTML_PREVIEW_OPEN_LINK)).toBeLessThan(doc.indexOf("<body>"));
+    const wrapper = htmlPreviewSandboxDocument("<p>x</p>");
+    expect(wrapper).toContain('sandbox="allow-scripts"');
+    expect(wrapper).not.toMatch(/allow-popups|allow-top-navigation|allow-same-origin|allow-forms/);
   });
 
 });
