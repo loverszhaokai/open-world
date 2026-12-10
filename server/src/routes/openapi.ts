@@ -6765,6 +6765,23 @@ registerCurrentRoute({
 });
 
 registry.registerPath({
+  method: "post",
+  path: "/api/telemetry/ui-timing",
+  tags: ["telemetry"],
+  summary: "Record an issue-detail click-to-render timing beacon (text/plain JSON body)",
+  responses: { 204: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/telemetry/ui-timing/stats",
+  tags: ["telemetry"],
+  summary: "Get p50/p90 of recorded issue-detail click-to-render timings",
+  request: { query: z.object({ hours: z.string().optional() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
+});
+
+registry.registerPath({
   method: "get",
   path: "/api/sidebar-preferences/me",
   tags: ["sidebar"],

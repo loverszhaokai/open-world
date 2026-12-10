@@ -3024,7 +3024,12 @@ export function TaskChatThread(props: TaskChatThreadProps) {
   }, [historyRevealed, historyKey]);
   useEffect(() => {
     if (!historyRevealed || !issueId) return;
-    scheduleIssueDetailPaintMeasure(ISSUE_DETAIL_CONTENT_PAINT_MARK, ISSUE_DETAIL_CONTENT_MEASURE);
+    // Counts are read when the history first reveals (what the first paint had to render),
+    // so they are intentionally left out of the deps.
+    scheduleIssueDetailPaintMeasure(ISSUE_DETAIL_CONTENT_PAINT_MARK, ISSUE_DETAIL_CONTENT_MEASURE, {
+      runCount: runs.length,
+      commentCount: comments.length,
+    });
   }, [historyRevealed, issueId]);
   const retryHistory = () => {
     onRetryInitialHistory?.();
