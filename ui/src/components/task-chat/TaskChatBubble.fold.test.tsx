@@ -11,7 +11,7 @@ import type { TaskChatMessageItem } from "./task-chat-model";
 
 const LONG_TEXT = Array.from({ length: 40 }, (_, index) => `Line ${index + 1} of the full reply.`).join("\n\n");
 
-describe("TaskChatBubble long reply fold", () => {
+describe("TaskChatBubble full replies", () => {
   let container: HTMLDivElement;
   let root: Root;
   const scrollHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
@@ -53,39 +53,38 @@ describe("TaskChatBubble long reply fold", () => {
     Array.from(container.querySelectorAll("button")).find((button) => /Show (more|less)/.test(button.textContent ?? ""));
   const clip = () => container.querySelector<HTMLElement>(".fold-curtain__content");
 
-  it("folds a finished long agent reply to about 12 lines and keeps the full text in the DOM", () => {
+  it("shows the complete historical reply without a fold or toggle", () => {
     render({});
-    expect(toggle()?.textContent).toContain("Show more");
-    expect(clip()?.style.maxHeight).toBe("240px");
-    // Collapsed text stays in the DOM, so selection and copy still get the whole reply.
+    expect(toggle()).toBeUndefined();
+    expect(clip()).toBeNull();
     expect(container.textContent).toContain("Line 40 of the full reply.");
-    flushSync(() => toggle()!.click());
-    expect(toggle()?.textContent).toContain("Show less");
-    expect(clip()?.style.maxHeight).toBe("800px");
   });
 
-  it("never folds a reply while it streams, nor after it finishes streaming", () => {
+  it("keeps streaming and completed replies fully visible", () => {
     render({ streaming: true });
     expect(toggle()).toBeUndefined();
-    expect(clip()?.style.maxHeight).toBe("");
+    expect(clip()).toBeNull();
     render({ streaming: false });
-    expect(toggle()?.textContent).toContain("Show less");
-    expect(clip()?.style.maxHeight).not.toBe("240px");
+    expect(toggle()).toBeUndefined();
+    expect(clip()).toBeNull();
+    expect(container.textContent).toContain("Line 40 of the full reply.");
   });
 
-  it("opens replies that arrive after the history reveal expanded", () => {
+  it("shows new replies fully after the history reveal", () => {
     render({}, { settled: true });
-    expect(toggle()?.textContent).toContain("Show less");
+    expect(toggle()).toBeUndefined();
+    expect(clip()).toBeNull();
   });
 
-  it("remembers the reader's choice across a remount", () => {
-    const memory = new Map<string, boolean>();
+  it("ignores an old collapsed preference across a remount", () => {
+    const memory = new Map([["reply-fold:reply-1", false]]);
     render({}, { memory });
-    flushSync(() => toggle()!.click());
     flushSync(() => root.unmount());
     root = createRoot(container);
     render({}, { memory });
-    expect(toggle()?.textContent).toContain("Show less");
+    expect(toggle()).toBeUndefined();
+    expect(clip()).toBeNull();
+    expect(container.textContent).toContain("Line 40 of the full reply.");
   });
 
   it("does not fold human messages", () => {
