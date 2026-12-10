@@ -2,7 +2,6 @@ import { AgentAvatar, type AvatarAgent } from "../AgentAvatar";
 import { useState } from "react";
 import { Pencil } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { FoldCurtain } from "@/components/FoldCurtain";
 import { InlineEditor } from "@/components/InlineEditor";
 import { MarkdownBody, type MarkdownExternalReferenceMap } from "@/components/MarkdownBody";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -37,9 +36,6 @@ interface TaskChatDescriptionBubbleProps {
   brief: TaskChatIssueBrief;
 }
 
-/** ~12 text-sm lines (20px line-height) — the accepted fold default (PAP-375). */
-const FOLD_COLLAPSED_HEIGHT_PX = 240;
-
 function initialsForName(name: string) {
   const parts = name.trim().split(/\s+/);
   if (parts.length >= 2) {
@@ -54,7 +50,7 @@ function initialsForName(name: string) {
  * agent-side card with the avatar header — same chrome as TaskChatBubble. The
  * body is the live issue.description. Human-authored blue bubbles are
  * presentation-only; agent-authored descriptions retain the hover edit
- * affordance. Long descriptions fold at ~12 lines behind a Show more curtain;
+ * affordance. Descriptions are always displayed in full;
  * an empty description renders a muted ghost row that opens the editor — never
  * an empty bubble.
  */
@@ -134,23 +130,16 @@ export function TaskChatDescriptionBubble({ brief }: TaskChatDescriptionBubblePr
               : "rounded-2xl rounded-bl-sm bg-(--bubble-agent) text-foreground",
           )}
         >
-          <FoldCurtain
-            collapsedHeight={FOLD_COLLAPSED_HEIGHT_PX}
-            // The curtain's fade is a mask (background-agnostic); only the
-            // toggle's muted colors need a lift on the solid blue bubble.
-            toggleClassName={isHuman ? "text-white/80 hover:text-white hover:bg-white/10" : undefined}
+          <MarkdownBody
+            // On the solid --liveness-blue human bubble, keep prose body text
+            // following the bubble's `text-white` in both themes.
+            className={isHuman ? "paperclip-markdown-on-accent" : undefined}
+            softBreaks
+            linkIssueReferences
+            externalReferences={brief.externalReferences}
           >
-            <MarkdownBody
-              // On the solid --liveness-blue human bubble, keep prose body text
-              // following the bubble's `text-white` in both themes.
-              className={isHuman ? "paperclip-markdown-on-accent" : undefined}
-              softBreaks
-              linkIssueReferences
-              externalReferences={brief.externalReferences}
-            >
-              {brief.description}
-            </MarkdownBody>
-          </FoldCurtain>
+            {brief.description}
+          </MarkdownBody>
         </div>
         {!isHuman ? (
           <button

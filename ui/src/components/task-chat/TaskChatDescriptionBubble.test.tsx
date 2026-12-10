@@ -143,7 +143,7 @@ describe("TaskChatDescriptionBubble (PAP-375)", () => {
     ).not.toBeNull();
   });
 
-  describe("folding", () => {
+  describe("full descriptions", () => {
     const scrollHeightDescriptor = Object.getOwnPropertyDescriptor(
       HTMLElement.prototype,
       "scrollHeight",
@@ -164,19 +164,13 @@ describe("TaskChatDescriptionBubble (PAP-375)", () => {
       });
     }
 
-    it("folds a long description at the 12-line height with a Show more expander", () => {
+    it.each(["human", "agent"] as const)("shows a long %s description in full without a toggle", (author) => {
       stubScrollHeight(900);
-      render(makeBrief({ description: Array.from({ length: 40 }, (_, i) => `line ${i}`).join("\n\n") }));
-      const content = container.querySelector<HTMLElement>(".fold-curtain__content");
-      expect(content?.style.maxHeight).toBe("240px");
-      const toggle = [...container.querySelectorAll("button")].find((b) =>
-        b.textContent?.includes("Show more"),
-      );
-      expect(toggle).not.toBeUndefined();
-
-      click(toggle!);
-      expect(container.textContent).toContain("Show less");
-      expect(content?.style.maxHeight).toBe("900px");
+      render(makeBrief({ author, description: Array.from({ length: 40 }, (_, i) => `line ${i}`).join("\n\n") }));
+      expect(container.querySelector(".fold-curtain__content")).toBeNull();
+      expect(container.textContent).not.toContain("Show more");
+      expect(container.textContent).not.toContain("Show less");
+      expect(container.textContent).toContain("line 39");
     });
 
     it("does not fold a short description", () => {
