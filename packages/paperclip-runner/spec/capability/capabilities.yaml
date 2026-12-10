@@ -2086,9 +2086,9 @@
       ]
     },
     {
-      "id": "skill:skills/paperclip/references/report-delivery.md:api-runtimes-bundled-entry-point:13",
+      "id": "skill:skills/paperclip/references/report-delivery.md:api-runtimes-bundled-entry-point:18",
       "sourceKind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/references/report-delivery.md:13",
+      "sourceAnchor": "skills/paperclip/references/report-delivery.md:18",
       "title": "API runtimes: bundled entry point",
       "expectedSemantics": "Skill guidance headed “API runtimes: bundled entry point”.",
       "primaryDisposition": "optional_agent_tool",
@@ -2097,13 +2097,13 @@
         "control_plane_invariant"
       ],
       "evidenceIds": [
-        "skill:skills/paperclip/references/report-delivery.md:13"
+        "skill:skills/paperclip/references/report-delivery.md:18"
       ]
     },
     {
-      "id": "skill:skills/paperclip/references/report-delivery.md:updates-and-partial-failure:52",
+      "id": "skill:skills/paperclip/references/report-delivery.md:updates-and-partial-failure:57",
       "sourceKind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/references/report-delivery.md:52",
+      "sourceAnchor": "skills/paperclip/references/report-delivery.md:57",
       "title": "Updates and partial failure",
       "expectedSemantics": "Skill guidance headed “Updates and partial failure”.",
       "primaryDisposition": "optional_agent_tool",
@@ -2112,13 +2112,13 @@
         "control_plane_invariant"
       ],
       "evidenceIds": [
-        "skill:skills/paperclip/references/report-delivery.md:52"
+        "skill:skills/paperclip/references/report-delivery.md:57"
       ]
     },
     {
-      "id": "skill:skills/paperclip/references/report-delivery.md:native-runtimes:71",
+      "id": "skill:skills/paperclip/references/report-delivery.md:native-runtimes:76",
       "sourceKind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/references/report-delivery.md:71",
+      "sourceAnchor": "skills/paperclip/references/report-delivery.md:76",
       "title": "Native runtimes",
       "expectedSemantics": "Skill guidance headed “Native runtimes”.",
       "primaryDisposition": "optional_agent_tool",
@@ -2127,7 +2127,7 @@
         "control_plane_invariant"
       ],
       "evidenceIds": [
-        "skill:skills/paperclip/references/report-delivery.md:71"
+        "skill:skills/paperclip/references/report-delivery.md:76"
       ]
     },
     {

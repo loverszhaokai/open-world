@@ -1253,27 +1253,27 @@
       "expectedMockState": "operation_result"
     },
     {
-      "id": "skill:skills/paperclip/references/report-delivery.md:13",
+      "id": "skill:skills/paperclip/references/report-delivery.md:18",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/references/report-delivery.md#L13:api-runtimes-bundled-entry-point",
+      "sourceAnchor": "skills/paperclip/references/report-delivery.md#L18:api-runtimes-bundled-entry-point",
       "heading": "API runtimes: bundled entry point",
       "primaryDisposition": "control_plane_owned",
       "semanticOperation": "runtime_reconciliation",
       "expectedMockState": "runtime_decision_record"
     },
     {
-      "id": "skill:skills/paperclip/references/report-delivery.md:52",
+      "id": "skill:skills/paperclip/references/report-delivery.md:57",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/references/report-delivery.md#L52:updates-and-partial-failure",
+      "sourceAnchor": "skills/paperclip/references/report-delivery.md#L57:updates-and-partial-failure",
       "heading": "Updates and partial failure",
       "primaryDisposition": "control_plane_owned",
       "semanticOperation": "runtime_reconciliation",
       "expectedMockState": "runtime_decision_record"
     },
     {
-      "id": "skill:skills/paperclip/references/report-delivery.md:71",
+      "id": "skill:skills/paperclip/references/report-delivery.md:76",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/references/report-delivery.md#L71:native-runtimes",
+      "sourceAnchor": "skills/paperclip/references/report-delivery.md#L76:native-runtimes",
       "heading": "Native runtimes",
       "primaryDisposition": "control_plane_owned",
       "semanticOperation": "runtime_reconciliation",
