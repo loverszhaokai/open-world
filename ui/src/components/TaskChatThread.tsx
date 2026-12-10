@@ -15,7 +15,7 @@ import { skillCreatedItems } from "@/components/task-chat/skill-created-items";
 import { requiresExecutionReconciliation } from "@paperclipai/shared";
 import { TaskChatExpansionState, TaskChatHistorySettled } from "@/components/task-chat/expansion-state";
 import { TaskChatWindowJumpControls } from "@/components/task-chat/TaskChatWindowJumpControls";
-import { TaskChatScrollReady, useTaskChatScrollNavigation } from "@/components/task-chat/scroll-navigation";
+import { TaskChatScrollReady, useTaskChatEntryExpansion, useTaskChatScrollNavigation } from "@/components/task-chat/scroll-navigation";
 import {
   useCallback,
   useEffect,
@@ -2909,7 +2909,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
               : runtimeRequestReplacesComposerSkip(selectedPendingInput.item),
         }
       : null;
-  const expansionState = useRef(new Map<string, boolean>());
+  const expansionState = useTaskChatEntryExpansion();
   const historySettled = useRef(false);
   const autoFollowContentKey = `${threadContentKey}:${composerTakeover?.id ?? "composer"}`;
 
@@ -3035,7 +3035,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
 
   return (
     <TaskChatRequestHistoryContext.Provider value={issueId ?? "unknown"}>
-    <TaskChatExpansionState.Provider value={expansionState.current}>
+    <TaskChatExpansionState.Provider value={expansionState}>
     <TaskChatHistorySettled.Provider value={historySettled}>
       <TaskChatScrollReady.Provider value={!historyPending || historyWaitExpired}>
         <TaskChatWindowScroll
