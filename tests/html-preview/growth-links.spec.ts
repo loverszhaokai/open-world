@@ -47,20 +47,24 @@ async function expectGrowthTab(context: BrowserContext, click: () => Promise<voi
 
 // Playwright locator/evaluate calls carry a synthetic user gesture, so this check
 // does nothing but load and wait: the only activation would be the artifact's own.
+// The host recorder reports through an exposed binding (page -> Node, no gesture), so
+// waiting for the messages never touches either page or frame.
 test("script-posted open requests without a click never open a tab", async ({ page, context }) => {
   const seen = await watch(context);
+  const received: string[] = [];
+  await page.exposeFunction("recordOpenLink", (href: string) => { received.push(href); });
   await page.addInitScript(() => {
     if (window !== window.top) return;
-    const received: string[] = [];
-    (window as unknown as { received: string[] }).received = received;
-    addEventListener("message", (event) => { if (event.data?.type === "paperclip:html-preview-open-link") received.push(event.data.href); });
+    const host = window as unknown as { recordOpenLink: (href: string) => void };
+    addEventListener("message", (event) => { if (event.data?.type === "paperclip:html-preview-open-link") host.recordOpenLink(event.data.href); });
   });
   await page.goto("/iframe.html?id=html-artifacts-01-preview--growth-links-unclicked&viewMode=story");
-  await page.waitForTimeout(6000);
+  // Cold Storybook can take well over the fixture's 1.5s delay to run the visual's scripts.
+  await expect.poll(() => received.length, { timeout: 30_000 }).toBe(2);
+  await page.waitForTimeout(1000); // observation window for a tab opened by the last message
+  expect(received).toEqual(["https://growth.nb-internal.com/no-click", "https://growth.nb-internal.com/no-click-late"]);
   expect(context.pages().map((p) => p.url())).toEqual([page.url()]);
   expect(seen.growth).toEqual([]);
-  const received = await page.evaluate(() => (window as unknown as { received: string[] }).received);
-  expect(received).toEqual(["https://growth.nb-internal.com/no-click", "https://growth.nb-internal.com/no-click-late"]);
 });
 
 for (const story of ["html-artifacts-04-document--growth-links", "html-artifacts-01-preview--growth-links"]) {
