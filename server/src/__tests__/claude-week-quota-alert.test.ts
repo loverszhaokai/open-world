@@ -4,7 +4,10 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   buildClaudeWeekQuotaAlertIssue,
+  CLAUDE_WEEK_QUOTA_READER_UNAVAILABLE,
+  claudeWeekQuotaAlertService,
   describeQuotaFetchError,
+  loadClaudeQuotaReader,
   readClaudeWeekQuotaAlertConfig,
   runClaudeWeekQuotaCheck,
   weekWindowKey,
@@ -109,6 +112,37 @@ describe("claude week quota alert (PEN-1259)", () => {
     const throwingToken = harness(() => week(99));
     throwingToken.deps.readToken = async () => { throw new Error(`bad file ${TOKEN}`); };
     expect(await runClaudeWeekQuotaCheck(throwingToken.deps)).toEqual({ status: "unavailable", reason: "credential unreadable" });
+  });
+
+  // PEN-1789: the adapter is loaded per check, not at module load, so a tree
+  // whose node_modules resolve this package to an older copy costs one warn
+  // line instead of the server's boot (that is what rolled back
+  // pc-2026.12.11-17). Either shape counts as unresolvable: the import throws,
+  // or it resolves to a module without the export.
+  it("treats an unresolvable or outdated quota reader as unavailable, not a crash", async () => {
+    await expect(loadClaudeQuotaReader(async () => {
+      throw new SyntaxError("does not provide an export named 'fetchClaudeUsage'");
+    })).resolves.toBeNull();
+    await expect(loadClaudeQuotaReader(async () => ({ readClaudeToken: async () => TOKEN }))).resolves.toBeNull();
+    await expect(loadClaudeQuotaReader(async () => ({
+      readClaudeToken: async () => TOKEN,
+      fetchClaudeUsage: async () => week(99),
+    }))).resolves.toMatchObject({ readClaudeToken: expect.any(Function), fetchClaudeUsage: expect.any(Function) });
+
+    // The service reports it like any other read failure: no alert, no throw.
+    const db = { select: () => { throw new Error("must not reach the database"); } } as never;
+    const svc = claudeWeekQuotaAlertService(db, { companyId: "c", userId: "u", projectId: null }, async () => null);
+    expect(await svc.tick()).toEqual({ status: "unavailable", reason: CLAUDE_WEEK_QUOTA_READER_UNAVAILABLE });
+  });
+
+  // The boot path must not reach the adapter: nothing above the service's
+  // factory may import it, or a stale copy takes the process down again.
+  it("has no module-level import of the adapter package", () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const source = fs.readFileSync(path.join(here, "../services/claude-week-quota-alert.ts"), "utf8");
+    const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+    expect(code).not.toMatch(/from\s*"@paperclipai\/adapter-claude-local/);
+    expect(code).toMatch(/=>\s*import\("@paperclipai\/adapter-claude-local\/server"\)/);
   });
 
   // r2 gate 1: the token stays in memory. Results, errors and the alert carry
