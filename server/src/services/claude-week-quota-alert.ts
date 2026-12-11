@@ -1,6 +1,5 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { issues, type Db } from "@paperclipai/db";
-import { fetchClaudeUsage, readClaudeToken } from "@paperclipai/adapter-claude-local/server";
 import { logger } from "../middleware/logger.js";
 import { issueService } from "./issues.js";
 
@@ -43,6 +42,37 @@ export function readClaudeWeekQuotaAlertConfig(env: NodeJS.ProcessEnv = process.
   const userId = env.PAPERCLIP_CLAUDE_WEEK_QUOTA_ALERT_USER_ID?.trim();
   if (!companyId || !userId) return null;
   return { companyId, userId, projectId: env.PAPERCLIP_CLAUDE_WEEK_QUOTA_ALERT_PROJECT_ID?.trim() || null };
+}
+
+export const CLAUDE_WEEK_QUOTA_READER_UNAVAILABLE = "quota reader unavailable";
+
+/** The two adapter functions this check needs, and nothing else. */
+export interface ClaudeQuotaReader {
+  readClaudeToken: ClaudeWeekQuotaAlertDeps["readToken"];
+  fetchClaudeUsage: ClaudeWeekQuotaAlertDeps["fetchUsage"];
+}
+
+/**
+ * Loaded lazily, per check, and never at module load.
+ *
+ * A top-level `import { fetchClaudeUsage } from "@paperclipai/adapter-claude-local/server"`
+ * is a boot-time dependency on a brand-new export of a workspace package. When
+ * the deployed tree resolves that package to an older copy, the server exits 1
+ * before it can log anything — that is what rolled `pc-2026.12.11-17` back and
+ * cost ~8 minutes of downtime (PEN-1789). An unresolvable reader has to cost
+ * one warn line, like every other read failure here, not the process.
+ */
+export async function loadClaudeQuotaReader(
+  load: () => Promise<unknown> = () => import("@paperclipai/adapter-claude-local/server"),
+): Promise<ClaudeQuotaReader | null> {
+  let mod: Partial<ClaudeQuotaReader>;
+  try {
+    mod = (await load()) as Partial<ClaudeQuotaReader>;
+  } catch {
+    return null;
+  }
+  if (typeof mod?.readClaudeToken !== "function" || typeof mod?.fetchClaudeUsage !== "function") return null;
+  return { readClaudeToken: mod.readClaudeToken, fetchClaudeUsage: mod.fetchClaudeUsage };
 }
 
 export type ClaudeWeekQuotaAlertResult =
@@ -164,10 +194,14 @@ export async function runClaudeWeekQuotaCheck(deps: ClaudeWeekQuotaAlertDeps): P
   return { status: "alerted", usedPercent: utilization, resetsAt: windowKey, tier, issueId: created.id };
 }
 
-export function claudeWeekQuotaAlertService(db: Db, config: ClaudeWeekQuotaAlertConfig) {
-  const deps: ClaudeWeekQuotaAlertDeps = {
-    readToken: () => readClaudeToken(),
-    fetchUsage: (token) => fetchClaudeUsage(token),
+export function claudeWeekQuotaAlertService(
+  db: Db,
+  config: ClaudeWeekQuotaAlertConfig,
+  loadReader: () => Promise<ClaudeQuotaReader | null> = loadClaudeQuotaReader,
+) {
+  const depsFor = (reader: ClaudeQuotaReader): ClaudeWeekQuotaAlertDeps => ({
+    readToken: () => reader.readClaudeToken(),
+    fetchUsage: (token) => reader.fetchClaudeUsage(token),
     alertedTiers: async (windowKey) => {
       const rows = await db
         .select({ originId: issues.originId })
@@ -193,11 +227,14 @@ export function claudeWeekQuotaAlertService(db: Db, config: ClaudeWeekQuotaAlert
       });
       return { id: issue.id };
     },
-  };
+  });
 
   return {
-    tick: async () => {
-      const result = await runClaudeWeekQuotaCheck(deps);
+    tick: async (): Promise<ClaudeWeekQuotaAlertResult> => {
+      const reader = await loadReader();
+      const result: ClaudeWeekQuotaAlertResult = reader
+        ? await runClaudeWeekQuotaCheck(depsFor(reader))
+        : { status: "unavailable", reason: CLAUDE_WEEK_QUOTA_READER_UNAVAILABLE };
       if (result.status === "unavailable") {
         logger.warn({ reason: result.reason }, "claude week quota check skipped");
       } else if (result.status === "alerted") {
