@@ -259,6 +259,95 @@ describe("forecastTrains", () => {
     expect(held.get("PEN-224")).toMatchObject({ state: "waiting", note: "等 PEN-183 先上线" });
   });
 
+  // PEN-1857: @slot is the earliest train a ticket may board, so a red-line train with nothing it
+  // can carry pulls the next cleared red-line ticket forward (train_lib.pull_up) instead of running
+  // empty. One per train, cleared only, parking spots excluded, and nobody lands later than before.
+  describe("pulls a cleared red line forward onto an empty red-line train", () => {
+    // PEN-183 already rides 11-30-17, so 12-01-17 is the first red-line train that would run empty.
+    const redline = (ident: string, head: string, slot: string, extra = "") => ({
+      queue: `${QUEUE}${ident}  @${slot}${extra ? `  ${extra}` : ""}\n`,
+      roll: { issue: ident, head, eligible: true, source: "queue", inBase: false, declaredRedlineHits: ["deps"] } as RollCallEntry,
+    });
+    const run = (
+      parts: { queue: string; roll: RollCallEntry }[],
+      allow: [string, string[]][],
+      queueText?: string,
+    ) => forecast("2026-11-30T00:40:00Z", {
+      queue: parseQueue(queueText ?? `${QUEUE}${parts.map((p) => p.queue.slice(QUEUE.length)).join("")}`),
+      rollCall: [...ROLL_CALL, ...parts.map((p) => p.roll)],
+      allowRedline: new Map([...parseAllowRedline(ALLOW), ...allow]),
+    });
+
+    it("takes the next cleared ticket, leaves everyone else on their own train", () => {
+      const a = redline("PEN-701", "aaaaaaaaaa", "pc-2026.12.03-17");
+      const b = redline("PEN-702", "bbbbbbbbbb", "pc-2026.12.02-17");
+      const result = run([a, b], [["PEN-701", ["aaaaaaaaaa"]], ["PEN-702", ["bbbbbbbbbb"]]]);
+      // 12-01-17 was empty: the earliest-slotted cleared ticket (PEN-702 @12-02-17) comes forward,
+      // PEN-701 keeps its own 12-03-17 — nothing is pushed back.
+      expect(result.upcoming.filter((slot) => slot.redline).map((slot) => [slot.version, slot.tickets]))
+        .toEqual([
+          ["pc-2026.11.30-17", ["PEN-183"]],
+          ["pc-2026.12.01-17", ["PEN-702"]],
+          ["pc-2026.12.02-17", ["PEN-701"]],
+        ]);
+      expect(byId(result).get("PEN-702")).toMatchObject({
+        state: "scheduled",
+        version: "pc-2026.12.01-17",
+        note: "QUEUE 写的是 pc-2026.12.02-17，这班之前的 17 红线专班空车，提前到 pc-2026.12.01-17（一班仍一张）",
+      });
+      // Baseline: no pull-up means 12-01-17 runs empty and both keep their QUEUE slot.
+      const plain = run([a, b], []);
+      expect(plain.upcoming.filter((slot) => slot.redline).map((slot) => slot.tickets))
+        .toEqual([["PEN-183"], [], []]);
+    });
+
+    it("breaks a same-slot tie by QUEUE line order", () => {
+      const first = redline("PEN-703", "cccccccccc", "pc-2026.12.04-17");
+      const second = redline("PEN-704", "dddddddddd", "pc-2026.12.04-17");
+      const result = run([first, second], [["PEN-703", ["cccccccccc"]], ["PEN-704", ["dddddddddd"]]]);
+      expect(result.upcoming.find((slot) => slot.version === "pc-2026.12.01-17")?.tickets).toEqual(["PEN-703"]);
+      expect(result.upcoming.find((slot) => slot.version === "pc-2026.12.02-17")?.tickets).toEqual(["PEN-704"]);
+    });
+
+    it("leaves an uncleared one, a parked one and a plain one where they are", () => {
+      const uncleared = redline("PEN-705", "eeeeeeeeee", "pc-2026.12.03-17");
+      expect(run([uncleared], []).upcoming.find((slot) => slot.version === "pc-2026.12.01-17")?.tickets).toEqual([]);
+      expect(byId(run([uncleared], [])).get("PEN-705")).toMatchObject({ state: "blocked", version: null });
+
+      const parked = redline("PEN-706", "ffffffffff", "pc-2099.12.31-00");
+      const parkedResult = run([parked], [["PEN-706", ["ffffffffff"]]]);
+      expect(parkedResult.upcoming.find((slot) => slot.version === "pc-2026.12.01-17")?.tickets).toEqual([]);
+      expect(byId(parkedResult).get("PEN-706")?.version).toBeNull();
+
+      // PEN-224 is a plain ticket queued for 12-01-08; the red-line train must not take it.
+      expect(run([], []).upcoming.find((slot) => slot.version === "pc-2026.12.01-17")?.tickets).toEqual([]);
+    });
+
+    it("does not pull up a ticket still waiting on needs=, or one another ticket folded into", () => {
+      const needs = redline("PEN-707", "7777777777", "pc-2026.12.03-17", "needs=PEN-452");
+      const waiting = run([needs], [["PEN-707", ["7777777777"]]]);
+      // PEN-452 rides 12-01-00, before 12-01-17, so the pull-up is only blocked on the empty 11-30-17... which
+      // PEN-183 already has. The first red-line train after PEN-452 lands may take it.
+      expect(waiting.upcoming.find((slot) => slot.version === "pc-2026.12.01-17")?.tickets).toEqual(["PEN-707"]);
+      const early = redline("PEN-708", "8888888888", "pc-2026.12.03-17", "needs=PEN-247");
+      // PEN-247 has no APPROVED, so it never ships inside the horizon: PEN-708 stays put.
+      const held = run([early], [["PEN-708", ["8888888888"]]]);
+      expect(held.upcoming.filter((slot) => slot.redline).map((slot) => slot.tickets)).toEqual([["PEN-183"], [], []]);
+      expect(byId(held).get("PEN-708")).toMatchObject({ state: "waiting", note: "等 PEN-247 先上线" });
+
+      // PEN-710 folded into PEN-709, so PEN-709 keeps its own 12-02-17 instead of being pulled up to 12-01-17.
+      const host = redline("PEN-709", "9999999999", "pc-2026.12.02-17");
+      const folded = run([host], [["PEN-709", ["9999999999"]]],
+        `${QUEUE}PEN-709  @pc-2026.12.02-17\n# PEN-710 已并入 PEN-709（PEN-831）。原行：PEN-710  @pc-2026.12.02-17\n`);
+      expect(folded.upcoming.find((slot) => slot.version === "pc-2026.12.01-17")?.tickets).toEqual([]);
+      expect(byId(folded).get("PEN-709")).toMatchObject({ state: "scheduled", version: "pc-2026.12.02-17", note: null });
+      expect(byId(folded).get("PEN-710")).toMatchObject({ state: "merged", version: "pc-2026.12.02-17" });
+      // Without the fold it would have come forward to the empty 12-01-17.
+      expect(run([host], [["PEN-709", ["9999999999"]]]).upcoming
+        .find((slot) => slot.version === "pc-2026.12.01-17")?.tickets).toEqual(["PEN-709"]);
+    });
+  });
+
   it("shows the current train as running until its row is written", () => {
     const result = forecast("2026-11-30T08:10:00Z", { trainDirs: new Set(["pc-2026.11.30-08"]) });
     expect(result.upcoming[0]).toMatchObject({ version: "pc-2026.11.30-08", running: true });
