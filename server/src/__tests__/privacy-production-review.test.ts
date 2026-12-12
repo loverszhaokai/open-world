@@ -469,7 +469,7 @@ describe("private task production review", () => {
     const f = await fixture();
     const { issueService } = await import("../services/issues.js");
     const svc = issueService(db);
-    const SECRET = "Secret runway shortfall writeup";
+    const privateIssueTitle = "Secret runway shortfall writeup";
     const parent = privacy === "inherited"
       ? await svc.create(f.company.id, { title: "Private parent", visibility: "private", createdByUserId: f.owner })
       : null;
@@ -477,7 +477,7 @@ describe("private task production review", () => {
       ? (await db.insert(projects).values({ companyId: f.company.id, name: "Private project", visibility: "private", privacyOwnerUserId: f.owner }).returning())[0]
       : null;
     const source = await svc.create(f.company.id, {
-      title: SECRET, createdByUserId: f.owner,
+      title: privateIssueTitle, createdByUserId: f.owner,
       ...(privacy === "direct" ? { visibility: "private" as const } : {}),
       ...(parent ? { parentId: parent.id } : {}),
       ...(project ? { projectId: project.id } : {}),
@@ -497,11 +497,11 @@ describe("private task production review", () => {
     actor = f.actor(f.outsider);
     await request(app).get(`/api/issues/${source.id}`).expect(404);
     const detail = await request(app).get(`/api/issues/${target.id}`).expect(200);
-    expect(JSON.stringify(detail.body)).not.toContain(SECRET);
+    expect(JSON.stringify(detail.body)).not.toContain(privateIssueTitle);
     // The comment is the surface the merge adds, and it is the one that used to
     // carry the title: in the body and in the `issue_link` row alike.
     const comments = await request(app).get(`/api/issues/${target.id}/comments`).expect(200);
-    expect(JSON.stringify(comments.body)).not.toContain(SECRET);
+    expect(JSON.stringify(comments.body)).not.toContain(privateIssueTitle);
     expect(source.identifier).toBeTruthy();
     expect(JSON.stringify(comments.body)).not.toContain(source.identifier!);
     expect(JSON.stringify(comments.body)).not.toContain('"type":"issue_link"');
