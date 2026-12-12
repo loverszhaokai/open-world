@@ -39,6 +39,13 @@ describe("issueTrainHeadline", () => {
       state: "scheduled", version: "pc-2026.11.30-08", departsAt: "2026-11-30T08:00:00.000Z",
     }), now)).toBe("预计上 pc-2026.11.30-08（11-30 08:00 UTC，5h 后）");
     expect(issueTrainHeadline(status({ state: "blocked" }), now)).toBe("没排上");
+    // PEN-1881：加开班（PEN-473）标出来，固定班不标。
+    expect(issueTrainHeadline(status({
+      state: "shipped", version: "pc-2026.12.11-20", departsAt: "2026-12-11T20:00:00.000Z", deployedAt: "2026-12-11T20:23:00.000Z",
+    }), now)).toBe("已上线：pc-2026.12.11-20（加开班）（12-11 20:23 UTC）");
+    expect(issueTrainHeadline(status({
+      state: "shipped", version: "pc-2026.12.11-17", departsAt: "2026-12-11T17:00:00.000Z", deployedAt: "2026-12-11T17:21:00.000Z",
+    }), now)).toBe("已上线：pc-2026.12.11-17（12-11 17:21 UTC）");
     expect(issueTrainHeadline(status({ state: "not_queued" }), now)).toBe("没排车");
     expect(issueTrainHeadline(status({ state: "waiting" }), now)).toBe("排队中");
     expect(issueTrainHeadline(status(), now)).toBeNull();

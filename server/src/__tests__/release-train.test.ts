@@ -18,6 +18,8 @@ import {
   parseQueue,
   parseReleasesTable,
   releaseTrainService,
+  TRAIN_HOURS,
+  versionDepartsAt,
   versionFor,
   type RollCallEntry,
 } from "../services/release-train.ts";
@@ -138,6 +140,68 @@ describe("release train files", () => {
     expect(versionFor(new Date("2026-11-30T16:00:00Z"))).toBe("pc-2026.11.30-16");
     expect(versionFor(new Date("2026-11-30T17:30:00Z"))).toBe("pc-2026.11.30-17");
     expect(versionFor(new Date("2026-11-30T18:00:00Z"))).toBe("pc-2026.11.30-16");
+  });
+});
+
+// PEN-473 的按需加开班。这五班是 2026-12-09 ～ 12-11 真跑过的（releases/pc-2026.12.*），
+// train.sh:87 的 ver 正则收任意整点，所以它们和固定班一样是真的发车（PEN-1881）。
+const EXTRA_TRAINS = ["pc-2026.12.09-21", "pc-2026.12.10-01", "pc-2026.12.10-03", "pc-2026.12.10-09", "pc-2026.12.11-20"];
+const EXTRA_ROW = "| pc-2026.12.11-20 | PEN-1689 | PEN-1689@b6c2842131 | typecheck ✅ smoke ✅；回滚 rollback.sh pc-2026.12.11-20 | 2026-12-11 20:23 UTC | 72ba4810cb | 无红线 |\n";
+
+describe("加开班（PEN-473 extra trains）", () => {
+  it("reads any whole hour the way train.sh does, and the four fixed hours unchanged", () => {
+    expect(versionDepartsAt("pc-2026.12.11-20")).toEqual(new Date("2026-12-11T20:00:00.000Z"));
+    expect(EXTRA_TRAINS.filter((version) => versionDepartsAt(version) === null)).toEqual([]);
+    // 旧路径：00 / 08 / 16 普通班 + 17 红线专班一个不少、一字不变。
+    expect(TRAIN_HOURS.map((hour) => versionDepartsAt(`pc-2026.12.11-${String(hour).padStart(2, "0")}`))).toEqual([
+      new Date("2026-12-11T00:00:00.000Z"),
+      new Date("2026-12-11T08:00:00.000Z"),
+      new Date("2026-12-11T16:00:00.000Z"),
+      new Date("2026-12-11T17:00:00.000Z"),
+    ]);
+    // 和 train.sh 一样挡住越界 / 不是两位整点的，以及车外上线那种行。
+    expect(versionDepartsAt("pc-2026.12.11-24")).toBeNull();
+    expect(versionDepartsAt("pc-2026.12.11-7")).toBeNull();
+    expect(versionDepartsAt("hotfix-2026.11.26-2243（车外）")).toBeNull();
+  });
+
+  it("keeps the extra train's RELEASES.md row, so what it shipped stops showing as waiting", () => {
+    const runs = parseReleasesTable(`${RELEASES}${EXTRA_ROW}`);
+    expect(runs.map((run) => run.version)).toEqual([
+      "pc-2026.11.23-08", "pc-2026.11.24-00", "pc-2026.11.24-08", "pc-2026.11.28-08",
+      "pc-2026.11.28-16", "pc-2026.11.29-16", "pc-2026.11.30-00", "pc-2026.12.11-20",
+    ]);
+    expect(runs.at(-1)).toMatchObject({
+      version: "pc-2026.12.11-20", outcome: "shipped", tickets: ["PEN-1689"], commit: "72ba4810cb",
+      departsAt: "2026-12-11T20:00:00.000Z", deployedAt: "2026-12-11T20:23:00.000Z", deferred: [],
+    });
+
+    // 卡片把加开班读丢的后果：PEN-1689 明明上线了，还挂在「已审未上线」里，运力看着比实际紧。
+    const queue = parseQueue(`${QUEUE}PEN-1689  @pc-2026.12.11-16\n`);
+    expect(byId(forecast("2026-12-11T21:00:00Z", { runs, queue })).has("PEN-1689")).toBe(false);
+  });
+
+  it("slots a running extra train in by departure, taking the fixed train it brings forward", () => {
+    const queue = parseQueue(`${QUEUE}PEN-1689  @pc-2026.12.12-00\n`);
+    const result = forecast("2026-12-11T20:10:00Z", { queue, trainDirs: new Set(["pc-2026.12.11-20"]) });
+    // 17 班是「发了车、还没写 RELEASES.md 行」的那种，20:00 的加开班排在它后面、12-12 00 前面。
+    expect(result.upcoming.slice(0, 3).map((slot) => [slot.version, slot.running, slot.redline])).toEqual([
+      ["pc-2026.12.11-17", false, true],
+      ["pc-2026.12.11-20", true, false],
+      ["pc-2026.12.12-00", false, false],
+    ]);
+    // 加开班提前发的是 12-12 00 班，所以 @pc-2026.12.12-00 的单跟着它走
+    // （train_lib.extra_gate 的 TRAIN_SLOT_CAP = next_fixed(now, (0, 8, 16))）。
+    expect(result.upcoming[1]!.tickets).toContain("PEN-1689");
+    expect(byId(result).get("PEN-1689")).toMatchObject({ state: "scheduled", version: "pc-2026.12.11-20" });
+    // 加开班不带红线：PEN-183 还是只上 17:00 专班。
+    expect(result.upcoming[1]!.tickets).not.toContain("PEN-183");
+    expect(byId(result).get("PEN-183")).toMatchObject({ state: "scheduled", version: "pc-2026.12.11-17" });
+
+    // 没有 train dir（= 这班压根没起）就不该凭空多出一班，PEN-1689 顺延回固定班。
+    const noDir = forecast("2026-12-11T20:10:00Z", { queue });
+    expect(noDir.upcoming.map((slot) => slot.version)).not.toContain("pc-2026.12.11-20");
+    expect(byId(noDir).get("PEN-1689")).toMatchObject({ state: "scheduled", version: "pc-2026.12.12-00" });
   });
 });
 

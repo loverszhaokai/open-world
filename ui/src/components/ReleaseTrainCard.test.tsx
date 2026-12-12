@@ -80,6 +80,53 @@ describe("ReleaseTrainView", () => {
     expect(markup).toContain("17 UTC 红线专班，一班一张");
   });
 
+  it("marks the on-demand extra trains and leaves the fixed ones unmarked (PEN-1881)", () => {
+    // pc-2026.12.11-20 / pc-2026.12.10-09 是真跑过的加开班（PEN-473）；-00 / -17 是固定班。
+    const extraReport: ReleaseTrainReport = {
+      ...report,
+      nextTrain: {
+        version: "pc-2026.12.11-20", departsAt: "2026-12-11T20:00:00.000Z", running: true, redline: false,
+        tickets: ["PEN-1689"],
+      },
+      upcoming: [
+        { version: "pc-2026.12.11-20", departsAt: "2026-12-11T20:00:00.000Z", running: true, redline: false, tickets: ["PEN-1689"] },
+        { version: "pc-2026.12.12-00", departsAt: "2026-12-12T00:00:00.000Z", running: false, redline: false, tickets: ["PEN-256"] },
+        { version: "pc-2026.12.12-17", departsAt: "2026-12-12T17:00:00.000Z", running: false, redline: true, tickets: [] },
+      ],
+      tickets: [
+        ticket("PEN-1689", { version: "pc-2026.12.11-20" }),
+        ticket("PEN-256", { version: "pc-2026.12.12-00" }),
+      ],
+      recentTrains: [
+        { version: "pc-2026.12.10-09", departsAt: "2026-12-10T09:00:00.000Z", outcome: "shipped", tickets: ["PEN-1643"], deployedAt: "2026-12-10T09:18:00.000Z", commit: "5a60187cad", reason: null, deferred: [] },
+        { version: "pc-2026.12.11-00", departsAt: "2026-12-11T00:00:00.000Z", outcome: "shipped", tickets: ["PEN-1596"], deployedAt: "2026-12-11T00:21:00.000Z", commit: "86200f7f44", reason: null, deferred: [] },
+      ],
+    };
+    const markup = renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <ReleaseTrainView report={extraReport} now={new Date("2026-12-11T20:10:00Z")} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const marks = (html: string) => html.split('data-testid="release-train-extra"').length - 1;
+    // 加开班三处都标上了：下一班、它带的单据行、最近班次里的 12-10 09。
+    expect(markup).toContain("下一班 <span class=\"font-mono\">pc-2026.12.11-20</span>");
+    expect(markup).toContain("加开");
+    expect(markup).toContain("12-10 09");
+    expect(marks(markup)).toBe(3);
+
+    // 旧路径：一张全是固定班（00 / 08 / 16 / 17）的表，一处都不该标。
+    const fixedOnly = renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <ReleaseTrainView report={report} now={new Date("2026-11-30T00:40:00Z")} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(marks(fixedOnly)).toBe(0);
+  });
+
   it("renders nothing when the company has no release train", () => {
     const client = new QueryClient();
     client.setQueryData(queryKeys.releaseTrain("company-1"), { ...report, available: false });

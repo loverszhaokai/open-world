@@ -10,6 +10,16 @@ import type {
   ReleaseTrainSlot,
   ReleaseTrainTicket,
 } from "@paperclipai/shared";
+import {
+  isExtraTrain,
+  isRedlineTrain,
+  parseTrainVersion,
+  PLAIN_TRAIN_HOURS,
+  REDLINE_TRAIN_HOUR,
+  trainSlotCap,
+  trainVersionAt,
+  TRAIN_VERSION,
+} from "@paperclipai/shared";
 import { resolvePaperclipHomeDir } from "../home-paths.js";
 
 // "发车表" card (PEN-460). Read-only view of the release train files that
@@ -20,9 +30,16 @@ import { resolvePaperclipHomeDir } from "../home-paths.js";
 // itself re-checks everything when it departs, so this is a prediction.
 // The same files answer "which train / why not" for a single ticket (PEN-475).
 
-/** train_lib SLOT_HOURS: 00 / 08 / 16 plain trains, 17 the red-line train (PEN-462). */
-export const TRAIN_HOURS = [0, 8, 16, 17] as const;
-export const REDLINE_HOUR = 17;
+/**
+ * The timetable the forecast walks: 00 / 08 / 16 plain trains, 17 the red-line one (PEN-462).
+ *
+ * **不是发车机制的真相** —— 真相在 train.sh，它收任意整点，train_lib 还会按需加开班
+ * （PEN-473）。加开班是临时起的、预测不出来，所以这张表只用来排「接下来几班」；
+ * 判断某个班次是什么班一律走 @paperclipai/shared 的 trainKind / isExtraTrain，别回头查这张表
+ * （PEN-1881：卡片当年拿它当真相，把加开班整条漏掉，运力显示得比实际紧）。
+ */
+export const TRAIN_HOURS = [...PLAIN_TRAIN_HOURS, REDLINE_TRAIN_HOUR] as const;
+export const REDLINE_HOUR = REDLINE_TRAIN_HOUR;
 /** train.sh / train_lib TRAIN_MAX_PER_SLOT default: at most this many plain tickets per train (PEN-462: 2 → 5). */
 export const TRAIN_MAX_PER_SLOT = 5;
 /** Three days of trains. */
@@ -32,7 +49,6 @@ const TRAIN_RUNNING_GRACE_MS = 4 * 60 * 60 * 1000;
 const RECENT_TRAINS = 3;
 
 const IDENT = /[A-Z]+-\d+/g;
-const VERSION = /^pc-(\d{4})\.(\d{2})\.(\d{2})-(00|08|16|17)$/;
 
 export function resolveReleasesDir(): string {
   const override = process.env.PAPERCLIP_RELEASES_DIR?.trim();
@@ -40,17 +56,20 @@ export function resolveReleasesDir(): string {
   return path.resolve(resolvePaperclipHomeDir(), "..", "releases");
 }
 
+/** Departure of any train name train.sh accepts (any whole hour, 加开班 included). */
 export function versionDepartsAt(version: string): Date | null {
-  const m = version.match(VERSION);
-  if (!m) return null;
-  return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4])));
+  const parts = parseTrainVersion(version);
+  if (!parts) return null;
+  return new Date(Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour));
 }
 
-/** train_lib.slot_name: the 17:00 hour is the red-line train, otherwise the 8-hour block. */
+/**
+ * train_lib.slot_name: the 17:00 hour is the red-line train, otherwise the 8-hour block.
+ * 只认得固定班 —— 加开班是 extra-check 临时决定的，光看钟点推不出来。
+ */
 export function versionFor(date: Date): string {
-  const pad = (value: number) => String(value).padStart(2, "0");
   const hour = date.getUTCHours() === REDLINE_HOUR ? REDLINE_HOUR : Math.floor(date.getUTCHours() / 8) * 8;
-  return `pc-${date.getUTCFullYear()}.${pad(date.getUTCMonth() + 1)}.${pad(date.getUTCDate())}-${pad(hour)}`;
+  return trainVersionAt(new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), hour)));
 }
 
 export type QueueEntry = { slot: string | null; needs: string[]; line: number };
@@ -73,6 +92,8 @@ export function parseQueue(text: string): QueueFile {
     if (tokens.length === 0 || !/^[A-Z]+-\d+$/.test(tokens[0]!)) return;
     const entry = entries.get(tokens[0]!) ?? { slot: null, needs: [], line: index };
     for (const token of tokens.slice(1)) {
+      // train_lib.QUEUE_SLOT 和这里一样只收固定班：`@班次` 是「最早上哪个固定班」，
+      // 加开班不写进 QUEUE，它按 TRAIN_SLOT_CAP 去筛 `@`（见 trainSlotCap）。
       const slot = token.match(/^@(pc-\d{4}\.\d{2}\.\d{2}-(?:00|08|16|17))$/);
       if (slot) entry.slot = slot[1]!;
       else if (token.startsWith("needs=")) entry.needs.push(...token.slice(6).split(",").filter(Boolean));
@@ -218,26 +239,45 @@ export type Forecast = { upcoming: ReleaseTrainSlot[]; tickets: ForecastTicket[]
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
-/** Trains from now on, plus ones that departed within the grace window and have no row yet. */
+/** One forecast train: `cap` is the `@班次` it takes up to (see trainSlotCap). */
+type SlotPlan = { version: string; departsAt: Date; cap: string; running: boolean };
+
+/**
+ * Trains from now on, plus ones that departed within the grace window and have no row yet.
+ *
+ * 固定班从时刻表推；加开班（PEN-473）是 extra-check 临时起的、推不出来，所以只有**正在跑**
+ * 的那一班能从 train dir 看出来。它照样是真的一班：漏掉它，「下一班」就会报成几小时后的
+ * 固定班，运力看着比实际紧（PEN-1881）。
+ */
 function upcomingVersions(now: Date, runs: ReleaseTrainRun[], trainDirs: Set<string>, count: number) {
   const recorded = new Set(runs.map((run) => run.version));
-  const slots: { version: string; departsAt: Date; running: boolean }[] = [];
+  const plan = (version: string, at: Date, running: boolean): SlotPlan =>
+    ({ version, departsAt: at, cap: trainSlotCap(version), running });
+  // 发车了、还没写 RELEASES.md 的行、且没超过宽限期 = 这班还在跑。
+  const inFlight = (version: string, at: Date) =>
+    !recorded.has(version) && now.getTime() - at.getTime() < TRAIN_RUNNING_GRACE_MS;
+
+  const slots: SlotPlan[] = [];
+  for (const version of trainDirs) {
+    if (!isExtraTrain(version)) continue;
+    const at = versionDepartsAt(version);
+    if (at && at.getTime() <= now.getTime() && inFlight(version, at)) slots.push(plan(version, at, true));
+  }
   const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
   for (let day = today - DAY_MS; slots.length < count; day += DAY_MS) {
     for (const hour of TRAIN_HOURS) {
       const at = new Date(day + hour * HOUR_MS);
       const version = versionFor(at);
       const started = at.getTime() <= now.getTime();
-      if (started && (recorded.has(version) || now.getTime() - at.getTime() >= TRAIN_RUNNING_GRACE_MS)) continue;
-      if (slots.length < count) slots.push({ version, departsAt: at, running: started && trainDirs.has(version) });
+      if (started && !inFlight(version, at)) continue;
+      if (slots.length < count) slots.push(plan(version, at, started && trainDirs.has(version)));
     }
   }
-  return slots;
+  return slots.sort((a, b) => a.departsAt.getTime() - b.departsAt.getTime());
 }
 
-export function isRedlineTrain(version: string): boolean {
-  return version.endsWith(`-${REDLINE_HOUR}`);
-}
+// 班次类型的规则住在 @paperclipai/shared（卡片也要用同一份），这里转出去给原来的调用方。
+export { isExtraTrain, isRedlineTrain };
 
 /**
  * Replays train.sh's boarding rules over the next trains:
@@ -245,6 +285,8 @@ export function isRedlineTrain(version: string): boolean {
  * the main line (shipped, or on an earlier forecast train); a cleared red-line
  * ticket only rides the 17:00 red-line train, alone; the 00 / 08 / 16 trains
  * take up to `maxPerSlot` plain tickets, in roll-call order (PEN-462).
+ * 加开班（PEN-473）= 把下一个普通固定班提前发：同样的上限、不带红线，但按那班的
+ * `@班次` 筛（slot.cap），所以写着 `@` 下一班的单也能跟着提前走。
  */
 export function forecastTrains(input: ForecastInput): Forecast {
   const maxPerSlot = input.maxPerSlot ?? TRAIN_MAX_PER_SLOT;
@@ -327,7 +369,7 @@ export function forecastTrains(input: ForecastInput): Forecast {
     const pool = boardable.filter((ident) => {
       if (placedAt.has(ident)) return false;
       const ticket = tickets.get(ident)!;
-      if (ticket.queueSlot && ticket.queueSlot > slot.version) return false;
+      if (ticket.queueSlot && ticket.queueSlot > slot.cap) return false;
       return ticket.needs.every((need) => shipped.has(need) || (placedAt.get(need) ?? Infinity) < index);
     });
     const redTrain = isRedlineTrain(slot.version);
@@ -386,7 +428,7 @@ async function readTrainDirs(dir: string): Promise<{ names: Set<string>; rollCal
   let names: string[] = [];
   try {
     names = (await fs.readdir(dir, { withFileTypes: true }))
-      .filter((entry) => entry.isDirectory() && VERSION.test(entry.name))
+      .filter((entry) => entry.isDirectory() && TRAIN_VERSION.test(entry.name))
       .map((entry) => entry.name)
       .sort();
   } catch {

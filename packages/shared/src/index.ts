@@ -2900,5 +2900,7 @@ export * from "./grok-bot.js";
 export * from "./agent-observability.js";
 export * from "./prompt-injection-prevention.js";
 
+export * from "./release-train-slots.js";
+
 export * from "./workspace-provider.js";
 export * from "./workflows.js";
