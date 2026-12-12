@@ -6,6 +6,7 @@ import type {
   ReleaseTrainTicket,
   ReleaseTrainTicketState,
 } from "@paperclipai/shared";
+import { isExtraTrain } from "@paperclipai/shared";
 import { Link } from "@/lib/router";
 import { dashboardApi } from "@/api/dashboard";
 import { queryKeys } from "@/lib/queryKeys";
@@ -51,6 +52,17 @@ export function sortTickets(tickets: ReleaseTrainTicket[]): ReleaseTrainTicket[]
   });
 }
 
+/**
+ * 加开班（PEN-473）：00 / 08 / 16 / 17 以外的整点，运力紧时 train_lib 临时起的一班。
+ * 它和固定班一样走门禁 / 冒烟、一样真上线，但不在时刻表上，所以标出来 —— 不标的话
+ * 看板上看不出今天其实多发了几班，运力会被读得比实际紧（PEN-1881）。固定班不标。
+ */
+function ExtraTag({ version, kind, className }: { version: string | null; kind?: ReleaseTrainRun["kind"]; className?: string }) {
+  if (kind === "recovery") return <span className={cn("text-muted-foreground", className)} data-testid="release-train-recovery">恢复班</span>;
+  if (!version || !isExtraTrain(version)) return null;
+  return <span className={cn("text-muted-foreground", className)} data-testid="release-train-extra">加开</span>;
+}
+
 function TicketLink({ identifier }: { identifier: string }) {
   return (
     <Link to={`/issues/${identifier}`} className="font-mono underline underline-offset-2">
@@ -73,7 +85,7 @@ function NextTrain({ slot, now, maxPerSlot }: { slot: ReleaseTrainSlot; now: Dat
     <div className="rounded-md border border-border p-3" data-testid="release-train-next">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <span className="text-sm font-semibold">
-          下一班 <span className="font-mono">{slot.version}</span>
+          下一班 <span className="font-mono">{slot.version}</span> <ExtraTag kind={slot.kind} version={slot.version} />
         </span>
         <span className="text-xs tabular-nums text-muted-foreground">
           {trainLabel(slot.version)}:00 UTC · {departsInLabel(slot.departsAt, now, slot.running)}
@@ -81,6 +93,7 @@ function NextTrain({ slot, now, maxPerSlot }: { slot: ReleaseTrainSlot; now: Dat
       </div>
       <div className="mt-1 text-sm">
         带：<TicketList identifiers={slot.tickets} empty="空车（没有到点、已审、依赖已满足的单）" />
+        {slot.kind === "recovery" && <span className="ml-2 text-xs text-muted-foreground">登记恢复班，一班一张</span>}
         {slot.redline && <span className="ml-2 text-xs text-amber-700 dark:text-amber-400">红线专班，一班一张</span>}
         {!slot.redline && slot.tickets.length >= maxPerSlot && (
           <span className="ml-2 text-xs text-muted-foreground">已满 {maxPerSlot} 张</span>
@@ -98,6 +111,7 @@ function Upcoming({ slots }: { slots: ReleaseTrainSlot[] }) {
           <span className="w-16 shrink-0 font-mono tabular-nums text-muted-foreground">{trainLabel(slot.version)}</span>
           <TicketList identifiers={slot.tickets} empty="空" />
           {slot.redline && <span className="text-amber-700 dark:text-amber-400">红线</span>}
+          <ExtraTag kind={slot.kind} version={slot.version} />
         </li>
       ))}
     </ol>
@@ -120,6 +134,7 @@ function TicketRow({ ticket }: { ticket: ReleaseTrainTicket }) {
         {STATE_LABEL[ticket.state]}
         {ticket.version && <> <span className="font-mono">{trainLabel(ticket.version)}</span></>}
       </span>
+      <ExtraTag kind={ticket.kind} version={ticket.version} />
       {ticket.redline.length > 0 && <span className="text-muted-foreground">红线 {ticket.redline.join("/")}</span>}
       {ticket.note && <span className="text-muted-foreground">{ticket.note}</span>}
     </li>
@@ -131,6 +146,7 @@ function RecentRun({ run }: { run: ReleaseTrainRun }) {
   return (
     <li className="text-xs" data-testid="release-train-run">
       <span className="mr-2 font-mono tabular-nums text-muted-foreground">{trainLabel(run.version)}</span>
+      <ExtraTag kind={run.kind} version={run.version} className="mr-1" />
       <span className={cn("mr-1 font-medium", run.outcome !== "shipped" && "text-amber-700 dark:text-amber-400")}>
         {label}
       </span>
@@ -154,6 +170,7 @@ export function ReleaseTrainView({ report, now = new Date() }: { report: Release
         <h3 className="text-sm font-semibold">发车表</h3>
         <span className="text-(length:--text-nano) text-muted-foreground">
           每天 00 / 08 / 16 UTC 普通班，非红线每班最多 {report.maxPerSlot} 张 · 17 UTC 红线专班，一班一张
+          {" · "}等不及的还会按需「加开」任意整点一班（每天最多 3 班）
           {report.rollCallFrom && ` · 审批状态取自 ${report.rollCallFrom} 点名`}
         </span>
       </div>
@@ -177,7 +194,9 @@ export function ReleaseTrainView({ report, now = new Date() }: { report: Release
           {tickets.map((ticket) => <TicketRow key={ticket.identifier} ticket={ticket} />)}
         </ul>
         <p className="text-(length:--text-nano) text-muted-foreground">
-          「预计」按 QUEUE、ALLOW_REDLINE 和上一班点名推算；发车时 train.sh 还会按改动的文件重扫红线，以那时为准。
+          「预计」按 QUEUE、ALLOW_REDLINE、RECOVERY 登记和上一班点名推算，并参考恢复班运行记录。
+          普通临时加开班无法提前预测，仅显示正在运行的班次；登记恢复班可在启动前显示。
+          预测不保证实际发车次数；预检、红线复核及其他门禁可能导致班次不发车，最终以发车检查和实际运行记录为准。
         </p>
       </div>
     </section>
