@@ -194,8 +194,9 @@ export function ReleaseTrainView({ report, now = new Date() }: { report: Release
           {tickets.map((ticket) => <TicketRow key={ticket.identifier} ticket={ticket} />)}
         </ul>
         <p className="text-(length:--text-nano) text-muted-foreground">
-          「预计」按 QUEUE、ALLOW_REDLINE 和上一班点名推算；发车时 train.sh 还会按改动的文件重扫红线，以那时为准。
-          加开班是临时起的、预测不出来，只有正在跑的那班会出现在上面 —— 实际发车次数只会比这里多，不会更少。
+          「预计」按 QUEUE、ALLOW_REDLINE、RECOVERY 登记和上一班点名推算，并参考恢复班运行记录。
+          普通临时加开班无法提前预测，仅显示正在运行的班次；登记恢复班可在启动前显示。
+          预测不保证实际发车次数；预检、红线复核及其他门禁可能导致班次不发车，最终以发车检查和实际运行记录为准。
         </p>
       </div>
     </section>
