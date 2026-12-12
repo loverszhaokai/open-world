@@ -68,6 +68,13 @@ export interface MonitorSurfaceCopy {
   pullRequestReview?: boolean;
 }
 
+/**
+ * The reset time is only the latest the wait can last: the server releases it
+ * early once the same account works again, and tests the account hourly
+ * (PEN-1260). "Check now" starts it at once.
+ */
+export const PROVIDER_LIMIT_EARLY_RESUME_NOTE = "同账号有任务跑通会提前续跑；每小时自动试一次，也可点「Check now」立即试";
+
 function capitalize(value: string): string {
   return value.length === 0 ? value : `${value.charAt(0).toUpperCase()}${value.slice(1)}`;
 }
@@ -119,7 +126,7 @@ export function buildMonitorSurfaceCopy(
     return {
       bannerTitle: title,
       stripTitle: title,
-      bannerMeta: [formatQuotaWaitEta(derived.nextCheckAt, now), "到点后在本任务里自动续跑，不会新建任务"],
+      bannerMeta: [formatQuotaWaitEta(derived.nextCheckAt, now), "到点后在本任务里自动续跑，不会新建任务", PROVIDER_LIMIT_EARLY_RESUME_NOTE],
       stripMeta: [formatQuotaWaitEta(derived.nextCheckAt, now)],
       tone: derived.state === "overdue" ? "warning" : "info",
     };
@@ -130,7 +137,7 @@ export function buildMonitorSurfaceCopy(
     return {
       bannerTitle: title,
       stripTitle: title,
-      bannerMeta: [`${formatQuotaWaitClock(derived.nextCheckAt, {}, now)} 复查额度`, "已选定账号的任务等待期间保留该账号，额度允许后自动继续"],
+      bannerMeta: [`${formatQuotaWaitClock(derived.nextCheckAt, {}, now)} 复查额度`, "已选定账号的任务等待期间保留该账号，额度允许后自动继续", PROVIDER_LIMIT_EARLY_RESUME_NOTE],
       stripMeta: [`${formatQuotaWaitClock(derived.nextCheckAt, {}, now)} 复查额度`],
       tone: "info",
     };

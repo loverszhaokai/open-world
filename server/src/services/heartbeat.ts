@@ -462,6 +462,7 @@ import {
 
 import { recoveryService } from "./recovery/service.js";
 import { createProviderLimitWait } from "./heartbeat/provider-limit-wait.js";
+import { createProviderLimitRelease } from "./heartbeat/provider-limit-release.js";
 import {
   createRunDispatch,
   type PostCommitEffect,
@@ -1535,6 +1536,11 @@ export function heartbeatService(
     groupAgentOrgRowsByCompany,
     parseHeartbeatPolicy,
     claimDueTimerHeartbeat,
+  });
+
+  const { tickProviderLimitReleases } = createProviderLimitRelease(db, {
+    triggerIssueMonitor,
+    retryScheduledRetryNow,
   });
 
   const {
@@ -4124,7 +4130,15 @@ export function heartbeatService(
 
     buildRunOutputSilence,
 
-    tickTimers,
+    tickTimers: async (now = new Date()) => {
+      const result = await tickTimers(now);
+      // Waiting quota work is released per provider account (PEN-1260). Its
+      // failure must not fail the timer tick.
+      await tickProviderLimitReleases(now).catch((err: unknown) =>
+        logger.warn({ err }, "provider limit release tick failed"));
+      return result;
+    },
+    tickProviderLimitReleases,
 
     cancelRun: (runId: string, reason?: string, options?: CancelRunOptions) =>
       cancelRunInternal(runId, reason, options),
