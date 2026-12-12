@@ -426,6 +426,42 @@ describeEmbeddedPostgres("vote collection backstop (postgres)", () => {
     expect(card!.resolvedAt).toBeNull();
   });
 
+  it.each([false, true])("escalates a deleted completed vote once (edges already present: %s)", async (linkBlockers) => {
+    const scenario = await seed({ linkBlockers });
+    await db.delete(issues).where(eq(issues.id, scenario.voteIssueIds[1]));
+    const first = await service().tick();
+    expect(first.failures).toEqual([]);
+    expect(first.steps.escalate_votes_unusable).toBe(1);
+    expect(first.steps.post_summary).toBeUndefined();
+    const edges = await db.select().from(issueRelations);
+    expect(edges).toHaveLength(1);
+    expect(edges[0]!.issueId).toBe(scenario.voteIssueIds[0]);
+    expect(edges[0]!.relatedIssueId).toBe(scenario.convenerIssueId);
+    expect(await commentsOn(scenario.convenerIssueId)).toHaveLength(1);
+    expect(await commentsOn(scenario.cardIssueId)).toHaveLength(0);
+    expect(wakes.map((wake) => wake.agentId)).toEqual([scenario.cao]);
+    expect((await savedRecord(scenario.convenerIssueId)).votesUnusableEscalatedAt).not.toBeNull();
+    const second = await service().tick();
+    expect(second.failures).toEqual([]);
+    expect(second.acted).toBe(0);
+    expect(await commentsOn(scenario.convenerIssueId)).toHaveLength(1);
+    expect(wakes).toHaveLength(1);
+  });
+
+  it("still links an existing cancelled vote and escalates once", async () => {
+    const scenario = await seed({ linkBlockers: false, voteStatuses: ["done", "cancelled"] });
+    const first = await service().tick();
+    expect(first.failures).toEqual([]);
+    expect(first.steps.link_blockers).toBe(1);
+    expect(first.steps.escalate_votes_unusable).toBe(1);
+    const edges = await db.select().from(issueRelations);
+    expect(edges).toHaveLength(2);
+    expect(edges.every((edge) => edge.relatedIssueId === scenario.convenerIssueId)).toBe(true);
+    expect((await service().tick()).acted).toBe(0);
+    expect(await commentsOn(scenario.convenerIssueId)).toHaveLength(1);
+    expect(wakes).toHaveLength(1);
+  });
+
   it("does not repair missing edges after the original card was rejected", async () => {
     const scenario = await seed({ linkBlockers: false, cardStatus: "rejected" });
     expect((await service().tick()).acted).toBe(0);

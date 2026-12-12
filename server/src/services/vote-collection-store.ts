@@ -275,11 +275,12 @@ export async function loadVoteCollectionSnapshots(
       // A vote task that no longer exists cannot be waited on; report it as
       // abandoned so the convening escalates instead of hanging.
       if (!voteIssue) {
-        return { issueId: voteIssueId, identifier: null, status: "cancelled", latestBody: null };
+        return { issueId: voteIssueId, exists: false, identifier: null, status: "cancelled", latestBody: null };
       }
       const bodies = voterBodiesByIssueId.get(voteIssueId) ?? [];
       return {
         issueId: voteIssueId,
+        exists: true,
         identifier: voteIssue.identifier,
         status: voteIssue.status,
         // Oldest first, so the newest marker is the one that wins.
