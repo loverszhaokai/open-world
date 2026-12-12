@@ -24,6 +24,11 @@ describe("RECOVERY forecast", () => {
     expect(result.upcoming[1]).toMatchObject({ kind: "plain", tickets: ["PEN-824"] });
     expect(result.tickets[0]).toMatchObject({ kind: "recovery", state: "scheduled" });
   });
+  it("matches a full registered SHA against the abbreviated roll-call head", () => {
+    const data = input();
+    data.recovery = parseRecovery(registration.replace("a912559a22", "a912559a22" + "1".repeat(30)));
+    expect(forecastTrains(data).upcoming[0]!.tickets).toEqual(["PEN-555"]);
+  });
   it("keeps ordinary extra and fixed redline rules", () => {
     const result = forecastTrains({ ...input(), recovery: undefined });
     expect(result.upcoming[0]).toMatchObject({ kind: "extra", tickets: ["PEN-824"] });

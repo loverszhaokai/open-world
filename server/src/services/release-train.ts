@@ -396,7 +396,7 @@ export function forecastTrains(input: ForecastInput): Forecast {
       const ticket = tickets.get(ident)!;
       if (regs) {
         const head = rollCall.get(ident)?.head;
-        if (!registration?.issue || registration.issue !== ident || !head || !head.startsWith(registration.head) || rollCall.get(ident)?.carries?.length) return false;
+        if (!registration?.issue || registration.issue !== ident || !head || !(head.startsWith(registration.head) || registration.head.startsWith(head)) || rollCall.get(ident)?.carries?.length) return false;
       } else {
         if (!input.queue.entries.has(ident) && rollCall.get(ident)?.source !== "in_review") return false;
         if (ticket.queueSlot && ticket.queueSlot > slot.cap) return false;
