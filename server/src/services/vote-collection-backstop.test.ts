@@ -79,6 +79,7 @@ function record(overrides: Partial<VoteCollectionRecord> = {}): VoteCollectionRe
 function vote(issueId: string, conclusion: string | null, overrides: Partial<VoteObservation> = {}): VoteObservation {
   return {
     issueId,
+    exists: true,
     identifier: issueId === VOTE_A ? "PEN-1802" : "PEN-1803",
     status: "done",
     latestBody: conclusion === null ? null : `票：${conclusion}\n理由：口径一致。`,
@@ -128,6 +129,44 @@ describe("applyVoteCollectionPass", () => {
     ]);
     expect(rec.blockerLinks.flatMap((link) => link.blockerIssueIds)).not.toContain(CARD_ISSUE);
     expect(rec.blockerLinks.map((link) => link.convenerIssueId)).not.toContain(CARD_ISSUE);
+  });
+
+  it("links fast votes before summarizing in the same pass and stays quiet on replay", async () => {
+    const rec = recorder();
+    const result = await applyVoteCollectionPass(snapshot({
+      existingBlockerIssueIds: [],
+      convenerWake: { exists: false, status: null },
+    }), rec.effects, NOW);
+    expect(result.steps.map((step) => step.kind)).toEqual(["link_blockers", "post_summary", "wait"]);
+    expect(rec.blockerLinks).toEqual([
+      { convenerIssueId: CONVENER_ISSUE, blockerIssueIds: [VOTE_A, VOTE_B] },
+    ]);
+    const persisted = parseVoteCollectionRecord(rec.saved.at(-1)!.body);
+    if (!persisted.ok) throw new Error("expected a saved record");
+    expect(persisted.record.blockersLinkedAt).toBe(NOW.toISOString());
+    await applyVoteCollectionPass(snapshot({ record: persisted.record,
+      convenerWake: { exists: true, status: "coalesced" },
+    }), rec.effects, new Date(NOW.getTime() + 60_000));
+    expect(rec.blockerLinks).toHaveLength(1);
+    expect(rec.comments).toHaveLength(1);
+    expect(rec.wakes).toHaveLength(2);
+  });
+
+  it("links the surviving vote and escalates a deleted vote in the same pass, once", async () => {
+    const rec = recorder();
+    const votes = [vote(VOTE_A, "A"), vote(VOTE_B, null, { exists: false, status: "cancelled" })];
+    const result = await applyVoteCollectionPass(snapshot({ votes, existingBlockerIssueIds: [] }), rec.effects, NOW);
+    expect(result.steps.map((step) => step.kind)).toEqual(["link_blockers", "escalate_votes_unusable", "settled"]);
+    expect(rec.blockerLinks).toEqual([{ convenerIssueId: CONVENER_ISSUE, blockerIssueIds: [VOTE_A] }]);
+    const persisted = parseVoteCollectionRecord(rec.saved.at(-1)!.body);
+    if (!persisted.ok) throw new Error("expected a saved record");
+    await applyVoteCollectionPass(snapshot({ votes, record: persisted.record,
+      existingBlockerIssueIds: [VOTE_A],
+    }), rec.effects, NOW);
+    expect(rec.comments).toHaveLength(1);
+    expect(rec.comments[0]!.issueId).toBe(CONVENER_ISSUE);
+    expect(rec.wakes).toEqual([{ agentId: CAO, reason: VOTE_COLLECTION_WAKE_REASONS.unusable }]);
+    expect(rec.blockerLinks).toHaveLength(1);
   });
 
   it("summarizes agreeing votes onto 发卡单 and wakes the convener and approver", async () => {

@@ -38,6 +38,7 @@ function record(overrides: Partial<VoteCollectionRecord> = {}): VoteCollectionRe
 function vote(issueId: string, conclusion: string | null, overrides: Partial<VoteObservation> = {}): VoteObservation {
   return {
     issueId,
+    exists: true,
     identifier: issueId === VOTE_A ? "PEN-1802" : "PEN-1803",
     status: "done",
     latestBody: conclusion === null ? null : `票：${conclusion}\n理由：对齐口径。`,
@@ -66,6 +67,35 @@ describe("decideVoteCollection", () => {
       }),
     );
     expect(decision).toEqual({ kind: "link_blockers", blockerIssueIds: [VOTE_A, VOTE_B] });
+  });
+
+  it.each([{ existingBlockerIssueIds: [] }, { existingBlockerIssueIds: [VOTE_A] }])("links missing edges even when both votes finished before the first scan: $existingBlockerIssueIds", ({ existingBlockerIssueIds }) => {
+    expect(decideVoteCollection(observe({ existingBlockerIssueIds }))).toEqual({
+      kind: "link_blockers",
+      blockerIssueIds: [VOTE_A, VOTE_B].filter((id) => !existingBlockerIssueIds.includes(id)),
+    });
+  });
+
+  it.each(["accepted", "rejected", "withdrawn", "expired"])("leaves a %s card alone even when completed votes lack edges", (cardStatus) => {
+    expect(decideVoteCollection(observe({ cardStatus, existingBlockerIssueIds: [] }))).toEqual({
+      kind: "settled", reason: "card_not_pending", cardStatus,
+    });
+  });
+
+  it("links only existing votes, without confusing cancelled with missing", () => {
+    const missing = vote(VOTE_B, null, { exists: false, status: "cancelled" });
+    expect(decideVoteCollection(observe({
+      existingBlockerIssueIds: [], votes: [vote(VOTE_A, "A"), missing],
+    }))).toEqual({ kind: "link_blockers", blockerIssueIds: [VOTE_A] });
+    expect(decideVoteCollection(observe({
+      existingBlockerIssueIds: [VOTE_A], votes: [vote(VOTE_A, "A"), missing],
+    }))).toEqual({ kind: "escalate_votes_unusable", problems: [
+      { issueId: VOTE_B, identifier: "PEN-1803", reason: "abandoned" },
+    ] });
+    expect(decideVoteCollection(observe({
+      existingBlockerIssueIds: [],
+      votes: [vote(VOTE_A, "A"), vote(VOTE_B, null, { status: "cancelled" })],
+    }))).toEqual({ kind: "link_blockers", blockerIssueIds: [VOTE_A, VOTE_B] });
   });
 
   it("waits on the blocker graph while a vote is outstanding", () => {

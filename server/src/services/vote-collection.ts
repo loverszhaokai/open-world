@@ -79,6 +79,8 @@ export type VoteCollectionRecord = {
 /** What is observable about one vote task. */
 export type VoteObservation = {
   issueId: string;
+  /** Whether the task row exists; cancelled tasks can still have blocker edges. */
+  exists: boolean;
   identifier: string | null;
   status: string;
   /** Latest body the voter wrote on that task, or null when they wrote nothing. */
@@ -211,7 +213,7 @@ export function extractVoteConclusion(
 }
 
 function readVote(vote: VoteObservation): VoteConclusion | VoteProblem {
-  if (ABANDONED_ISSUE_STATUSES.has(vote.status)) {
+  if (!vote.exists || ABANDONED_ISSUE_STATUSES.has(vote.status)) {
     return { issueId: vote.issueId, identifier: vote.identifier, reason: "abandoned" };
   }
   const parsed = extractVoteConclusion(vote.latestBody);
@@ -267,15 +269,20 @@ export function decideVoteCollection(input: VoteCollectionObservation): VoteColl
     return { kind: "settled", reason: "card_not_pending", cardStatus };
   }
 
+  const existingVoteIds = new Set(votes.filter((vote) => vote.exists).map((vote) => vote.issueId));
   const missingBlockers = record.voteIssueIds.filter(
-    (voteIssueId) => !input.existingBlockerIssueIds.includes(voteIssueId),
+    (voteIssueId) => existingVoteIds.has(voteIssueId) && !input.existingBlockerIssueIds.includes(voteIssueId),
   );
   const outstanding = votes.filter(
     (vote) =>
-      !COMPLETED_ISSUE_STATUSES.has(vote.status) && !ABANDONED_ISSUE_STATUSES.has(vote.status),
+      vote.exists && !COMPLETED_ISSUE_STATUSES.has(vote.status) && !ABANDONED_ISSUE_STATUSES.has(vote.status),
   );
-  // Edges only earn their keep while a vote can still land and wake someone.
-  if (missingBlockers.length > 0 && outstanding.length > 0) {
+  // Link every existing declared task, including cancelled tasks. Missing rows
+  // cannot be linked (foreign key) and must reach unusable-vote escalation.
+  // Every pending convening needs its declared dependency graph, even when
+  // all votes finished before the declaration was first scanned. The caller
+  // re-evaluates after linking, so completed votes are collected in this pass.
+  if (missingBlockers.length > 0) {
     return { kind: "link_blockers", blockerIssueIds: missingBlockers };
   }
 
