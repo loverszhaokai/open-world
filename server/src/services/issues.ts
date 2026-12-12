@@ -1999,6 +1999,22 @@ type IssueUserContextInput = {
 };
 type ProjectGoalReader = Pick<Db, "select">;
 type DbReader = Pick<Db, "select">;
+
+/**
+ * Markdown link to a task, matching the board's `/<prefix>/issues/<identifier>`
+ * route. Server-written comments use this so a reader can click through instead
+ * of pasting an identifier into search. A task without an identifier yet links
+ * by id, which the same route resolves.
+ */
+export function issueMarkdownLink(issue: {
+  id: string;
+  identifier?: string | null;
+}) {
+  const identifier = issue.identifier?.trim() || issue.id;
+  const prefix = identifier.split("-")[0] || "PAP";
+  return `[${identifier}](/${prefix}/issues/${identifier})`;
+}
+
 /** Conversation containers cannot acquire new child edges, even with the experiment disabled. */
 async function assertExecutionTaskParent(db: Db, companyId: string, parentId?: string | null) {
   if (!parentId) return;
@@ -8513,9 +8529,7 @@ export function issueService(db: Db) {
       sql`select pg_advisory_xact_lock(hashtextextended(${relayKey}, 0))`,
     );
 
-    const childIdentifier = child.identifier?.trim() || child.id;
-    const childPrefix = childIdentifier.split("-")[0] || "PAP";
-    const body = `System relay: [${childIdentifier}](/${childPrefix}/issues/${childIdentifier}) transitioned to \`${child.status}\`.`;
+    const body = `System relay: ${issueMarkdownLink(child)} transitioned to \`${child.status}\`.`;
     const existingRelay = await dbOrTx
       .select({ id: issueComments.id })
       .from(issueComments)

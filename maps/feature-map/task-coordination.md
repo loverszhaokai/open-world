@@ -14,7 +14,7 @@ Agent access: [companion](../agent-access-map/task-coordination.md).
 
 ## Sub-features
 
-- `delegation`: `task-coordination/delegation` — inspect parent/child tasks and the original request behind delegated work.
+- `delegation`: `task-coordination/delegation` — inspect parent/child tasks and the original request behind delegated work, and merge a duplicate task into the task that already owns the work.
 - `dependencies`: `task-coordination/dependencies` — show blocking tasks and wake eligible work when prerequisites resolve.
 - `signoff`: `task-coordination/signoff` — apply the configured implementation/review completion policy.
 - `tree-control`: `task-coordination/tree-control` — pause or resume a task tree without bypassing its gates.
@@ -23,7 +23,9 @@ Agent access: [companion](../agent-access-map/task-coordination.md).
 
 ### `task-relationships`
 
-Open the task’s parent/child and dependency links in task detail.
+Open the task’s parent/child and dependency links in task detail. "Merge into..."
+in the task action menu folds this task into another one; the menu is in the task
+header, so it is reachable with the properties panel collapsed.
 
 ### `review-and-controls`
 
@@ -39,9 +41,9 @@ creates a hold; it does not change task statuses to a paused status.
 
 ### `task-relationships`
 
-Automated: [dependency wakeups](../../server/src/__tests__/issue-dependency-wakeups-routes.test.ts) checks server behavior; visual relationship navigation remains a manual check.
+Automated: [dependency wakeups](../../server/src/__tests__/issue-dependency-wakeups-routes.test.ts) and [merge into](../../server/src/__tests__/issue-merge-into.test.ts) check server behavior; visual relationship navigation remains a manual check.
 
-Manual: Block one task on another, finish the prerequisite, and observe the dependent task’s eligible continuation. Follow parent/child links back to the source request. Verify no duplicate run or false parent completion occurs.
+Manual: Block one task on another, finish the prerequisite, and observe the dependent task’s eligible continuation. Follow parent/child links back to the source request. Verify no duplicate run or false parent completion occurs. Merge a duplicate task into another and confirm both tasks show a clickable link to the other after a reload.
 
 ### `review-and-controls`
 
