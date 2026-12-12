@@ -1867,11 +1867,13 @@ export function createHeartbeatRetries(db: Db, dependencies: HeartbeatRetryDepen
       : null;
 
     if (currentRun?.status === "scheduled_retry") {
+      // Another check may have moved the due time or may promote this run after
+      // our read. The generic response must not promise it is still scheduled.
       return {
         outcome: "waiting" as const,
         message: parseObject(currentRun.resultJson?.executionWait).cause === "execution_owner_active"
           ? "Waiting for execution cleanup. Paperclip will retry automatically once cleanup finishes."
-          : "The retry remains scheduled. Paperclip will check again at the scheduled time.",
+          : "Retry check completed. Another check may update its status; this page will refresh automatically.",
         scheduledRetry,
       };
     }

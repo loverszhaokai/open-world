@@ -11,6 +11,7 @@ import {
   agentWakeupRequests,
   companies,
   companyMemberships,
+  principalPermissionGrants,
   createDb,
   environmentLeases,
   heartbeatRunEvents,
@@ -61,6 +62,7 @@ describeEmbeddedPostgres("issue scheduled retry routes", () => {
     await db.delete(agentWakeupRequests);
     await db.delete(agents);
     await db.delete(companyMemberships);
+    await db.delete(principalPermissionGrants);
     await db.delete(companies);
   });
 
@@ -396,6 +398,34 @@ describeEmbeddedPostgres("issue scheduled retry routes", () => {
     expect(retryRuns[0]).toMatchObject({ id: retryRunId, status: "queued" });
   });
 
+  it.each(["scheduled-retry/retry-now", "monitor/check-now"])("handles eight concurrent HTTP %s checks without misleading waiting messages or duplicate runs", async (endpoint) => {
+    const f = await seedIssueWithRetry();
+    await db.insert(companyMemberships).values({ companyId: f.companyId, principalType: "user",
+      principalId: "board-user", membershipRole: "admin", status: "active" });
+    const app = createApp(boardActor(f.companyId));
+    const responses = await Promise.all(Array.from({ length: 8 }, () =>
+      request(app).post(`/api/issues/${f.issueId}/${endpoint}`).send({}),
+    ));
+    for (const response of responses) {
+      if (endpoint === "monitor/check-now" && response.status === 409) {
+        expect(response.body.error).toContain("Nothing is waiting");
+        continue;
+      }
+      expect(response.status, JSON.stringify(response.body)).toBe(200);
+      expect(["promoted", "already_promoted", "waiting"]).toContain(response.body.outcome);
+      if (endpoint === "scheduled-retry/retry-now") expect(response.body.scheduledRetry.runId).toBe(f.retryRunId);
+      if (response.body.outcome === "waiting") {
+        expect(response.body.message).toBe("Retry check completed. Another check may update its status; this page will refresh automatically.");
+      } else if (endpoint === "scheduled-retry/retry-now") {
+        expect(response.body.scheduledRetry.status).toBe("queued");
+      }
+    }
+    expect(responses.filter((response) => response.body.outcome === "promoted")).toHaveLength(1);
+    expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, f.sourceRunId)))
+      .toEqual([expect.objectContaining({ id: f.retryRunId, status: "queued" })]);
+    expect(await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.runId, f.retryRunId))).toHaveLength(1);
+  });
+
   it("reports cleanup waits with the saved schedule and promotes the same retry after release", async () => {
     const f = await seedIssueWithRetry();
     await db.update(heartbeatRuns)
@@ -516,6 +546,26 @@ describeEmbeddedPostgres("issue scheduled retry routes", () => {
       .send({});
 
     expect(res.status).toBe(403);
+  });
+
+  it("keeps Check now forbidden for agents with runtime grants and read-only viewers", async () => {
+    const f = await seedIssueWithRetry();
+    await db.insert(principalPermissionGrants).values({ companyId: f.companyId,
+      principalType: "agent", principalId: f.agentId, permissionKey: "runtime:manage" });
+    const agentResponse = await request(createApp(agentActor(f.companyId, f.agentId)))
+      .post(`/api/issues/${f.issueId}/monitor/check-now`).send({});
+    expect(agentResponse.status).toBe(403);
+    await db.insert(companyMemberships).values({ companyId: f.companyId, principalType: "user",
+      principalId: "board-user", membershipRole: "viewer", status: "active" });
+    const actor = boardActor(f.companyId);
+    actor.memberships = [{ companyId: f.companyId, membershipRole: "viewer", status: "active" }];
+    const app = createApp(actor);
+    expect((await request(app).get(`/api/issues/${f.issueId}`)).status).toBe(200);
+    const viewerResponse = await request(app).post(`/api/issues/${f.issueId}/monitor/check-now`).send({});
+    expect(viewerResponse.status).toBe(403);
+    expect(viewerResponse.body.error).toContain("Viewer access is read-only");
+    const [retry] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, f.retryRunId));
+    expect(retry).toMatchObject({ status: "scheduled_retry", scheduledRetryAt: f.scheduledRetryAt });
   });
 
   it("enforces company scoping for retry-now with a uniform 404", async () => {
