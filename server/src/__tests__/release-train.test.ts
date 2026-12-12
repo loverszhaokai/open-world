@@ -346,6 +346,34 @@ describe("forecastTrains", () => {
       expect(run([host], [["PEN-709", ["9999999999"]]]).upcoming
         .find((slot) => slot.version === "pc-2026.12.01-17")?.tickets).toEqual(["PEN-709"]);
     });
+
+    // A 已并入 comment stays in QUEUE forever, so a host whose folded ticket has already shipped is
+    // no longer carrying anything — train_lib recomputes the fold every run and pulls the host up.
+    // The forecast has to agree, or it understates the train (r1, review ③-4).
+    it("pulls up a host whose folded ticket already shipped", () => {
+      const host = redline("PEN-711", "1111111111", "pc-2026.12.02-17");
+      const shippedFold = run([host], [["PEN-711", ["1111111111"]]],
+        `${QUEUE}PEN-711  @pc-2026.12.02-17\n# PEN-182 已并入 PEN-711（PEN-182 随 pc-2026.11.24-00 上线）\n`);
+      expect(shippedFold.upcoming.find((slot) => slot.version === "pc-2026.12.01-17")?.tickets).toEqual(["PEN-711"]);
+    });
+
+    // PEN-1857 opt-out: some clearance cards name the train itself (PEN-1102's card 900d9274 ③
+    // 「只排 pc-2026.12.13-17 单独一班」). `pin` on the QUEUE line says `@slot` is exact, not an
+    // earliest, so the pull-up has to leave it where the card put it.
+    it("does not pull up a ticket whose QUEUE line says pin", () => {
+      const pinned = redline("PEN-712", "1212121212", "pc-2026.12.02-17", "pin");
+      const held = run([pinned], [["PEN-712", ["1212121212"]]]);
+      expect(held.upcoming.filter((slot) => slot.redline).map((slot) => [slot.version, slot.tickets])).toEqual([
+        ["pc-2026.11.30-17", ["PEN-183"]],
+        ["pc-2026.12.01-17", []],
+        ["pc-2026.12.02-17", ["PEN-712"]],
+      ]);
+      expect(byId(held).get("PEN-712")).toMatchObject({ state: "scheduled", version: "pc-2026.12.02-17", note: null });
+      // The same ticket without `pin` comes forward — the token is the only thing holding it.
+      const free = redline("PEN-712", "1212121212", "pc-2026.12.02-17");
+      expect(run([free], [["PEN-712", ["1212121212"]]]).upcoming
+        .find((slot) => slot.version === "pc-2026.12.01-17")?.tickets).toEqual(["PEN-712"]);
+    });
   });
 
   it("shows the current train as running until its row is written", () => {

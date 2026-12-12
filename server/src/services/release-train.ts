@@ -75,12 +75,13 @@ export function versionFor(date: Date): string {
   return trainVersionAt(new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), hour)));
 }
 
-export type QueueEntry = { slot: string | null; needs: string[]; line: number };
+export type QueueEntry = { slot: string | null; needs: string[]; line: number; pin: boolean };
 export type QueueFile = { entries: Map<string, QueueEntry>; mergedInto: Map<string, string> };
 
 /**
- * Same grammar as train_lib.read_queue: `PEN-N [@pc-…] [needs=PEN-M,…] # note`.
+ * Same grammar as train_lib.read_queue: `PEN-N [@pc-…] [needs=PEN-M,…] [pin] # note`.
  * Comment lines `# PEN-N 已并入 PEN-M …` record a ticket folded into another one.
+ * `pin` = the clearance card names this train, so `@slot` is exact, not an earliest (PEN-1857).
  */
 export function parseQueue(text: string): QueueFile {
   const entries = new Map<string, QueueEntry>();
@@ -93,13 +94,14 @@ export function parseQueue(text: string): QueueFile {
     }
     const tokens = line.split("#", 1)[0]!.split(/\s+/).filter(Boolean);
     if (tokens.length === 0 || !/^[A-Z]+-\d+$/.test(tokens[0]!)) return;
-    const entry = entries.get(tokens[0]!) ?? { slot: null, needs: [], line: index };
+    const entry = entries.get(tokens[0]!) ?? { slot: null, needs: [], line: index, pin: false };
     for (const token of tokens.slice(1)) {
       // train_lib.QUEUE_SLOT 和这里一样只收固定班：`@班次` 是「最早上哪个固定班」，
       // 加开班不写进 QUEUE，它按 TRAIN_SLOT_CAP 去筛 `@`（见 trainSlotCap）。
       const slot = token.match(/^@(pc-\d{4}\.\d{2}\.\d{2}-(?:00|08|16|17))$/);
       if (slot) entry.slot = slot[1]!;
       else if (token.startsWith("needs=")) entry.needs.push(...token.slice(6).split(",").filter(Boolean));
+      else if (token === "pin") entry.pin = true;
     }
     entries.set(tokens[0]!, entry);
   });
@@ -393,9 +395,13 @@ export function forecastTrains(input: ForecastInput): Forecast {
   const placedAt = new Map<string, number>();
   const pulledUpFrom = new Map<string, string>();
   // A ticket folded into another one rides with its host, so the host isn't pulled up on its own
-  // (train_lib.pullup_block: 带叠单不提前). Only a fold QUEUE records as a 已并入 comment is visible here;
-  // one train.sh detects at departure is not, so the forecast can predict a pull-up the train won't make.
-  const foldHosts = new Set(input.queue.mergedInto.values());
+  // (train_lib.pullup_block: 带叠单不提前). train_lib recomputes the fold every run and only counts a
+  // folded ticket that hasn't shipped yet, so skip the hosts whose folded ticket is already on the main
+  // line — a 已并入 comment stays in QUEUE forever. A fold train.sh only detects at departure is still
+  // invisible here, so the forecast can predict a pull-up the train won't make (see delivery.md §4).
+  const foldHosts = new Set(
+    [...input.queue.mergedInto].filter(([merged]) => !shipped.has(merged)).map(([, host]) => host),
+  );
   const queueLine = (ident: string) => input.queue.entries.get(ident)?.line ?? Number.MAX_SAFE_INTEGER;
   const slots = upcomingVersions(input.now, input.runs, input.trainDirs, horizon, recovery);
   const upcoming: ReleaseTrainSlot[] = slots.map((slot, index) => {
@@ -433,6 +439,7 @@ export function forecastTrains(input: ForecastInput): Forecast {
           if (ticket.redline.length === 0 || !ticket.queueSlot) return false;
           if (ticket.queueSlot <= slot.cap) return false; // already in the pool above
           if (ticket.queueSlot >= PARKED_FROM) return false; // a parking spot is "deliberately unscheduled"
+          if (input.queue.entries.get(ident)?.pin) return false; // the card named this train, not an earliest
           return needsMet(ident);
         })
         .sort((a, b) => {
