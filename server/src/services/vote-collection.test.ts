@@ -68,6 +68,19 @@ describe("decideVoteCollection", () => {
     expect(decision).toEqual({ kind: "link_blockers", blockerIssueIds: [VOTE_A, VOTE_B] });
   });
 
+  it.each([{ existingBlockerIssueIds: [] }, { existingBlockerIssueIds: [VOTE_A] }])("links missing edges even when both votes finished before the first scan: $existingBlockerIssueIds", ({ existingBlockerIssueIds }) => {
+    expect(decideVoteCollection(observe({ existingBlockerIssueIds }))).toEqual({
+      kind: "link_blockers",
+      blockerIssueIds: [VOTE_A, VOTE_B].filter((id) => !existingBlockerIssueIds.includes(id)),
+    });
+  });
+
+  it.each(["accepted", "rejected", "withdrawn", "expired"])("leaves a %s card alone even when completed votes lack edges", (cardStatus) => {
+    expect(decideVoteCollection(observe({ cardStatus, existingBlockerIssueIds: [] }))).toEqual({
+      kind: "settled", reason: "card_not_pending", cardStatus,
+    });
+  });
+
   it("waits on the blocker graph while a vote is outstanding", () => {
     const decision = decideVoteCollection(
       observe({ votes: [vote(VOTE_A, "A"), vote(VOTE_B, null, { status: "in_progress" })] }),

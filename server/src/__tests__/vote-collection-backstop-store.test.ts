@@ -36,6 +36,7 @@ import {
 import { VOTE_COLLECTION_RECORD_SCHEMA } from "../services/vote-collection.js";
 import {
   loadVoteCollectionSnapshots,
+  voteCollectionEffects,
   voteCollectionBackstopService,
 } from "../services/vote-collection-store.js";
 import { voteCollectionWakeIdempotencyKey } from "../services/vote-collection-backstop.js";
@@ -389,8 +390,53 @@ describeEmbeddedPostgres("vote collection backstop (postgres)", () => {
     expect(await commentsOn(scenario.cardIssueId)).toHaveLength(0);
   });
 
+  it("links already completed votes on the first scan, idempotently, before collecting", async () => {
+    const scenario = await seed({ linkBlockers: false });
+    const now = new Date("2026-12-12T00:00:00.000Z");
+    const first = await service().tick(now);
+    expect(first.failures).toEqual([]);
+    expect(first.steps.link_blockers).toBe(1);
+    expect(first.steps.post_summary).toBe(1);
+    expect(first.steps.escalate_wake_failure).toBeUndefined();
+    const saved = await savedRecord(scenario.convenerIssueId);
+    expect(saved.blockersLinkedAt).toBe(now.toISOString());
+    expect(saved.summaryPostedAt).toBe(now.toISOString());
+
+    // Exercise the real relation store on done tasks, including a replayed write.
+    await voteCollectionEffects(db, { wakeup: null }).linkBlockers({
+      companyId: scenario.companyId, convenerIssueId: scenario.convenerIssueId,
+      blockerIssueIds: scenario.voteIssueIds,
+    });
+    const edges = await db.select().from(issueRelations);
+    expect(edges).toHaveLength(2);
+    expect(edges.map((edge) => edge.issueId).sort()).toEqual([...scenario.voteIssueIds].sort());
+    expect(edges.every((edge) => edge.relatedIssueId === scenario.convenerIssueId && edge.type === "blocks")).toBe(true);
+    await db.update(agentWakeupRequests).set({ status: "coalesced" });
+    const second = await service().tick(new Date(now.getTime() + 60_000));
+    expect(second.acted).toBe(0);
+    expect(await commentsOn(scenario.cardIssueId)).toHaveLength(1);
+    expect(wakes).toHaveLength(2);
+    const late = await service().tick(new Date(now.getTime() + 30 * 60_000));
+    expect(late.steps.escalate_unclicked).toBe(1);
+    expect(late.steps.escalate_wake_failure).toBeUndefined();
+    expect(wakes).toHaveLength(4);
+    expect((await service().tick(new Date(now.getTime() + 31 * 60_000))).acted).toBe(0);
+    const [card] = await db.select().from(issueThreadInteractions);
+    expect(card!.status).toBe("pending");
+    expect(card!.resolvedAt).toBeNull();
+  });
+
+  it("does not repair missing edges after the original card was rejected", async () => {
+    const scenario = await seed({ linkBlockers: false, cardStatus: "rejected" });
+    expect((await service().tick()).acted).toBe(0);
+    expect(await db.select().from(issueRelations)).toHaveLength(0);
+    expect(await commentsOn(scenario.cardIssueId)).toHaveLength(0);
+    expect(wakes).toHaveLength(0);
+    expect((await savedRecord(scenario.convenerIssueId)).blockersLinkedAt).toBeNull();
+  });
+
   it("halts on 发卡单 when the two votes disagree", async () => {
-    const scenario = await seed({ votes: ["A", "B"] });
+    const scenario = await seed({ votes: ["A", "B"], linkBlockers: false });
     const result = await service().tick();
 
     expect(result.steps.halt_for_human).toBe(1);

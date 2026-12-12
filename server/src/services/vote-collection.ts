@@ -274,8 +274,10 @@ export function decideVoteCollection(input: VoteCollectionObservation): VoteColl
     (vote) =>
       !COMPLETED_ISSUE_STATUSES.has(vote.status) && !ABANDONED_ISSUE_STATUSES.has(vote.status),
   );
-  // Edges only earn their keep while a vote can still land and wake someone.
-  if (missingBlockers.length > 0 && outstanding.length > 0) {
+  // Every pending convening needs its declared dependency graph, even when
+  // all votes finished before the declaration was first scanned. The caller
+  // re-evaluates after linking, so completed votes are collected in this pass.
+  if (missingBlockers.length > 0) {
     return { kind: "link_blockers", blockerIssueIds: missingBlockers };
   }
 
