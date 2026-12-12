@@ -1,0 +1,1 @@
+| pc-2026.12.04-04 | PEN-555 | PEN-555@a912559a22 | typecheck ✅ Tier0无新增失败（候选 2 / 基线 2 失败）✅ smoke ✅；回滚 rollback.sh pc-2026.12.04-04 | 2026-12-04 05:05 UTC | fdc8b903db | Kai 已确认：PEN-555 migration |

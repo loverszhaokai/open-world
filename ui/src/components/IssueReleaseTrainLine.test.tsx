@@ -29,6 +29,11 @@ function render(node: React.ReactNode, client = new QueryClient()) {
 }
 
 describe("issueTrainHeadline", () => {
+  it.each(["shipped", "scheduled"] as const)("labels recovery for %s", (state) => {
+    const headline = issueTrainHeadline(status({ state, kind: "recovery", version: "pc-2026.12.04-04", departsAt: "2026-12-04T04:00:00Z" }), now);
+    expect(headline).toContain("（恢复班）");
+    expect(headline).not.toContain("加开班");
+  });
   it("says which train it shipped on, which one it is expected on, or that it isn't on one", () => {
     expect(utcLabel("2026-12-01T08:00:00.000Z")).toBe("12-01 08:00 UTC");
     expect(issueTrainHeadline(status({

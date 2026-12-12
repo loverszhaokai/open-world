@@ -17,6 +17,7 @@ import {
   PLAIN_TRAIN_HOURS,
   REDLINE_TRAIN_HOUR,
   trainSlotCap,
+  trainKind,
   trainVersionAt,
   TRAIN_VERSION,
 } from "@paperclipai/shared";
@@ -24,7 +25,7 @@ import { resolvePaperclipHomeDir } from "../home-paths.js";
 
 // "发车表" card (PEN-460). Read-only view of the release train files that
 // releases/bin/train.sh and train_lib.py write: QUEUE (who boards when),
-// ALLOW_REDLINE (cleared red lines), RELEASES.md (one row per train) and the
+// ALLOW_REDLINE (cleared red lines), RECOVERY (registered recovery trains), RELEASES.md (one row per train) and the
 // newest pc-*/candidates.json (the last roll call: DELIVERY / APPROVED / red
 // line per ticket). The forecast replays train.sh's boarding rules; the train
 // itself re-checks everything when it departs, so this is a prediction.
@@ -35,7 +36,7 @@ import { resolvePaperclipHomeDir } from "../home-paths.js";
  *
  * **不是发车机制的真相** —— 真相在 train.sh，它收任意整点，train_lib 还会按需加开班
  * （PEN-473）。加开班是临时起的、预测不出来，所以这张表只用来排「接下来几班」；
- * 判断某个班次是什么班一律走 @paperclipai/shared 的 trainKind / isExtraTrain，别回头查这张表
+ * 钟点只提供默认类型；RECOVERY / recovery.txt 证据优先，别回头查这张表
  * （PEN-1881：卡片当年拿它当真相，把加开班整条漏掉，运力显示得比实际紧）。
  */
 export const TRAIN_HOURS = [...PLAIN_TRAIN_HOURS, REDLINE_TRAIN_HOUR] as const;
@@ -113,6 +114,20 @@ export function parseAllowRedline(text: string): Map<string, string[]> {
     allowed.set(ident, [...(allowed.get(ident) ?? []), sha]);
   }
   return allowed;
+}
+
+export type RecoveryRegistration = { issue: string; head: string };
+/** Keep duplicate/invalid registrations visible as recovery, but never predict boarding. */
+export function parseRecovery(text: string): Map<string, RecoveryRegistration[]> {
+  const result = new Map<string, RecoveryRegistration[]>();
+  for (const line of text.split(/\r?\n/)) {
+    const [version, issue = "", head = "", ...owners] = line.split("#", 1)[0]!.trim().split(/\s+/);
+    if (!version || !isExtraTrain(version)) continue;
+    const valid = /^[A-Z]+-\d+$/.test(issue) && /^[a-f0-9]{7,40}$/.test(head)
+      && owners.some((v) => /^smoke=.+/.test(v)) && owners.some((v) => /^rollback=.+/.test(v));
+    result.set(version, [...(result.get(version) ?? []), { issue: valid ? issue : "", head }]);
+  }
+  return result;
 }
 
 function cells(line: string): string[] {
@@ -200,13 +215,14 @@ export type RollCallEntry = {
   inBase?: boolean | null;
   looseDelivery?: boolean;
   declaredRedlineHits?: string[] | null;
+  carries?: string[];
 };
 
 /** train_lib only writes 排在… / 等…进主线 over an entry that passed DELIVERY + APPROVED. */
 function rollCallApproved(entry: RollCallEntry): boolean {
   if (entry.eligible) return true;
   const reason = entry.reason ?? "";
-  return reason.startsWith("排在 ") || reason.startsWith("等 ") || reason.startsWith("没点名");
+  return reason.startsWith("排在 ") || reason.startsWith("等 ") || reason.startsWith("没点名") || /^本班是 [A-Z]+-\d+ 的恢复班（一班一张）$/.test(reason);
 }
 
 function rollCallBlocker(entry: RollCallEntry): string {
@@ -226,6 +242,7 @@ export type ForecastInput = {
   rollCall: RollCallEntry[];
   /** Train dirs that exist (a started train makes its dir before its row). */
   trainDirs: Set<string>;
+  recovery?: Map<string, RecoveryRegistration[]>;
   maxPerSlot?: number;
   horizonSlots?: number;
 };
@@ -246,10 +263,10 @@ type SlotPlan = { version: string; departsAt: Date; cap: string; running: boolea
  * Trains from now on, plus ones that departed within the grace window and have no row yet.
  *
  * 固定班从时刻表推；加开班（PEN-473）是 extra-check 临时起的、推不出来，所以只有**正在跑**
- * 的那一班能从 train dir 看出来。它照样是真的一班：漏掉它，「下一班」就会报成几小时后的
+ * 的那一班能从 train dir 看出来。恢复班还可按 RECOVERY 登记预测未来班次。它照样是真的一班：漏掉它，「下一班」就会报成几小时后的
  * 固定班，运力看着比实际紧（PEN-1881）。
  */
-function upcomingVersions(now: Date, runs: ReleaseTrainRun[], trainDirs: Set<string>, count: number) {
+function upcomingVersions(now: Date, runs: ReleaseTrainRun[], trainDirs: Set<string>, count: number, recovery: Map<string, RecoveryRegistration[]> = new Map()) {
   const recorded = new Set(runs.map((run) => run.version));
   const plan = (version: string, at: Date, running: boolean): SlotPlan =>
     ({ version, departsAt: at, cap: trainSlotCap(version), running });
@@ -258,22 +275,24 @@ function upcomingVersions(now: Date, runs: ReleaseTrainRun[], trainDirs: Set<str
     !recorded.has(version) && now.getTime() - at.getTime() < TRAIN_RUNNING_GRACE_MS;
 
   const slots: SlotPlan[] = [];
-  for (const version of trainDirs) {
+  for (const version of new Set([...trainDirs, ...recovery.keys()])) {
     if (!isExtraTrain(version)) continue;
     const at = versionDepartsAt(version);
-    if (at && at.getTime() <= now.getTime() && inFlight(version, at)) slots.push(plan(version, at, true));
+    if (at && inFlight(version, at) && (at.getTime() > now.getTime() ? recovery.has(version) : trainDirs.has(version))) {
+      slots.push(plan(version, at, at.getTime() <= now.getTime()));
+    }
   }
   const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  for (let day = today - DAY_MS; slots.length < count; day += DAY_MS) {
+  for (let day = today - DAY_MS; day < today + (count + 1) * DAY_MS; day += DAY_MS) {
     for (const hour of TRAIN_HOURS) {
       const at = new Date(day + hour * HOUR_MS);
       const version = versionFor(at);
       const started = at.getTime() <= now.getTime();
       if (started && !inFlight(version, at)) continue;
-      if (slots.length < count) slots.push(plan(version, at, started && trainDirs.has(version)));
+      slots.push(plan(version, at, started && trainDirs.has(version)));
     }
   }
-  return slots.sort((a, b) => a.departsAt.getTime() - b.departsAt.getTime());
+  return slots.sort((a, b) => a.departsAt.getTime() - b.departsAt.getTime()).slice(0, count);
 }
 
 // 班次类型的规则住在 @paperclipai/shared（卡片也要用同一份），这里转出去给原来的调用方。
@@ -283,12 +302,13 @@ export { isExtraTrain, isRedlineTrain };
  * Replays train.sh's boarding rules over the next trains:
  * a ticket boards from its QUEUE `@slot` on, once every `needs=` ticket is on
  * the main line (shipped, or on an earlier forecast train); a cleared red-line
- * ticket only rides the 17:00 red-line train, alone; the 00 / 08 / 16 trains
+ * ticket rides the 17:00 red-line train or its registered recovery train, alone; the 00 / 08 / 16 trains
  * take up to `maxPerSlot` plain tickets, in roll-call order (PEN-462).
  * 加开班（PEN-473）= 把下一个普通固定班提前发：同样的上限、不带红线，但按那班的
  * `@班次` 筛（slot.cap），所以写着 `@` 下一班的单也能跟着提前走。
  */
 export function forecastTrains(input: ForecastInput): Forecast {
+  const recovery = input.recovery ?? new Map<string, RecoveryRegistration[]>();
   const maxPerSlot = input.maxPerSlot ?? TRAIN_MAX_PER_SLOT;
   const horizon = input.horizonSlots ?? TRAIN_HORIZON_SLOTS;
   const shipped = new Set(
@@ -307,6 +327,9 @@ export function forecastTrains(input: ForecastInput): Forecast {
     // A sweep hit without a parsable head is just a comment mentioning DELIVERY.
     if (!entry.head && !entry.looseDelivery && !input.queue.entries.has(entry.issue)) continue;
     order.push(entry.issue);
+  }
+  for (const regs of recovery.values()) {
+    for (const { issue } of regs) if (issue && !shipped.has(issue) && !order.includes(issue)) order.push(issue);
   }
   const queued = [...input.queue.entries.entries()].sort((a, b) => a[1].line - b[1].line);
   for (const [ident] of queued) if (!shipped.has(ident) && !order.includes(ident)) order.push(ident);
@@ -344,7 +367,7 @@ export function forecastTrains(input: ForecastInput): Forecast {
       ticket.note = rollCallBlocker(entry);
       continue;
     }
-    if (!q && entry?.source !== "in_review") {
+    if (!q && entry?.source !== "in_review" && ![...recovery.values()].some((regs) => regs.some((r) => r.issue === ident))) {
       ticket.state = "not_queued";
       ticket.note = "已审，没排车：QUEUE 没有这一行，也不在 prelease 的 in_review";
       continue;
@@ -364,20 +387,29 @@ export function forecastTrains(input: ForecastInput): Forecast {
   }
 
   const placedAt = new Map<string, number>();
-  const slots = upcomingVersions(input.now, input.runs, input.trainDirs, horizon);
+  const slots = upcomingVersions(input.now, input.runs, input.trainDirs, horizon, recovery);
   const upcoming: ReleaseTrainSlot[] = slots.map((slot, index) => {
+    const regs = recovery.get(slot.version);
+    const registration = regs?.length === 1 ? regs[0] : undefined;
     const pool = boardable.filter((ident) => {
       if (placedAt.has(ident)) return false;
       const ticket = tickets.get(ident)!;
-      if (ticket.queueSlot && ticket.queueSlot > slot.cap) return false;
+      if (regs) {
+        const head = rollCall.get(ident)?.head;
+        if (!registration?.issue || registration.issue !== ident || !head || !head.startsWith(registration.head) || rollCall.get(ident)?.carries?.length) return false;
+      } else {
+        if (!input.queue.entries.has(ident) && rollCall.get(ident)?.source !== "in_review") return false;
+        if (ticket.queueSlot && ticket.queueSlot > slot.cap) return false;
+      }
       return ticket.needs.every((need) => shipped.has(need) || (placedAt.get(need) ?? Infinity) < index);
     });
     const redTrain = isRedlineTrain(slot.version);
     const board = pool
-      .filter((ident) => (tickets.get(ident)!.redline.length > 0) === redTrain)
-      .slice(0, redTrain ? 1 : maxPerSlot);
+      .filter((ident) => regs || (tickets.get(ident)!.redline.length > 0) === redTrain)
+      .slice(0, regs || redTrain ? 1 : maxPerSlot);
     for (const ident of board) placedAt.set(ident, index);
     return {
+      kind: regs ? "recovery" : trainKind(slot.version)!,
       version: slot.version,
       departsAt: slot.departsAt.toISOString(),
       running: slot.running,
@@ -401,14 +433,17 @@ export function forecastTrains(input: ForecastInput): Forecast {
     const slot = upcoming[index]!;
     ticket.state = "scheduled";
     ticket.version = slot.version;
+    ticket.kind = slot.kind;
+    if (slot.kind === "recovery") ticket.note = "RECOVERY 登记恢复班，一班一张；发车条件以实际检查为准";
     ticket.departsAt = slot.departsAt;
-    if (!ticket.unverified && ticket.queueSlot && ticket.queueSlot < slot.version) {
+    if (slot.kind !== "recovery" && !ticket.unverified && ticket.queueSlot && ticket.queueSlot < slot.version) {
       ticket.note = `QUEUE 写的是 ${ticket.queueSlot}，那班已过或排满，顺延`;
     }
   }
   for (const ticket of tickets.values()) {
     if (ticket.state !== "merged") continue;
     const host = tickets.get(input.queue.mergedInto.get(ticket.identifier)!);
+    ticket.kind = host?.kind;
     ticket.version = host?.version ?? null;
     ticket.departsAt = host?.departsAt ?? null;
   }
@@ -457,19 +492,33 @@ export type TrainState = {
 
 /** Reads the train files and runs the forecast; null when there is no release dir. */
 export async function loadTrainState(dir: string, now: Date): Promise<TrainState | null> {
-  const [queueText, allowText, releasesText, trainDirs] = await Promise.all([
+  const [queueText, allowText, releasesText, trainDirs, recoveryText] = await Promise.all([
     readText(path.join(dir, "QUEUE")),
     readText(path.join(dir, "ALLOW_REDLINE")),
     readText(path.join(dir, "RELEASES.md")),
     readTrainDirs(dir),
+    readText(path.join(dir, "RECOVERY")),
   ]);
-  if (queueText === null && releasesText === null) return null;
-  const runs = parseReleasesTable(releasesText ?? "");
+  if (queueText === null && releasesText === null && recoveryText === null && trainDirs.names.size === 0) return null;
+  const recovery = parseRecovery(recoveryText ?? "");
+  // recovery.txt survives removal of a historical registration. Read only small
+  // evidence files, sequentially, without opening potentially large train logs.
+  for (const version of trainDirs.names) {
+    if (!isExtraTrain(version)) continue;
+    const evidence = await readText(path.join(dir, version, "recovery.txt"));
+    if (!evidence?.startsWith("恢复班")) continue;
+    const registered = parseRecovery(evidence.replace(/^恢复班可以发：/, "")).get(version);
+    recovery.set(version, evidence.startsWith("恢复班不发：") ? [] : registered ?? recovery.get(version) ?? []);
+  }
+  const runs = parseReleasesTable(releasesText ?? "").map((run) => ({
+    ...run, kind: recovery.has(run.version) ? "recovery" as const : trainKind(run.version)!,
+  }));
   const queue = parseQueue(queueText ?? "");
   const forecast = forecastTrains({
     now,
     queue,
     allowRedline: parseAllowRedline(allowText ?? ""),
+    recovery,
     runs,
     rollCall: trainDirs.rollCall,
     trainDirs: trainDirs.names,
@@ -511,6 +560,7 @@ export function issueTrainStatus(state: TrainState, identifier: string): IssueTr
     ...base,
     state: "shipped" as const,
     version: run.version,
+    kind: run.kind,
     departsAt: run.departsAt,
     deployedAt: run.deployedAt,
     commit: run.commit,

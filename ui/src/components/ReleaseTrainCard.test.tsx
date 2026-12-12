@@ -80,6 +80,20 @@ describe("ReleaseTrainView", () => {
     expect(markup).toContain("17 UTC 红线专班，一班一张");
   });
 
+  it("labels recovery on the next train, ticket and history without an extra badge", () => {
+    const slot = { ...report.nextTrain!, version: "pc-2026.12.04-04", kind: "recovery" as const, tickets: ["PEN-555"] };
+    const markup = renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}><MemoryRouter>
+      <ReleaseTrainView report={{ ...report, nextTrain: slot, upcoming: [slot],
+        tickets: [ticket("PEN-555", { version: slot.version, kind: "recovery", redline: ["migration"] })],
+        recentTrains: [{ ...report.recentTrains[0]!, version: slot.version, kind: "recovery", tickets: ["PEN-555"] }],
+      }} />
+    </MemoryRouter></QueryClientProvider>);
+    expect(markup.match(/data-testid="release-train-recovery"/g)).toHaveLength(3);
+    expect(markup).not.toContain('data-testid="release-train-extra"');
+    expect(markup).toContain("红线 migration");
+    expect(markup).toContain('href="/issues/PEN-555"');
+  });
+
   it("marks the on-demand extra trains and leaves the fixed ones unmarked (PEN-1881)", () => {
     // pc-2026.12.11-20 / pc-2026.12.10-09 是真跑过的加开班（PEN-473）；-00 / -17 是固定班。
     const extraReport: ReleaseTrainReport = {

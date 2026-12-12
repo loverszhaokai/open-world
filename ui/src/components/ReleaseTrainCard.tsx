@@ -57,7 +57,8 @@ export function sortTickets(tickets: ReleaseTrainTicket[]): ReleaseTrainTicket[]
  * 它和固定班一样走门禁 / 冒烟、一样真上线，但不在时刻表上，所以标出来 —— 不标的话
  * 看板上看不出今天其实多发了几班，运力会被读得比实际紧（PEN-1881）。固定班不标。
  */
-function ExtraTag({ version, className }: { version: string | null; className?: string }) {
+function ExtraTag({ version, kind, className }: { version: string | null; kind?: ReleaseTrainRun["kind"]; className?: string }) {
+  if (kind === "recovery") return <span className={cn("text-muted-foreground", className)} data-testid="release-train-recovery">恢复班</span>;
   if (!version || !isExtraTrain(version)) return null;
   return <span className={cn("text-muted-foreground", className)} data-testid="release-train-extra">加开</span>;
 }
@@ -84,7 +85,7 @@ function NextTrain({ slot, now, maxPerSlot }: { slot: ReleaseTrainSlot; now: Dat
     <div className="rounded-md border border-border p-3" data-testid="release-train-next">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <span className="text-sm font-semibold">
-          下一班 <span className="font-mono">{slot.version}</span> <ExtraTag version={slot.version} />
+          下一班 <span className="font-mono">{slot.version}</span> <ExtraTag kind={slot.kind} version={slot.version} />
         </span>
         <span className="text-xs tabular-nums text-muted-foreground">
           {trainLabel(slot.version)}:00 UTC · {departsInLabel(slot.departsAt, now, slot.running)}
@@ -92,6 +93,7 @@ function NextTrain({ slot, now, maxPerSlot }: { slot: ReleaseTrainSlot; now: Dat
       </div>
       <div className="mt-1 text-sm">
         带：<TicketList identifiers={slot.tickets} empty="空车（没有到点、已审、依赖已满足的单）" />
+        {slot.kind === "recovery" && <span className="ml-2 text-xs text-muted-foreground">登记恢复班，一班一张</span>}
         {slot.redline && <span className="ml-2 text-xs text-amber-700 dark:text-amber-400">红线专班，一班一张</span>}
         {!slot.redline && slot.tickets.length >= maxPerSlot && (
           <span className="ml-2 text-xs text-muted-foreground">已满 {maxPerSlot} 张</span>
@@ -109,7 +111,7 @@ function Upcoming({ slots }: { slots: ReleaseTrainSlot[] }) {
           <span className="w-16 shrink-0 font-mono tabular-nums text-muted-foreground">{trainLabel(slot.version)}</span>
           <TicketList identifiers={slot.tickets} empty="空" />
           {slot.redline && <span className="text-amber-700 dark:text-amber-400">红线</span>}
-          <ExtraTag version={slot.version} />
+          <ExtraTag kind={slot.kind} version={slot.version} />
         </li>
       ))}
     </ol>
@@ -132,7 +134,7 @@ function TicketRow({ ticket }: { ticket: ReleaseTrainTicket }) {
         {STATE_LABEL[ticket.state]}
         {ticket.version && <> <span className="font-mono">{trainLabel(ticket.version)}</span></>}
       </span>
-      <ExtraTag version={ticket.version} />
+      <ExtraTag kind={ticket.kind} version={ticket.version} />
       {ticket.redline.length > 0 && <span className="text-muted-foreground">红线 {ticket.redline.join("/")}</span>}
       {ticket.note && <span className="text-muted-foreground">{ticket.note}</span>}
     </li>
@@ -144,7 +146,7 @@ function RecentRun({ run }: { run: ReleaseTrainRun }) {
   return (
     <li className="text-xs" data-testid="release-train-run">
       <span className="mr-2 font-mono tabular-nums text-muted-foreground">{trainLabel(run.version)}</span>
-      <ExtraTag version={run.version} className="mr-1" />
+      <ExtraTag kind={run.kind} version={run.version} className="mr-1" />
       <span className={cn("mr-1 font-medium", run.outcome !== "shipped" && "text-amber-700 dark:text-amber-400")}>
         {label}
       </span>

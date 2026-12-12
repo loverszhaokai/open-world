@@ -22,7 +22,8 @@ const WAITING_LABEL: Partial<Record<ReleaseTrainIssueStatus["state"], string>> =
 };
 
 /** 加开班（PEN-473）标一下：固定班一看班次名就知道，加开班不在时刻表上（PEN-1881）。 */
-function trainName(version: string): string {
+function trainName(version: string, kind?: ReleaseTrainIssueStatus["kind"]): string {
+  if (kind === "recovery") return `${version}（恢复班）`;
   return isExtraTrain(version) ? `${version}（加开班）` : version;
 }
 
@@ -31,12 +32,12 @@ export function issueTrainHeadline(status: ReleaseTrainIssueStatus, now: Date): 
   switch (status.state) {
     case "shipped":
       return status.version
-        ? `已上线：${trainName(status.version)}（${utcLabel(status.deployedAt ?? status.departsAt!)}）`
+        ? `已上线：${trainName(status.version, status.kind)}（${utcLabel(status.deployedAt ?? status.departsAt!)}）`
         : "已上线";
     case "scheduled":
     case "merged":
       return status.version && status.departsAt
-        ? `预计上 ${trainName(status.version)}（${utcLabel(status.departsAt)}，${departsInLabel(status.departsAt, now)}）`
+        ? `预计上 ${trainName(status.version, status.kind)}（${utcLabel(status.departsAt)}，${departsInLabel(status.departsAt, now)}）`
         : "并入的单还没排上";
     case "none":
       return null;

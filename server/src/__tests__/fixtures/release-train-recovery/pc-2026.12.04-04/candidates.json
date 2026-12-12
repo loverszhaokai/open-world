@@ -1,0 +1,10 @@
+[
+  {
+    "issue": "PEN-555",
+    "head": "a912559a22",
+    "eligible": true,
+    "source": "named",
+    "inBase": false,
+    "declaredRedlineHits": []
+  }
+]
