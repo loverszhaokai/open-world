@@ -121,6 +121,18 @@ export interface IssueAncestor {
   goal: IssueAncestorGoal | null;
 }
 
+/**
+ * The task a merged task was folded into. Resolved only when the reader may read
+ * the target: an unreadable target leaves `mergedInto` null, so the banner never
+ * names a task the reader may not see, even though the merge still happened.
+ */
+export interface IssueMergeTarget {
+  id: string;
+  identifier: string | null;
+  title: string;
+  status: string;
+}
+
 export interface IssueLabel {
   id: string;
   companyId: string;
@@ -897,6 +909,12 @@ export interface Issue {
   projectWorkspaceId: string | null;
   goalId: string | null;
   parentId: string | null;
+  /**
+   * Detail responses only: the task this one was merged into, or null. Derived
+   * from the merge's own system comment plus a still-matching `parentId`, so
+   * reparenting a merged task elsewhere retires the banner on its own.
+   */
+  mergedInto?: IssueMergeTarget | null;
   /** Present on current API responses; optional for compatibility with older plugin payloads. */
   visibility?: IssueVisibility;
   privacyRootIssueId?: string | null;
@@ -1229,6 +1247,19 @@ export interface IssueCommentMetadata {
     maxAttempts: number;
     reason: string;
     assigneeAgentId: string | null;
+  };
+  /**
+   * Written on the two system comments a merge leaves behind (PEN-1859), and
+   * read back to resolve the source's "merged into" banner. Structural, not
+   * display: it is what distinguishes a merged task from an ordinary cancelled
+   * subtask.
+   */
+  merge?: {
+    kind: "merged_into";
+    /** Which end of the merge this comment sits on. */
+    side: "source" | "target";
+    sourceIssueId: string;
+    targetIssueId: string;
   };
   sections: IssueCommentMetadataSection[];
 }

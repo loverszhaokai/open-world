@@ -101,6 +101,8 @@ import {
   createIssueLabelSchema,
   createAcceptedPlanDecompositionSchema,
   checkoutIssueSchema,
+  mergeIssueIntoSchema,
+  type MergeIssueInto,
   createDocumentAnnotationCommentSchema,
   createDocumentAnnotationThreadSchema,
   createChildIssueSchema,
@@ -137,6 +139,7 @@ import {
   isMarkdownAttachmentContent,
   isUuidLike,
   type IssueCreationSource,
+  type IssueMergeTarget,
   normalizeIssueIdentifier as normalizeIssueReferenceIdentifier,
   type CompactIssue,
   type CompanySearchExtractQuery,
@@ -162,6 +165,7 @@ import {
   type IssueReviewPolicy,
   type IssueThreadInteractionCanonicalResolverPolicy,
   type IssueComment,
+  type IssueCommentMetadata,
   type IssueCommentPresentation,
   type IssueQueuedCommentQueue,
   type IssueWatchdogDiscoveryKind,
@@ -321,6 +325,7 @@ import {
   ISSUE_WAKE_DIAGNOSTICS_LOOKBACK_DAYS,
   ISSUE_WAKE_DIAGNOSTICS_MAX_ACTIVITY_RECORDS,
   ISSUE_WAKE_DIAGNOSTICS_MAX_WAKE_REQUESTS,
+  issueMarkdownLink,
   readAcceptedPlanConfirmationTarget,
   type IssuePostCommitAction,
 } from "../services/issues.js";
@@ -3901,6 +3906,51 @@ export function issueRoutes(
       },
       run: { id: run.id, agentId: run.agentId },
       agent,
+    };
+  }
+
+  /**
+   * The task this one was merged into, for the "merged into" banner on the
+   * source.
+   *
+   * The merge's own system comment carries the structural record
+   * (`metadata.merge`, written by POST /issues/:id/merge-into), and it counts
+   * only while `parentId` still names that same target. That pairing is what
+   * separates a merged task from an ordinary cancelled subtask without a column
+   * of its own: an ordinary cancelled subtask has no such comment, and moving a
+   * merged task to a different parent retires the banner instead of leaving a
+   * stale claim about where the work went.
+   *
+   * An unreadable or cross-company target resolves to null: the merge still
+   * happened, but it names no task the reader may not see.
+   */
+  async function resolveVisibleIssueMergeTarget(
+    req: Request,
+    issue: { id: string; companyId: string; parentId?: string | null },
+  ): Promise<IssueMergeTarget | null> {
+    if (!issue.parentId) return null;
+    const [mergeRecord] = await db
+      .select({ id: issueComments.id })
+      .from(issueComments)
+      .where(
+        and(
+          eq(issueComments.issueId, issue.id),
+          eq(issueComments.companyId, issue.companyId),
+          isNull(issueComments.deletedAt),
+          sql`${issueComments.metadata} -> 'merge' ->> 'side' = 'source'`,
+          sql`${issueComments.metadata} -> 'merge' ->> 'targetIssueId' = ${issue.parentId}`,
+        ),
+      )
+      .limit(1);
+    if (!mergeRecord) return null;
+    const target = await svc.getById(issue.parentId);
+    if (!target || target.companyId !== issue.companyId) return null;
+    if (!(await decideIssueAccess(req, target, "issue:read")).allowed) return null;
+    return {
+      id: target.id,
+      identifier: target.identifier,
+      title: target.title,
+      status: target.status,
     };
   }
 
@@ -9563,6 +9613,7 @@ export function issueRoutes(
       currentExecutionWorkspace,
       workProducts,
       createdFrom,
+      mergedInto,
     ] = await Promise.all([
       timing.time("project_goal", () => resolveIssueProjectAndGoal(issue)),
       timing.time("ancestors", () => svc.getAncestors(issue.id)),
@@ -9586,6 +9637,7 @@ export function issueRoutes(
         : Promise.resolve(null)),
       timing.time("work_products", () => workProductsSvc.listForIssue(issue.id)),
       timing.time("created_from", () => resolveVisibleIssueCreationSource(req, issue)),
+      timing.time("merged_into", () => resolveVisibleIssueMergeTarget(req, issue)),
     ]);
     const [recoveryActionsByRelationIssue, revalidatedActiveRecoveryAction, mentionedProjects] = await Promise.all([
       timing.time("relation_recovery", () => relationRecoveryActionMap(recoveryActionsSvc, issue.companyId, relations)),
@@ -9636,6 +9688,7 @@ export function issueRoutes(
       workProducts,
       externalChannelBinding,
       createdFrom,
+      mergedInto,
     });
   });
 
@@ -14236,6 +14289,340 @@ export function issueRoutes(
     )).limit(1);
     if (active) throw conflict("An agent currently owns execution. Wait for it to finish, or manage execution in Paperclip.", { code: "MCP_ACTIVE_EXECUTION" });
   }
+
+  /**
+   * Walks up from `issueId` on the given executor and reports whether
+   * `ancestorId` is on the chain. The visit bound mirrors `svc.getAncestors`: a
+   * cycle already in the data must not spin this loop forever.
+   *
+   * Callers pass `db` to reject a request before it changes anything, and the
+   * transaction to re-check the same question once the rows are locked.
+   */
+  async function isIssueAncestorOn(
+    tx: Parameters<typeof svc.update>[2],
+    companyId: string,
+    issueId: string,
+    ancestorId: string,
+  ) {
+    const MAX_PARENT_HOPS = 100;
+    const visited = new Set<string>([issueId]);
+    let cursor: string | null = await tx
+      .select({ parentId: issueRows.parentId })
+      .from(issueRows)
+      .where(and(eq(issueRows.id, issueId), eq(issueRows.companyId, companyId)))
+      .then((rows: Array<{ parentId: string | null }>) => rows[0]?.parentId ?? null);
+    while (cursor && !visited.has(cursor) && visited.size <= MAX_PARENT_HOPS) {
+      if (cursor === ancestorId) return true;
+      visited.add(cursor);
+      cursor = await tx
+        .select({ parentId: issueRows.parentId })
+        .from(issueRows)
+        .where(and(eq(issueRows.id, cursor), eq(issueRows.companyId, companyId)))
+        .then((rows: Array<{ parentId: string | null }>) => rows[0]?.parentId ?? null);
+    }
+    return false;
+  }
+
+  /**
+   * Folds one task into another: the source is reparented under the target and
+   * cancelled, and both tasks get a comment linking to the other.
+   *
+   * This is one endpoint rather than three client calls on purpose. The merge is
+   * the only record that work moved: a client that reparented, then failed to
+   * comment, would leave a cancelled task whose new home is guesswork — which is
+   * exactly the state the board was in before this existed (PEN-1859).
+   */
+  router.post(
+    "/issues/:id/merge-into",
+    validate(mergeIssueIntoSchema),
+    async (req, res) => {
+      const sourceId = req.params.id as string;
+      const { targetIssueId, cancelSource, note } = req.body as MergeIssueInto;
+
+      const source = await getAccessibleResource(
+        req,
+        res,
+        svc.getById(sourceId),
+        "Issue not found",
+      );
+      if (!source) return;
+      if (!(await assertIssueReadAllowed(req, res, source))) return;
+      // Same bar as `PATCH /issues/:id`, deliberately: a merge is a reparent, a
+      // cancel and two comments, and an agent that may do those three to an
+      // idle task it can see must not be pushed back onto doing them one at a
+      // time, which is how the half-merged state this endpoint removes gets
+      // recreated. The grant adds no reach the PATCH route does not already
+      // give; it only keeps the atomic path from being the narrower one.
+      if (
+        !(await assertAgentIssueMutationAllowed(req, res, source, {
+          allowVisibleIssueWrite: true,
+        }))
+      )
+        return;
+
+      // The target is resolved inside the source's company. A task in another
+      // company reads as "not found" here, the same as any unreadable task: the
+      // caller learns nothing about what exists outside its own company.
+      const target = await svc.getById(targetIssueId);
+      if (
+        !target ||
+        target.companyId !== source.companyId ||
+        !(await decideIssueAccess(req, target, "issue:read")).allowed
+      ) {
+        res.status(404).json({ error: "Merge target task not found" });
+        return;
+      }
+      if (target.id === source.id) {
+        throw unprocessable("A task cannot be merged into itself", {
+          code: "issue_merge_target_self",
+        });
+      }
+      if (source.conversationAgentId) {
+        throw unprocessable(
+          "Conversation identity is fixed; a chat cannot be merged into a task",
+          { code: "issue_merge_source_conversation" },
+        );
+      }
+      if (target.conversationAgentId) {
+        throw unprocessable(
+          "Conversations cannot have new subtasks; merge into a task instead",
+          { code: "issue_merge_target_conversation" },
+        );
+      }
+
+      // Rejected before anything is stopped or written. The transaction below
+      // asks this again under the row locks, but that answer arrives after the
+      // source's run has already been cancelled, and a merge that is refused
+      // must leave the run alone.
+      if (
+        await isIssueAncestorOn(db, source.companyId, target.id, source.id)
+      ) {
+        throw unprocessable(
+          "A task cannot be merged into one of its own subtasks",
+          { code: "issue_merge_target_descendant" },
+        );
+      }
+
+      const actor = getActorInfo(req);
+      const willCancelSource =
+        cancelSource && !isClosedIssueStatus(source.status);
+
+      // Stop live execution before the merge lands, by the same path a
+      // terminalizing PATCH uses. A run that keeps writing to a task that has
+      // already moved its work elsewhere produces output nobody will read.
+      let interruptedRunId: string | null = null;
+      const issueMutationStopId = randomUUID();
+      if (
+        req.actor.source !== "mcp_oauth" &&
+        willCancelSource &&
+        source.assigneeAgentId
+      ) {
+        const goalStopAction = await stopRunnerGoalForOwnershipChange({
+          companyId: source.companyId,
+          issueId: source.id,
+          agentId: source.assigneeAgentId,
+        });
+        const runToStop = goalStopAction
+          ? await resolveActiveIssueRun(source)
+          : null;
+        if (goalStopAction && runToStop) {
+          const cancelled = await heartbeat.cancelRun(
+            runToStop.id,
+            "Cancelled before the task was merged into another task",
+            {
+              errorCode: "issue_terminalized",
+              resultJson: {
+                terminalizationStopConfirmed: true,
+                issueMutationStopId,
+              },
+              eventMessage: "run cancelled before issue merge",
+              eventPayload: { issueId: source.id, targetIssueId: target.id },
+            },
+          );
+          if (!cancelled || cancelled.status !== "cancelled") {
+            throw conflict(
+              "The active agent run could not be stopped before merging the task",
+              {
+                code: "runner_goal_terminalization_stop_unconfirmed",
+                runId: runToStop.id,
+              },
+            );
+          }
+          interruptedRunId = cancelled.id;
+        }
+      }
+
+      const sourceLink = issueMarkdownLink(source);
+      const targetLink = issueMarkdownLink(target);
+      const trimmedNote = note?.trim() ? note.trim() : null;
+      // Do not copy titles between threads with different audiences. Private
+      // source links are also suppressed below, using the post-update row.
+      const sourceCommentBody = trimmedNote
+        ? `Merged into ${targetLink}.\n\n${trimmedNote}`
+        : `Merged into ${targetLink}.`;
+      // The target's comment stays server-composed. Becoming a parent needs only
+      // read on the target (same bar as `PATCH { parentId }`), so a caller that
+      // cannot comment on the target must not reach its thread with free text.
+      const targetCommentBody = `Merged from ${sourceLink}.`;
+
+      // The merge record rides on the two comments rather than a column on the
+      // task. `metadata.merge` is the fact the banner reads; the `issue_link`
+      // section is the same fact rendered, so the comment is useful to a reader
+      // who only sees the thread. Ids and identifiers only, for the reason
+      // above: the row carries no title for the renderer to show.
+      const mergeCommentMetadata = (
+        side: "source" | "target",
+        linked: { id: string; identifier: string | null } | null,
+      ): IssueCommentMetadata => ({
+        version: 1,
+        merge: {
+          kind: "merged_into",
+          side,
+          sourceIssueId: source.id,
+          targetIssueId: target.id,
+        },
+        sections: linked ? [
+          {
+            rows: [
+              {
+                type: "issue_link",
+                label: side === "source" ? "Merged into" : "Merged from",
+                issueId: linked.id,
+                identifier: linked.identifier,
+              },
+            ],
+          },
+        ] : [{ rows: [{ type: "text", text: "Merged from a private task." }] }],
+      });
+
+      const postCommitIssueActions: IssuePostCommitAction[] = [];
+      const merged = await db.transaction(async (tx) => {
+        // Both ends of the merge are locked, lowest id first, so two merges
+        // that mirror each other (A into B while B is merged into A) queue
+        // instead of interleaving: the second one re-walks the chain after the
+        // first has landed and is refused as a descendant merge. Locking one
+        // row each, in opposite orders, met as a deadlock instead — a cycle
+        // still could not land, but one caller got Postgres's abort rather than
+        // an answer.
+        //
+        // This covers the two tasks being merged, and no more: the chain above
+        // the target is read unlocked, so a concurrent reparent of some third
+        // task on that chain can still slip between this walk and the write.
+        // `PATCH { parentId }` does not check for cycles at all, so that
+        // remaining race is the one the rest of the parent graph already lives
+        // with and not something this endpoint introduces.
+        for (const lockId of [source.id, target.id].sort()) {
+          if (!(await svc.getByIdForUpdate(lockId, tx))) {
+            throw notFound("Issue not found");
+          }
+        }
+        if (
+          await isIssueAncestorOn(
+            tx,
+            source.companyId,
+            target.id,
+            source.id,
+          )
+        ) {
+          throw unprocessable(
+            "A task cannot be merged into one of its own subtasks",
+            { code: "issue_merge_target_descendant" },
+          );
+        }
+        const updated = await svc.update(
+          source.id,
+          {
+            parentId: target.id,
+            ...(willCancelSource ? { status: "cancelled" as const } : {}),
+            companyGuard: source.companyId,
+            workspaceSelectionActor: req.actor,
+            actorAgentId: actor.agentId ?? null,
+            actorRunId: actor.agentId ? actor.runId : null,
+            actorRunStopId:
+              actor.agentId && interruptedRunId === actor.runId
+                ? issueMutationStopId
+                : null,
+            actorUserId: actor.actorType === "user" ? actor.actorId : null,
+          },
+          tx,
+          undefined,
+          postCommitIssueActions,
+        );
+        if (!updated) throw notFound("Issue not found");
+        // A private source can have a narrower audience even when the target
+        // is private too. Persist a neutral notice for all target readers;
+        // authorized readers still reach the source through its subtask edge.
+        const sourceProject = updated.projectId
+          ? await tx.select({ visibility: projects.visibility }).from(projects)
+            .where(eq(projects.id, updated.projectId)).limit(1)
+          : [];
+        const hideSourceLink = updated.visibility === "private"
+          || Boolean(updated.privacyRootIssueId)
+          || sourceProject[0]?.visibility === "private";
+
+        // System comments, not actor comments: the merge is a structural record
+        // on both tasks, and it must not wake either assignee as a new request.
+        await svc.addComment(
+          source.id,
+          sourceCommentBody,
+          {},
+          {
+            authorType: "system",
+            presentation: { kind: "system_notice", tone: "neutral", detailsDefaultOpen: false },
+            metadata: mergeCommentMetadata("source", target),
+          },
+          tx,
+        );
+        await svc.addComment(
+          target.id,
+          hideSourceLink ? "Merged from a private task." : targetCommentBody,
+          {},
+          {
+            authorType: "system",
+            presentation: { kind: "system_notice", tone: "neutral", detailsDefaultOpen: false },
+            metadata: mergeCommentMetadata("target", hideSourceLink ? null : source),
+          },
+          tx,
+        );
+        await tx
+          .update(issueRows)
+          .set({ updatedAt: new Date() })
+          .where(eq(issueRows.id, target.id));
+        return updated;
+      });
+      await flushIssuePostCommitActions(postCommitIssueActions);
+
+      await logActivity(db, {
+        companyId: source.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        agentId: actor.agentId,
+        runId: actor.runId,
+        agentApiKeyId: actor.agentApiKeyId,
+        action: "issue.merged_into",
+        entityType: "issue",
+        entityId: source.id,
+        details: {
+          identifier: source.identifier,
+          targetIssueId: target.id,
+          targetIdentifier: target.identifier,
+          cancelledSource: willCancelSource,
+          ...(interruptedRunId ? { interruptedRunId } : {}),
+          ...(trimmedNote ? { note: trimmedNote } : {}),
+        },
+      });
+
+      res.json({
+        issue: merged,
+        target: {
+          id: target.id,
+          identifier: target.identifier,
+          title: target.title,
+          status: target.status,
+        },
+      });
+    },
+  );
 
   router.patch(
     "/issues/:id",

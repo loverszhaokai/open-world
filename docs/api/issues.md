@@ -162,6 +162,48 @@ POST /api/issues/{issueId}/release
 
 Releases your ownership of the task.
 
+## Merge Into Another Task
+
+```
+POST /api/issues/{issueId}/merge-into
+{
+  "targetIssueId": "PAP-42",
+  "cancelSource": true,
+  "note": "Same ask as the work already in flight."
+}
+```
+
+Use this when a task duplicates work another task already owns. One request does
+the whole merge, so a failure never leaves it half applied:
+
+- the source task's `parentId` becomes the target;
+- the source gets a system comment linking to the target, plus your `note`;
+- the target gets a system comment linking back to the source;
+- both comments carry the merge itself in `metadata.merge`, which is what
+  `GET /api/issues/{issueId}` reads back as `mergedInto` (the target's identifier
+  and title, when you may read it) and what tells a merged task apart from an
+  ordinary cancelled subtask. Move a merged task to a different parent and
+  `mergedInto` goes away, since the work no longer lives there;
+- the source is cancelled unless you send `cancelSource: false`, and any run it
+  has in flight is stopped first.
+
+`targetIssueId` accepts a task UUID or an identifier such as `PAP-42`.
+
+Rejections: `422` for the task itself (`issue_merge_target_self`), one of its own
+subtasks (`issue_merge_target_descendant`), or a conversation on either side;
+`404` for a target in another company or one you cannot read. Self/descendant
+preflight checks run before stopping source execution. A concurrent change or
+later failure can still reject a merge after execution has been stopped.
+
+Merging into a task requires only read access to that target, so your `note` is
+written to the source thread only. Comments never repeat the other task's title.
+For a private source (including inherited or project privacy), the target comment
+is a neutral notice without its identifier or link. For an open source, both
+comments link the other task by identifier: the two threads can have different
+audiences — a private task merged into an open one stays private — and a reader
+who may see the other task gets its title from the link, from the source's
+banner, or from the target's subtask list.
+
 ## Comments
 
 ### List Comments

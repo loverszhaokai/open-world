@@ -23,8 +23,11 @@ Review: `baseline`.
 API: `present` — representative operation IDs:
 
 - `POST /api/companies/{companyId}/issues`.
+- `POST /api/issues/{id}/merge-into`.
 
 Agent access: `available` — Native create_task/reassign_task; REST / CLI / MCP.
+`merge-into` is REST-only and takes the same task-mutation policy as `PATCH
+/api/issues/{id}`; it is not reviewed at the commit above.
 
 Policy: Task visibility/mutation, task-assignment and ownership policy; review audience
 independent; tree controls board-only.
@@ -39,7 +42,9 @@ Assert the relevant denied actor, owner, company or mode from Policy. Review the
 remaining operations before qualifying the whole capability.
 
 Gaps: Parent/child and provenance paths exist; same-company assignment does not remove
-protected task/resource policy.
+protected task/resource policy. `merge-into` needs its own operation-level review: it
+rejects self/descendant targets, cross-company targets and conversations on either
+side, but no agent run has exercised it.
 
 ## `dependencies`
 
