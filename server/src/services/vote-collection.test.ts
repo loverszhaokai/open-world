@@ -193,8 +193,23 @@ describe("decideVoteCollection", () => {
       expect(convenerWakeFailed({ exists: true, status: "queued" })).toBe(false);
       expect(convenerWakeFailed({ exists: true, status: "claimed" })).toBe(false);
       expect(convenerWakeFailed({ exists: true, status: "completed" })).toBe(false);
+      expect(convenerWakeFailed({ exists: true, status: "coalesced" })).toBe(false);
       expect(convenerWakeFailed({ exists: true, status: "cancelled" })).toBe(true);
       expect(convenerWakeFailed({ exists: false, status: null })).toBe(true);
+    });
+
+    it("waits after a coalesced wake but still escalates an unclicked card at the deadline", () => {
+      const summaryPostedAt = "2026-12-12T00:00:00.000Z";
+      const observation = observe({
+        record: record({ summaryPostedAt }),
+        convenerWake: { exists: true, status: "coalesced" },
+        now: new Date(Date.parse(summaryPostedAt) + DEFAULT_VOTE_COLLECTION_CLICK_DEADLINE_MS - 1),
+      });
+      expect(decideVoteCollection(observation)).toEqual({ kind: "wait", reason: "click_deadline_pending" });
+      expect(decideVoteCollection({
+        ...observation,
+        now: new Date(Date.parse(summaryPostedAt) + DEFAULT_VOTE_COLLECTION_CLICK_DEADLINE_MS),
+      })).toEqual({ kind: "escalate_unclicked", waitedMs: DEFAULT_VOTE_COLLECTION_CLICK_DEADLINE_MS });
     });
 
     // The summary is the step that actually moves the convening along, so a

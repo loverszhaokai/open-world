@@ -169,7 +169,7 @@ const MAX_CONCLUSION_LENGTH = 120;
 const MAX_RATIONALE_LINES = 3;
 
 /** Wake statuses that still count as a delivered or in-flight convener wake. */
-const LIVE_WAKE_STATUSES = new Set(["queued", "deferred_issue_execution", "claimed", "completed"]);
+const LIVE_WAKE_STATUSES = new Set(["queued", "deferred_issue_execution", "claimed", "completed", "coalesced"]);
 
 function normalizeConclusion(value: string): string {
   return value
