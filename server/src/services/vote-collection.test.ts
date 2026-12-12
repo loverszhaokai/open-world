@@ -1,0 +1,403 @@
+import { describe, expect, it } from "vitest";
+import {
+  DEFAULT_VOTE_COLLECTION_CLICK_DEADLINE_MS,
+  VOTE_COLLECTION_DECISION_KINDS,
+  VOTE_COLLECTION_RECORD_SCHEMA,
+  convenerWakeFailed,
+  decideVoteCollection,
+  extractVoteConclusion,
+  parseVoteCollectionRecord,
+  serializeVoteCollectionRecord,
+  type VoteCollectionObservation,
+  type VoteCollectionRecord,
+  type VoteObservation,
+} from "./vote-collection.js";
+
+const CARD_ISSUE = "11111111-1111-4111-8111-111111111111";
+const CONVENER_ISSUE = "22222222-2222-4222-8222-222222222222";
+const VOTE_A = "33333333-3333-4333-8333-333333333333";
+const VOTE_B = "44444444-4444-4444-8444-444444444444";
+const CARD_INTERACTION = "55555555-5555-4555-8555-555555555555";
+const CONVENER_AGENT = "66666666-6666-4666-8666-666666666666";
+const APPROVER_AGENT = "77777777-7777-4777-8777-777777777777";
+
+function record(overrides: Partial<VoteCollectionRecord> = {}): VoteCollectionRecord {
+  return {
+    schema: VOTE_COLLECTION_RECORD_SCHEMA,
+    cardIssueId: CARD_ISSUE,
+    cardInteractionId: CARD_INTERACTION,
+    convenerIssueId: CONVENER_ISSUE,
+    convenerAgentId: CONVENER_AGENT,
+    voteIssueIds: [VOTE_A, VOTE_B],
+    approverAgentId: APPROVER_AGENT,
+    escalationAgentIds: [CONVENER_AGENT, APPROVER_AGENT],
+    ...overrides,
+  };
+}
+
+function vote(issueId: string, conclusion: string | null, overrides: Partial<VoteObservation> = {}): VoteObservation {
+  return {
+    issueId,
+    identifier: issueId === VOTE_A ? "PEN-1802" : "PEN-1803",
+    status: "done",
+    latestBody: conclusion === null ? null : `票：${conclusion}\n理由：对齐口径。`,
+    ...overrides,
+  };
+}
+
+function observe(overrides: Partial<VoteCollectionObservation> = {}): VoteCollectionObservation {
+  return {
+    record: record(),
+    votes: [vote(VOTE_A, "A"), vote(VOTE_B, "A")],
+    cardStatus: "pending",
+    existingBlockerIssueIds: [VOTE_A, VOTE_B],
+    convenerWake: { exists: true, status: "completed" },
+    now: new Date("2026-12-12T00:00:00.000Z"),
+    ...overrides,
+  };
+}
+
+describe("decideVoteCollection", () => {
+  it("records the 票单 → 召集单 blocker edges while a vote can still land", () => {
+    const decision = decideVoteCollection(
+      observe({
+        existingBlockerIssueIds: [],
+        votes: [vote(VOTE_A, "A"), vote(VOTE_B, null, { status: "in_progress" })],
+      }),
+    );
+    expect(decision).toEqual({ kind: "link_blockers", blockerIssueIds: [VOTE_A, VOTE_B] });
+  });
+
+  it("waits on the blocker graph while a vote is outstanding", () => {
+    const decision = decideVoteCollection(
+      observe({ votes: [vote(VOTE_A, "A"), vote(VOTE_B, null, { status: "in_progress" })] }),
+    );
+    expect(decision).toEqual({ kind: "wait", reason: "votes_outstanding" });
+  });
+
+  it("summarizes agreeing votes back onto the card's task without resolving the card", () => {
+    const decision = decideVoteCollection(observe());
+    expect(decision.kind).toBe("post_summary");
+    if (decision.kind !== "post_summary") throw new Error("expected post_summary");
+    expect(decision.conclusion).toBe("A");
+    expect(decision.conclusions.map((entry) => entry.identifier)).toEqual(["PEN-1802", "PEN-1803"]);
+    expect(decision.conclusions[0]!.rationale).toEqual(["理由：对齐口径。"]);
+  });
+
+  it("treats differently written but equivalent conclusions as agreement", () => {
+    const decision = decideVoteCollection(
+      observe({
+        votes: [
+          vote(VOTE_A, "A"),
+          { ...vote(VOTE_B, null), latestBody: "vote: a.\n同意。" },
+        ],
+      }),
+    );
+    expect(decision.kind).toBe("post_summary");
+  });
+
+  // PEN-1856 hard constraint: two matching votes are never a release, so no
+  // decision may resolve the card. Freezing the kind list keeps a later change
+  // from quietly adding one.
+  it("exposes no decision that can resolve the card", () => {
+    expect([...VOTE_COLLECTION_DECISION_KINDS]).toEqual([
+      "link_blockers",
+      "wait",
+      "escalate_votes_unusable",
+      "halt_for_human",
+      "post_summary",
+      "escalate_wake_failure",
+      "escalate_unclicked",
+      "settled",
+    ]);
+    for (const kind of VOTE_COLLECTION_DECISION_KINDS) {
+      expect(kind).not.toMatch(/resolve|accept|answer|approve|click_card|release/);
+    }
+  });
+
+  describe("票不一致", () => {
+    it("halts once and leaves the decision to the human", () => {
+      const decision = decideVoteCollection(
+        observe({ votes: [vote(VOTE_A, "A"), vote(VOTE_B, "B")] }),
+      );
+      expect(decision.kind).toBe("halt_for_human");
+      if (decision.kind !== "halt_for_human") throw new Error("expected halt_for_human");
+      expect(decision.conclusions.map((entry) => entry.conclusion)).toEqual(["A", "B"]);
+    });
+
+    it("never escalates a halted convening for a click, however long the card sits", () => {
+      const decision = decideVoteCollection(
+        observe({
+          record: record({
+            haltedForHumanAt: "2026-12-11T00:00:00.000Z",
+            summaryPostedAt: "2026-12-11T00:00:00.000Z",
+          }),
+          votes: [vote(VOTE_A, "A"), vote(VOTE_B, "B")],
+          now: new Date("2026-12-12T00:00:00.000Z"),
+        }),
+      );
+      expect(decision).toEqual({
+        kind: "settled",
+        reason: "halted_for_human",
+        cardStatus: "pending",
+      });
+    });
+
+    it("still reports a lost convener wake on a split vote", () => {
+      const decision = decideVoteCollection(
+        observe({
+          record: record({ haltedForHumanAt: "2026-12-11T00:00:00.000Z" }),
+          votes: [vote(VOTE_A, "A"), vote(VOTE_B, "B")],
+          convenerWake: { exists: false, status: null },
+        }),
+      );
+      expect(decision).toEqual({ kind: "escalate_wake_failure", wakeStatus: null });
+    });
+  });
+
+  describe("唤醒失败", () => {
+    it("escalates when the votes landed but no convener wake was ever requested", () => {
+      const decision = decideVoteCollection(
+        observe({
+          record: record({ summaryPostedAt: "2026-12-12T00:00:00.000Z" }),
+          convenerWake: { exists: false, status: null },
+        }),
+      );
+      expect(decision).toEqual({ kind: "escalate_wake_failure", wakeStatus: null });
+    });
+
+    it("escalates when the convener wake failed", () => {
+      const decision = decideVoteCollection(
+        observe({
+          record: record({ summaryPostedAt: "2026-12-12T00:00:00.000Z" }),
+          convenerWake: { exists: true, status: "failed" },
+        }),
+      );
+      expect(decision).toEqual({ kind: "escalate_wake_failure", wakeStatus: "failed" });
+    });
+
+    it("escalates a lost wake only once", () => {
+      const decision = decideVoteCollection(
+        observe({
+          record: record({
+            summaryPostedAt: "2026-12-12T00:00:00.000Z",
+            wakeFailureEscalatedAt: "2026-12-12T00:00:01.000Z",
+          }),
+          convenerWake: { exists: true, status: "failed" },
+        }),
+      );
+      expect(decision).toEqual({ kind: "wait", reason: "click_deadline_pending" });
+    });
+
+    it("counts an in-flight wake as delivered", () => {
+      expect(convenerWakeFailed({ exists: true, status: "queued" })).toBe(false);
+      expect(convenerWakeFailed({ exists: true, status: "claimed" })).toBe(false);
+      expect(convenerWakeFailed({ exists: true, status: "completed" })).toBe(false);
+      expect(convenerWakeFailed({ exists: true, status: "cancelled" })).toBe(true);
+      expect(convenerWakeFailed({ exists: false, status: null })).toBe(true);
+    });
+
+    // The summary is the step that actually moves the convening along, so a
+    // lost wake must not pre-empt it.
+    it("posts the summary before reporting the lost wake", () => {
+      const decision = decideVoteCollection(
+        observe({ convenerWake: { exists: false, status: null } }),
+      );
+      expect(decision.kind).toBe("post_summary");
+    });
+  });
+
+  describe("30 分钟未点卡", () => {
+    const summaryPostedAt = "2026-12-12T00:00:00.000Z";
+
+    it("holds until the deadline passes", () => {
+      const decision = decideVoteCollection(
+        observe({
+          record: record({ summaryPostedAt }),
+          now: new Date(Date.parse(summaryPostedAt) + DEFAULT_VOTE_COLLECTION_CLICK_DEADLINE_MS - 1),
+        }),
+      );
+      expect(decision).toEqual({ kind: "wait", reason: "click_deadline_pending" });
+    });
+
+    it("escalates once the card has sat unclicked for 30 minutes", () => {
+      const decision = decideVoteCollection(
+        observe({
+          record: record({ summaryPostedAt }),
+          now: new Date(Date.parse(summaryPostedAt) + DEFAULT_VOTE_COLLECTION_CLICK_DEADLINE_MS),
+        }),
+      );
+      expect(decision).toEqual({
+        kind: "escalate_unclicked",
+        waitedMs: DEFAULT_VOTE_COLLECTION_CLICK_DEADLINE_MS,
+      });
+    });
+
+    it("escalates an unclicked card only once", () => {
+      const decision = decideVoteCollection(
+        observe({
+          record: record({
+            summaryPostedAt,
+            unclickedEscalatedAt: "2026-12-12T00:30:00.000Z",
+          }),
+          now: new Date("2026-12-12T20:00:00.000Z"),
+        }),
+      );
+      expect(decision).toEqual({ kind: "wait", reason: "click_deadline_pending" });
+    });
+
+    it("honours a configured deadline", () => {
+      const decision = decideVoteCollection(
+        observe({
+          record: record({ summaryPostedAt, clickDeadlineMs: 60_000 }),
+          now: new Date(Date.parse(summaryPostedAt) + 60_000),
+        }),
+      );
+      expect(decision.kind).toBe("escalate_unclicked");
+    });
+
+    it("stops as soon as the card leaves pending", () => {
+      const decision = decideVoteCollection(
+        observe({
+          record: record({ summaryPostedAt }),
+          cardStatus: "accepted",
+          now: new Date("2026-12-13T00:00:00.000Z"),
+        }),
+      );
+      expect(decision).toEqual({
+        kind: "settled",
+        reason: "card_not_pending",
+        cardStatus: "accepted",
+      });
+    });
+  });
+
+  describe("unusable votes", () => {
+    it("escalates rather than guessing when a conclusion cannot be read", () => {
+      const decision = decideVoteCollection(
+        observe({
+          votes: [
+            vote(VOTE_A, "A"),
+            { ...vote(VOTE_B, null), latestBody: "我觉得 A 更好，但也看 B。" },
+          ],
+        }),
+      );
+      expect(decision).toEqual({
+        kind: "escalate_votes_unusable",
+        problems: [{ issueId: VOTE_B, identifier: "PEN-1803", reason: "conclusion_unreadable" }],
+      });
+    });
+
+    it("escalates a cancelled vote task instead of waiting forever", () => {
+      const decision = decideVoteCollection(
+        observe({
+          votes: [vote(VOTE_A, "A"), vote(VOTE_B, null, { status: "cancelled" })],
+        }),
+      );
+      expect(decision).toEqual({
+        kind: "escalate_votes_unusable",
+        problems: [{ issueId: VOTE_B, identifier: "PEN-1803", reason: "abandoned" }],
+      });
+    });
+
+    it("settles after reporting unusable votes once", () => {
+      const decision = decideVoteCollection(
+        observe({
+          record: record({ votesUnusableEscalatedAt: "2026-12-12T00:00:00.000Z" }),
+          votes: [vote(VOTE_A, "A"), vote(VOTE_B, null, { status: "cancelled" })],
+        }),
+      );
+      expect(decision).toEqual({ kind: "settled", reason: "escalated", cardStatus: "pending" });
+    });
+  });
+});
+
+describe("extractVoteConclusion", () => {
+  it("reads the documented markers", () => {
+    for (const body of ["票：A", "票: A", "结论：A", "投票: A", "vote: A", "Conclusion: A"]) {
+      expect(extractVoteConclusion(body)?.normalized, body).toBe("a");
+    }
+  });
+
+  it("reads a marker inside formatted prose", () => {
+    const parsed = extractVoteConclusion("## 我的判断\n\n> **票：B**\n\n理由：成本更低。");
+    expect(parsed?.conclusion).toBe("B");
+    expect(parsed?.rationale).toEqual(["理由：成本更低。"]);
+  });
+
+  it("lets a later marker supersede an earlier one", () => {
+    expect(extractVoteConclusion("票：A\n\n更正\n\n票：C")?.conclusion).toBe("C");
+  });
+
+  it("keeps at most three rationale lines", () => {
+    const parsed = extractVoteConclusion("票：A\n一\n二\n三\n四");
+    expect(parsed?.rationale).toEqual(["一", "二", "三"]);
+  });
+
+  it("returns null when there is no marker", () => {
+    expect(extractVoteConclusion("我同意 A")).toBeNull();
+    expect(extractVoteConclusion("票：")).toBeNull();
+    expect(extractVoteConclusion(null)).toBeNull();
+    expect(extractVoteConclusion("")).toBeNull();
+  });
+
+  it("ignores an over-long marker value", () => {
+    expect(extractVoteConclusion(`票：${"A".repeat(121)}`)).toBeNull();
+  });
+});
+
+describe("vote-collection record", () => {
+  it("round-trips through the document body", () => {
+    const original = record({ summaryPostedAt: "2026-12-12T00:00:00.000Z" });
+    const parsed = parseVoteCollectionRecord(serializeVoteCollectionRecord(original));
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) throw new Error("expected a parsed record");
+    expect(parsed.record.summaryPostedAt).toBe("2026-12-12T00:00:00.000Z");
+    expect(parsed.record.voteIssueIds).toEqual([VOTE_A, VOTE_B]);
+  });
+
+  it("accepts a bare JSON body", () => {
+    const parsed = parseVoteCollectionRecord(JSON.stringify(record()));
+    expect(parsed.ok).toBe(true);
+  });
+
+  it("reports why a record was rejected", () => {
+    const parsed = parseVoteCollectionRecord(
+      JSON.stringify({ ...record(), voteIssueIds: [VOTE_A] }),
+    );
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) throw new Error("expected a rejected record");
+    expect(parsed.errors.join(" ")).toContain("voteIssueIds");
+  });
+
+  // COO constraint ①: the blocker edges must never reach 发卡单.
+  it("rejects a record that would hang blockers on the card's own task", () => {
+    const parsed = parseVoteCollectionRecord(
+      JSON.stringify(record({ convenerIssueId: CARD_ISSUE })),
+    );
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) throw new Error("expected a rejected record");
+    expect(parsed.errors.join(" ")).toContain("blockers never hang");
+  });
+
+  it("rejects a vote task that is also the card's task", () => {
+    const parsed = parseVoteCollectionRecord(
+      JSON.stringify(record({ voteIssueIds: [VOTE_A, CARD_ISSUE] })),
+    );
+    expect(parsed.ok).toBe(false);
+  });
+
+  it("rejects a repeated vote task", () => {
+    const parsed = parseVoteCollectionRecord(
+      JSON.stringify(record({ voteIssueIds: [VOTE_A, VOTE_A] })),
+    );
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) throw new Error("expected a rejected record");
+    expect(parsed.errors.join(" ")).toContain("repeat");
+  });
+
+  it("reports an empty document", () => {
+    const parsed = parseVoteCollectionRecord("   ");
+    expect(parsed.ok).toBe(false);
+  });
+});

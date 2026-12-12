@@ -149,6 +149,11 @@ import { conflict } from "./errors.js";
 import { ensureDecisionSigningSecret } from "./services/decision-signing.js";
 import { createDecisionRetentionNotifyOriginAgent, createDecisionWakeOriginAgent } from "./services/decision-wakeup.js";
 import {
+  VOTE_COLLECTION_BACKSTOP_INTERVAL_MS,
+  VOTE_COLLECTION_BACKSTOP_STARTUP_DELAY_MS,
+  voteCollectionBackstopService,
+} from "./services/vote-collection-store.js";
+import {
   closeHttpListenerForShutdown,
   coordinateHeartbeatSchedulerShutdown,
   drainRunExecutionFinalizersForShutdown,
@@ -1286,6 +1291,35 @@ async function startServerWithDatabaseTeardown(
   nativeHarnessBackupExpirationInterval.unref?.();
   const nativeHarnessBackupExpirationStartup = setTimeout(sweepNativeHarnessBackups, NATIVE_HARNESS_BACKUP_EXPIRATION_STARTUP_DELAY_MS);
   nativeHarnessBackupExpirationStartup.unref?.();
+  // Vote-collection backstop (PEN-1856): collects the votes a convening is
+  // waiting on, summarizes them back onto the card's task, and escalates a
+  // card nobody clicks. It must not depend on the convener having been woken,
+  // which is why it runs here instead of inside a heartbeat.
+  const voteCollectionBackstop = voteCollectionBackstopService(db as any, {
+    wakeup: heartbeat?.wakeup ?? null,
+  });
+  let voteCollectionBackstopInFlight = false;
+  const runVoteCollectionBackstopTick = () => {
+    if (voteCollectionBackstopInFlight || isIdleTaskDrainActive() || heartbeatSchedulerStopped || isWarmStandby()) return;
+    voteCollectionBackstopInFlight = true;
+    trackHeartbeatSchedulerWork(voteCollectionBackstop.tick()
+      .then((result) => {
+        if (result.acted > 0) {
+          logger.info({ ...result, failures: result.failures.length }, "vote collection backstop");
+        }
+        for (const failure of result.failures) {
+          logger.error({ err: failure.error, convenerIssueId: failure.convenerIssueId }, "vote collection pass failed");
+        }
+      })
+      .catch((err) => {
+        logger.error({ err }, "vote collection backstop failed");
+      })
+      .finally(() => { voteCollectionBackstopInFlight = false; }));
+  };
+  const voteCollectionBackstopInterval = setInterval(runVoteCollectionBackstopTick, VOTE_COLLECTION_BACKSTOP_INTERVAL_MS);
+  voteCollectionBackstopInterval.unref?.();
+  const voteCollectionBackstopStartup = setTimeout(runVoteCollectionBackstopTick, VOTE_COLLECTION_BACKSTOP_STARTUP_DELAY_MS);
+  voteCollectionBackstopStartup.unref?.();
   const externalObjects = externalObjectService(db as any, {
     pluginWorkerManager,
     enabled: async () => (await instanceSettingsService(db).getExperimental()).enableExternalObjects === true,
@@ -2078,6 +2112,8 @@ async function startServerWithDatabaseTeardown(
     clearInterval(nativeHarnessBackupExpirationInterval);
     clearTimeout(nativeHarnessBackupExpirationStartup);
     clearTimeout(nativeHarnessBackupExpirationContinuation);
+    clearInterval(voteCollectionBackstopInterval);
+    clearTimeout(voteCollectionBackstopStartup);
     await step("skill version retention", () => skillVersionRetention.dispose());
     await step("skill source sync", () => skillSourceSync.stop());
     unsubscribeChatCompletions();
