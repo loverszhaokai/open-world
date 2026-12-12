@@ -191,9 +191,18 @@ the whole merge, so a failure never leaves it half applied:
 
 Rejections: `422` for the task itself (`issue_merge_target_self`), one of its own
 subtasks (`issue_merge_target_descendant`), or a conversation on either side;
-`404` for a target in another company or one you cannot read. Merging into a task
-requires only read access to that target, so your `note` is written to the source
-thread only.
+`404` for a target in another company or one you cannot read. Self/descendant
+preflight checks run before stopping source execution. A concurrent change or
+later failure can still reject a merge after execution has been stopped.
+
+Merging into a task requires only read access to that target, so your `note` is
+written to the source thread only. Comments never repeat the other task's title.
+For a private source (including inherited or project privacy), the target comment
+is a neutral notice without its identifier or link. For an open source, both
+comments link the other task by identifier: the two threads can have different
+audiences — a private task merged into an open one stays private — and a reader
+who may see the other task gets its title from the link, from the source's
+banner, or from the target's subtask list.
 
 ## Comments
 

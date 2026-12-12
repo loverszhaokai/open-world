@@ -460,6 +460,59 @@ describe("private task production review", () => {
     await request(appFor(f.owner)).get(`/api/assets/${asset.id}/content`).expect(404);
   });
 
+  // Merging a private task into an open one is the ordinary case — a personal
+  // task turns out to duplicate the team's. Privacy is inherited downward only,
+  // so the source stays unreadable while the target's thread stays open to the
+  // company: whatever the merge writes there is written for an audience that
+  // may not read the source.
+  it.each(["direct", "inherited", "project"] as const)("merging a %s private task keeps its title and identifier out of the open thread", async (privacy) => {
+    const f = await fixture();
+    const { issueService } = await import("../services/issues.js");
+    const svc = issueService(db);
+    const SECRET = "Secret runway shortfall writeup";
+    const parent = privacy === "inherited"
+      ? await svc.create(f.company.id, { title: "Private parent", visibility: "private", createdByUserId: f.owner })
+      : null;
+    const project = privacy === "project"
+      ? (await db.insert(projects).values({ companyId: f.company.id, name: "Private project", visibility: "private", privacyOwnerUserId: f.owner }).returning())[0]
+      : null;
+    const source = await svc.create(f.company.id, {
+      title: SECRET, createdByUserId: f.owner,
+      ...(privacy === "direct" ? { visibility: "private" as const } : {}),
+      ...(parent ? { parentId: parent.id } : {}),
+      ...(project ? { projectId: project.id } : {}),
+    });
+    const target = await svc.create(f.company.id, { title: "Open team task", createdByUserId: f.owner });
+    const { issueRoutes } = await import("../routes/issues.js");
+    const { errorHandler } = await import("../middleware/index.js");
+    let actor = f.actor(f.owner);
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => { req.actor = actor as Express.Request["actor"]; next(); });
+    app.use("/api", issueRoutes(db, {} as any));
+    app.use(errorHandler);
+    const merged = await request(app).post(`/api/issues/${source.id}/merge-into`).send({ targetIssueId: target.id });
+    expect(merged.status, JSON.stringify(merged.body)).toBe(200);
+
+    actor = f.actor(f.outsider);
+    await request(app).get(`/api/issues/${source.id}`).expect(404);
+    const detail = await request(app).get(`/api/issues/${target.id}`).expect(200);
+    expect(JSON.stringify(detail.body)).not.toContain(SECRET);
+    // The comment is the surface the merge adds, and it is the one that used to
+    // carry the title: in the body and in the `issue_link` row alike.
+    const comments = await request(app).get(`/api/issues/${target.id}/comments`).expect(200);
+    expect(JSON.stringify(comments.body)).not.toContain(SECRET);
+    expect(source.identifier).toBeTruthy();
+    expect(JSON.stringify(comments.body)).not.toContain(source.identifier!);
+    expect(JSON.stringify(comments.body)).not.toContain('"type":"issue_link"');
+    const bodies = (Array.isArray(comments.body) ? comments.body : comments.body.comments ?? []) as Array<{ body: string }>;
+    expect(bodies.some(comment => comment.body.includes("Merged from"))).toBe(true);
+    // The owner can still open the source, whose banner names the target.
+    actor = f.actor(f.owner);
+    const ownerDetail = await request(app).get(`/api/issues/${source.id}`).expect(200);
+    expect(ownerDetail.body.mergedInto).toMatchObject({ id: target.id, title: "Open team task" });
+  });
+
   it("live WebSocket delivery does not disclose a private run to an unauthorized member", async () => {
     const f = await fixture();
     const id = randomUUID();

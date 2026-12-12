@@ -14291,11 +14291,14 @@ export function issueRoutes(
   }
 
   /**
-   * Walks up from `issueId` on the caller's transaction and reports whether
+   * Walks up from `issueId` on the given executor and reports whether
    * `ancestorId` is on the chain. The visit bound mirrors `svc.getAncestors`: a
    * cycle already in the data must not spin this loop forever.
+   *
+   * Callers pass `db` to reject a request before it changes anything, and the
+   * transaction to re-check the same question once the rows are locked.
    */
-  async function isIssueAncestorOnTransaction(
+  async function isIssueAncestorOn(
     tx: Parameters<typeof svc.update>[2],
     companyId: string,
     issueId: string,
@@ -14344,7 +14347,18 @@ export function issueRoutes(
       );
       if (!source) return;
       if (!(await assertIssueReadAllowed(req, res, source))) return;
-      if (!(await assertAgentIssueMutationAllowed(req, res, source))) return;
+      // Same bar as `PATCH /issues/:id`, deliberately: a merge is a reparent, a
+      // cancel and two comments, and an agent that may do those three to an
+      // idle task it can see must not be pushed back onto doing them one at a
+      // time, which is how the half-merged state this endpoint removes gets
+      // recreated. The grant adds no reach the PATCH route does not already
+      // give; it only keeps the atomic path from being the narrower one.
+      if (
+        !(await assertAgentIssueMutationAllowed(req, res, source, {
+          allowVisibleIssueWrite: true,
+        }))
+      )
+        return;
 
       // The target is resolved inside the source's company. A task in another
       // company reads as "not found" here, the same as any unreadable task: the
@@ -14373,6 +14387,19 @@ export function issueRoutes(
         throw unprocessable(
           "Conversations cannot have new subtasks; merge into a task instead",
           { code: "issue_merge_target_conversation" },
+        );
+      }
+
+      // Rejected before anything is stopped or written. The transaction below
+      // asks this again under the row locks, but that answer arrives after the
+      // source's run has already been cancelled, and a merge that is refused
+      // must leave the run alone.
+      if (
+        await isIssueAncestorOn(db, source.companyId, target.id, source.id)
+      ) {
+        throw unprocessable(
+          "A task cannot be merged into one of its own subtasks",
+          { code: "issue_merge_target_descendant" },
         );
       }
 
@@ -14428,21 +14455,24 @@ export function issueRoutes(
       const sourceLink = issueMarkdownLink(source);
       const targetLink = issueMarkdownLink(target);
       const trimmedNote = note?.trim() ? note.trim() : null;
+      // Do not copy titles between threads with different audiences. Private
+      // source links are also suppressed below, using the post-update row.
       const sourceCommentBody = trimmedNote
-        ? `Merged into ${targetLink} — ${target.title}.\n\n${trimmedNote}`
-        : `Merged into ${targetLink} — ${target.title}.`;
+        ? `Merged into ${targetLink}.\n\n${trimmedNote}`
+        : `Merged into ${targetLink}.`;
       // The target's comment stays server-composed. Becoming a parent needs only
       // read on the target (same bar as `PATCH { parentId }`), so a caller that
       // cannot comment on the target must not reach its thread with free text.
-      const targetCommentBody = `Merged from ${sourceLink} — ${source.title}.`;
+      const targetCommentBody = `Merged from ${sourceLink}.`;
 
       // The merge record rides on the two comments rather than a column on the
       // task. `metadata.merge` is the fact the banner reads; the `issue_link`
       // section is the same fact rendered, so the comment is useful to a reader
-      // who only sees the thread.
+      // who only sees the thread. Ids and identifiers only, for the reason
+      // above: the row carries no title for the renderer to show.
       const mergeCommentMetadata = (
         side: "source" | "target",
-        linked: { id: string; identifier: string | null; title: string },
+        linked: { id: string; identifier: string | null } | null,
       ): IssueCommentMetadata => ({
         version: 1,
         merge: {
@@ -14451,7 +14481,7 @@ export function issueRoutes(
           sourceIssueId: source.id,
           targetIssueId: target.id,
         },
-        sections: [
+        sections: linked ? [
           {
             rows: [
               {
@@ -14459,21 +14489,35 @@ export function issueRoutes(
                 label: side === "source" ? "Merged into" : "Merged from",
                 issueId: linked.id,
                 identifier: linked.identifier,
-                title: linked.title.slice(0, 240),
               },
             ],
           },
-        ],
+        ] : [{ rows: [{ type: "text", text: "Merged from a private task." }] }],
       });
 
       const postCommitIssueActions: IssuePostCommitAction[] = [];
       const merged = await db.transaction(async (tx) => {
-        const lockedSource = await svc.getByIdForUpdate(source.id, tx);
-        if (!lockedSource) throw notFound("Issue not found");
-        // Re-check under the lock: a concurrent reparent must not be able to
-        // slip the target under the source and leave a cycle behind.
+        // Both ends of the merge are locked, lowest id first, so two merges
+        // that mirror each other (A into B while B is merged into A) queue
+        // instead of interleaving: the second one re-walks the chain after the
+        // first has landed and is refused as a descendant merge. Locking one
+        // row each, in opposite orders, met as a deadlock instead — a cycle
+        // still could not land, but one caller got Postgres's abort rather than
+        // an answer.
+        //
+        // This covers the two tasks being merged, and no more: the chain above
+        // the target is read unlocked, so a concurrent reparent of some third
+        // task on that chain can still slip between this walk and the write.
+        // `PATCH { parentId }` does not check for cycles at all, so that
+        // remaining race is the one the rest of the parent graph already lives
+        // with and not something this endpoint introduces.
+        for (const lockId of [source.id, target.id].sort()) {
+          if (!(await svc.getByIdForUpdate(lockId, tx))) {
+            throw notFound("Issue not found");
+          }
+        }
         if (
-          await isIssueAncestorOnTransaction(
+          await isIssueAncestorOn(
             tx,
             source.companyId,
             target.id,
@@ -14505,6 +14549,17 @@ export function issueRoutes(
           postCommitIssueActions,
         );
         if (!updated) throw notFound("Issue not found");
+        // A private source can have a narrower audience even when the target
+        // is private too. Persist a neutral notice for all target readers;
+        // authorized readers still reach the source through its subtask edge.
+        const sourceProject = updated.projectId
+          ? await tx.select({ visibility: projects.visibility }).from(projects)
+            .where(eq(projects.id, updated.projectId)).limit(1)
+          : [];
+        const hideSourceLink = updated.visibility === "private"
+          || Boolean(updated.privacyRootIssueId)
+          || sourceProject[0]?.visibility === "private";
+
         // System comments, not actor comments: the merge is a structural record
         // on both tasks, and it must not wake either assignee as a new request.
         await svc.addComment(
@@ -14520,12 +14575,12 @@ export function issueRoutes(
         );
         await svc.addComment(
           target.id,
-          targetCommentBody,
+          hideSourceLink ? "Merged from a private task." : targetCommentBody,
           {},
           {
             authorType: "system",
             presentation: { kind: "system_notice", tone: "neutral", detailsDefaultOpen: false },
-            metadata: mergeCommentMetadata("target", source),
+            metadata: mergeCommentMetadata("target", hideSourceLink ? null : source),
           },
           tx,
         );

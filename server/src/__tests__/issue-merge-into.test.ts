@@ -118,10 +118,16 @@ describeEmbeddedPostgres("merge a task into another task", () => {
     expect(targetComments[0]!.body).toContain(
       `[${sourceIdentifier}](/${prefix}/issues/${sourceIdentifier})`,
     );
-    expect(targetComments[0]!.body).toContain("Duplicate request");
     // Only read on the target is required to merge into it, so the caller's note
     // stays on the source thread.
     expect(targetComments[0]!.body).not.toContain("Same ask as the work already in flight.");
+    // Each comment links the other task by identifier and nothing else. The two
+    // threads have different audiences, so neither carries the other task's
+    // title — see the privacy regression in privacy-production-review.test.ts.
+    expect(targetComments[0]!.body).not.toContain("Duplicate request");
+    expect(sourceComments[0]!.body).not.toContain("Work already underway");
+    expect(JSON.stringify(targetComments[0]!.metadata)).not.toContain("Duplicate request");
+    expect(JSON.stringify(sourceComments[0]!.metadata)).not.toContain("Work already underway");
 
     // Both comments carry the structural merge record. This is what the banner
     // reads, and what tells a merged task apart from a cancelled subtask, so it
@@ -138,7 +144,7 @@ describeEmbeddedPostgres("merge a task into another task", () => {
       sourceIssueId: seeded.sourceId,
       targetIssueId: seeded.targetId,
     });
-    expect(sourceComments[0]!.metadata?.sections?.[0]?.rows?.[0]).toMatchObject({
+    expect(sourceComments[0]!.metadata?.sections?.[0]?.rows?.[0]).toEqual({
       type: "issue_link",
       label: "Merged into",
       issueId: seeded.targetId,
@@ -230,6 +236,21 @@ describeEmbeddedPostgres("merge a task into another task", () => {
     // task that is no longer where this work went.
     expect(await readMergedInto(seeded, seeded.sourceId)).toBeNull();
     expect(await readComments(seeded.sourceId)).toHaveLength(1);
+  });
+
+  it("serializes opposite merges without creating a cycle or returning a deadlock", async () => {
+    const seeded = await seed();
+    const results = await Promise.all([
+      mergeInto(seeded, seeded.sourceId, { targetIssueId: seeded.targetId }),
+      mergeInto(seeded, seeded.targetId, { targetIssueId: seeded.sourceId }),
+    ]);
+    expect(results.map(result => result.status).sort()).toEqual([200, 422]);
+    const [source, target] = await Promise.all([
+      readIssue(seeded.sourceId), readIssue(seeded.targetId),
+    ]);
+    expect(source?.parentId === target?.id && target?.parentId === source?.id).toBe(false);
+    expect(await readComments(seeded.sourceId)).toHaveLength(1);
+    expect(await readComments(seeded.targetId)).toHaveLength(1);
   });
 
   it("rejects merging a task into itself", async () => {
