@@ -574,6 +574,94 @@ describeEmbeddedPostgres("vote collection backstop (postgres)", () => {
     expect((await commentsOn(scenario.convenerIssueId))[0]!.body).toContain("从未建立");
   });
 
+  // PEN-2148, from the PEN-2079 r2 review: one convening can hold a row under
+  // *both* convener wake keys. A voter corrects their 票 after the summary went
+  // out (the last marker wins), the convening splits, and `halt_for_human`
+  // files a second wake — so `collected` and `halted` are both on file and only
+  // `readConvenerWake`'s `desc(requestedAt)` decides which one answers "was the
+  // convener told?". Reversing that order left all three suites green, while
+  // production would either repeat the PEN-2079 B false alarm (stale
+  // `collected` = failed) or swallow the real lost wake COO constraint ③ asks
+  // for (stale `collected` = completed). Both directions are pinned here.
+  it.each([
+    { newest: "live", collectedStatus: "failed", haltedStatus: "completed", escalations: 0 },
+    { newest: "lost", collectedStatus: "completed", haltedStatus: "failed", escalations: 1 },
+  ])(
+    "lets the newest of the two wake keys speak, not the older one (newest wake $newest)",
+    async ({ collectedStatus, haltedStatus, escalations }) => {
+      const scenario = await seed();
+      const ownKey = (step: "collected" | "halted") =>
+        voteCollectionWakeIdempotencyKey({
+          step,
+          convenerIssueId: scenario.convenerIssueId,
+          cardInteractionId: scenario.cardInteractionId,
+          agentId: scenario.cao,
+        });
+
+      // Votes agree, so the summary goes out and files the `collected` wake.
+      const collectedAt = new Date("2026-12-13T19:38:00.000Z");
+      const first = await service().tick(collectedAt);
+      expect(first.failures).toEqual([]);
+      expect(first.steps.post_summary).toBe(1);
+      await db
+        .update(agentWakeupRequests)
+        .set({ status: collectedStatus, requestedAt: collectedAt })
+        .where(eq(agentWakeupRequests.idempotencyKey, ownKey("collected")));
+
+      // The CEO then corrects their vote on their own 票单. The last marker in
+      // the voter's own words wins, so the two votes now disagree.
+      await db.insert(issueComments).values({
+        companyId: scenario.companyId,
+        issueId: scenario.voteIssueIds[0],
+        authorType: "agent",
+        authorAgentId: scenario.ceo,
+        body: "票：B\n理由：更正前一票。",
+      });
+
+      const haltedAt = new Date(collectedAt.getTime() + 6 * 60 * 1000);
+      const second = await service().tick(haltedAt);
+      expect(second.failures).toEqual([]);
+      expect(second.steps.halt_for_human).toBe(1);
+      await db
+        .update(agentWakeupRequests)
+        .set({ status: haltedStatus, requestedAt: haltedAt })
+        .where(eq(agentWakeupRequests.idempotencyKey, ownKey("halted")));
+
+      // Both keys now hold exactly one row for this convening, six minutes
+      // apart — the state the ordering has to resolve.
+      const ownRows = (
+        await db
+          .select({
+            idempotencyKey: agentWakeupRequests.idempotencyKey,
+            status: agentWakeupRequests.status,
+            requestedAt: agentWakeupRequests.requestedAt,
+          })
+          .from(agentWakeupRequests)
+      )
+        .filter((row) => row.idempotencyKey === ownKey("collected") || row.idempotencyKey === ownKey("halted"))
+        .sort((a, b) => b.requestedAt.getTime() - a.requestedAt.getTime());
+      expect(ownRows.map((row) => [row.idempotencyKey, row.status])).toEqual([
+        [ownKey("halted"), haltedStatus],
+        [ownKey("collected"), collectedStatus],
+      ]);
+
+      // The newest row — `halted` — is the only one that may answer.
+      const third = await service().tick(new Date(haltedAt.getTime() + 5 * 60 * 1000));
+      expect(third.failures).toEqual([]);
+      expect(third.steps.escalate_wake_failure ?? 0).toBe(escalations);
+      const convenerComments = await commentsOn(scenario.convenerIssueId);
+      expect(convenerComments).toHaveLength(escalations);
+      if (escalations === 1) {
+        // And it reports the newest row's status, not the older one's.
+        expect(convenerComments[0]!.body).toContain(`唤醒状态：\`${haltedStatus}\``);
+        expect(convenerComments[0]!.body).not.toContain(collectedStatus);
+      }
+      expect((await savedRecord(scenario.convenerIssueId)).wakeFailureEscalatedAt === null).toBe(
+        escalations === 0,
+      );
+    },
+  );
+
   // PEN-2079 A: on PEN-1901 and PEN-2061 the convener had already created the
   // edges, so `link_blockers` never ran and `blockersLinkedAt` stayed null for
   // the whole convening — leaving no way to tell "the platform checked the
