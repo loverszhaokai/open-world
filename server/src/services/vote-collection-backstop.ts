@@ -50,6 +50,22 @@ export const VOTE_COLLECTION_WAKE_REASONS = {
 } as const;
 
 /**
+ * The steps whose wake means "the convener has been told the votes landed":
+ * `collected` when the votes agree, `halted` when they do not. Exactly one of
+ * them runs per convening, and either one hands the convening to its owner — so
+ * `convenerWakeFailed` must be answered from both keys, not just `collected`.
+ *
+ * Deliberately excludes `wakeFailure` (that wake *is* the escalation, so
+ * counting it would make the escalation self-satisfying), `unclicked` (about
+ * the approver's click, not about collection having an owner) and `unusable`
+ * (that path never claims the votes were collected).
+ */
+export const VOTE_COLLECTION_CONVENER_WAKE_STEPS: readonly (keyof typeof VOTE_COLLECTION_WAKE_REASONS)[] = [
+  "collected",
+  "halted",
+];
+
+/**
  * One convening as read from the database. `record` is null when the document
  * failed validation, in which case `recordErrors` says why.
  */
@@ -105,9 +121,11 @@ export type VoteCollectionEffects = {
 };
 
 /**
- * Wake idempotency key. Scoped to the convening and the step, so the collected
- * wake is also what `loadVoteCollectionSnapshots` looks up to answer "was the
- * convener ever woken for this?".
+ * Wake idempotency key. Scoped to the convening and the step, so these keys are
+ * also what `loadVoteCollectionSnapshots` looks up to answer "was the convener
+ * ever woken for this?". It must look up every step that wakes the convener
+ * about landed votes — `collected` *and* `halted` — or a convening woken under
+ * one of them reads as never woken (PEN-2079 B).
  */
 export function voteCollectionWakeIdempotencyKey(input: {
   step: keyof typeof VOTE_COLLECTION_WAKE_REASONS;
@@ -137,9 +155,10 @@ export type VoteCollectionPassResult = {
 
 /**
  * Decisions applied for one convening in one pass. Four covers the longest
- * real chain (link blockers → summarize → report a lost wake → settle) and
- * bounds the loop even if a decision were ever to leave its own precondition
- * unchanged.
+ * real chain (link or confirm blockers → summarize → report a lost wake →
+ * settle; `link_blockers` and `confirm_blockers` are mutually exclusive, since
+ * the first stamps what the second waits on) and bounds the loop even if a
+ * decision were ever to leave its own precondition unchanged.
  */
 const MAX_STEPS_PER_PASS = 4;
 
@@ -239,7 +258,17 @@ export async function applyVoteCollectionPass(
           blockerIssueIds: decision.blockerIssueIds,
         });
         existingBlockerIssueIds = [...new Set([...existingBlockerIssueIds, ...decision.blockerIssueIds])];
-        record = { ...record, blockersLinkedAt: nowIso };
+        record = { ...record, blockersLinkedAt: nowIso, blockersLinkedBy: "backstop" };
+        recordChanged = true;
+        steps.push({ kind: decision.kind, detail: decision.blockerIssueIds.join(",") });
+        break;
+      }
+
+      case "confirm_blockers": {
+        // Record only. The edges are already there and somebody else put them
+        // there, so there is nothing to do and nobody to tell: no comment, no
+        // wake, and `blockersLinkedBy` says whose edges these are.
+        record = { ...record, blockersLinkedAt: nowIso, blockersLinkedBy: "observed" };
         recordChanged = true;
         steps.push({ kind: decision.kind, detail: decision.blockerIssueIds.join(",") });
         break;

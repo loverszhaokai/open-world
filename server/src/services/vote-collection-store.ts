@@ -30,12 +30,14 @@ import { findExistingIssueBlockersResolvedWakeForReadyState } from "./issue-depe
 import { issueService } from "./issues.js";
 import {
   VOTE_COLLECTION_DOCUMENT_KEY,
+  convenerWakeFailed,
   parseVoteCollectionRecord,
   type VoteCollectionRecord,
   type VoteCollectionWakeObservation,
   type VoteObservation,
 } from "./vote-collection.js";
 import {
+  VOTE_COLLECTION_CONVENER_WAKE_STEPS,
   applyVoteCollectionPass,
   voteCollectionWakeIdempotencyKey,
   type VoteCollectionEffects,
@@ -325,8 +327,15 @@ export async function loadVoteCollectionSnapshots(
 
 /**
  * Whether the convener has a live wake for this convening, from either source:
- * the dependency wake the blocker edges produce, or the backstop's own
- * collected wake. Either one means the convener has been told.
+ * the dependency wake the blocker edges produce, or the backstop's own wake.
+ * Either one means the convener has been told.
+ *
+ * PEN-2079 B: "the backstop's own wake" is whichever step this convening
+ * actually used — `collected` on agreeing votes, `halted` on a split — so every
+ * key in `VOTE_COLLECTION_CONVENER_WAKE_STEPS` is read and the most recent row
+ * wins. Reading only `collected` reported every halted convening as "唤醒召集人
+ * 这一步没成" one backstop tick (5 minutes) after the halt wake had in fact gone
+ * out, and sent that to CAO and CEO.
  */
 async function readConvenerWake(
   db: Db,
@@ -337,24 +346,25 @@ async function readConvenerWake(
   },
 ): Promise<VoteCollectionWakeObservation> {
   const { companyId, record } = input;
-  const ownKey = voteCollectionWakeIdempotencyKey({
-    step: "collected",
-    convenerIssueId: record.convenerIssueId,
-    cardInteractionId: record.cardInteractionId,
-    agentId: record.convenerAgentId,
-  });
-  const own = await db
-    .select({ status: agentWakeupRequests.status })
+  const ownKeys = VOTE_COLLECTION_CONVENER_WAKE_STEPS.map((step) =>
+    voteCollectionWakeIdempotencyKey({
+      step,
+      convenerIssueId: record.convenerIssueId,
+      cardInteractionId: record.cardInteractionId,
+      agentId: record.convenerAgentId,
+    }),
+  );
+  const ownRows = await db
+    .select({ status: agentWakeupRequests.status, requestedAt: agentWakeupRequests.requestedAt })
     .from(agentWakeupRequests)
     .where(
       and(
         eq(agentWakeupRequests.companyId, companyId),
-        eq(agentWakeupRequests.idempotencyKey, ownKey),
+        inArray(agentWakeupRequests.idempotencyKey, ownKeys),
       ),
     )
-    .orderBy(desc(agentWakeupRequests.requestedAt))
-    .limit(1)
-    .then((rows) => rows[0] ?? null);
+    .orderBy(desc(agentWakeupRequests.requestedAt));
+  const own = pickLatestConvenerWake(ownRows);
   if (own) return { exists: true, status: own.status };
 
   const dependencyWake = await findExistingIssueBlockersResolvedWakeForReadyState(db, {
@@ -366,6 +376,24 @@ async function readConvenerWake(
   return dependencyWake
     ? { exists: true, status: dependencyWake.status }
     : { exists: false, status: null };
+}
+
+/**
+ * The convener wake that speaks for this convening: the most recently requested
+ * one. Rows that share the newest timestamp — two steps queued inside the same
+ * pass, which `requestedAt` cannot order — resolve to a delivered one, because
+ * on a tie the convener was in fact reached and reporting a lost wake would be
+ * the false alarm this function exists to avoid.
+ *
+ * Takes rows already ordered newest first.
+ */
+export function pickLatestConvenerWake<T extends { status: string; requestedAt: Date }>(
+  rows: readonly T[],
+): T | null {
+  const newest = rows[0];
+  if (!newest) return null;
+  const tied = rows.filter((row) => row.requestedAt.getTime() === newest.requestedAt.getTime());
+  return tied.find((row) => !convenerWakeFailed({ exists: true, status: row.status })) ?? newest;
 }
 
 /** The write side. Each effect is idempotent or guarded by the record stamps. */
