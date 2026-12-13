@@ -16,8 +16,11 @@ const NUMBERS_HEADING = /^(?:关键数字|关键数据|key numbers?|metrics?)\s*
 // with a strong unit (percentage, magnitude, multiple, size, latency). Bare
 // digits (dates, ids, SHAs, issue keys), counters (1 个提交 / 2 条评论 / 3 天) and
 // unit-less deltas (+1106/-14) do not count (PEN-1096).
+// `×` needs a trailing guard: a multiple (`1.77×`) ends there, while pixel
+// dimensions (`1920×1080`, `512 × 512`, `2×2 grid`) carry another number
+// (PEN-2078 r1).
 const STRONG_UNIT =
-  String.raw`(?:%|pp\b|bp\b|万|亿|千|k\b|K\b|M\b|B\b|x\b|×|倍|GB\b|G\b|TB\b|T\b|ms\b|美元|元|刀)`;
+  String.raw`(?:%|pp\b|bp\b|万|亿|千|k\b|K\b|M\b|B\b|x\b|×(?!\s*\d)|倍|[KMGT]B\b|G\b|T\b|ms\b|美元|元|刀)`;
 // Seconds only count with a decimal: `2.1s` is a latency, while `600s` and
 // `24h` are durations a reader reads as counters (PEN-1206).
 const DECIMAL_SECONDS = String.raw`[+\-−±]?\d+\.\d+\s*s\b`;

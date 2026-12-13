@@ -65,14 +65,22 @@ describe("extractDeliverySummary", () => {
 
   it("counts size, multiplier and decimal-second units, but not plain durations (PEN-1206)", () => {
     const summary = extractDeliverySummary([
-      "镜像缓存 87.2G → 20.4G，快照 1.2TB。",
+      "镜像缓存 87.2G → 20.4G，快照 1.2TB，包体 500MB。",
       "吞吐 1.77×，p99 2.1s。",
       "轮询 600s 一次，等了 24h，共 35 个 install。",
     ].join("\n"));
     expect(summary.keyNumbers).toEqual([
-      "镜像缓存 87.2G → 20.4G，快照 1.2TB。",
+      "镜像缓存 87.2G → 20.4G，快照 1.2TB，包体 500MB。",
       "吞吐 1.77×，p99 2.1s。",
     ]);
+  });
+
+  it("reads 1920×1080 as a dimension, not a multiple (PEN-2078 r1)", () => {
+    const summary = extractDeliverySummary([
+      "首图改成 1920×1080，缩略图 512 × 512，预览排成 2×2 grid。",
+      "压缩比 1.77×。",
+    ].join("\n"));
+    expect(summary.keyNumbers).toEqual(["压缩比 1.77×。"]);
   });
 
   it("finds the first in-app document link", () => {
