@@ -63,6 +63,18 @@ describe("extractDeliverySummary", () => {
     ]);
   });
 
+  it("counts size, multiplier and decimal-second units, but not plain durations (PEN-1206)", () => {
+    const summary = extractDeliverySummary([
+      "镜像缓存 87.2G → 20.4G，快照 1.2TB。",
+      "吞吐 1.77×，p99 2.1s。",
+      "轮询 600s 一次，等了 24h，共 35 个 install。",
+    ].join("\n"));
+    expect(summary.keyNumbers).toEqual([
+      "镜像缓存 87.2G → 20.4G，快照 1.2TB。",
+      "吞吐 1.77×，p99 2.1s。",
+    ]);
+  });
+
   it("finds the first in-app document link", () => {
     expect(extractDeliverySummary("见 [报告](/PEN/issues/PEN-627#document-report) §8").linkedDocumentKey).toBe("report");
     expect(extractDeliverySummary("见 [外链](https://example.com/x#document-report)").linkedDocumentKey).toBeNull();
