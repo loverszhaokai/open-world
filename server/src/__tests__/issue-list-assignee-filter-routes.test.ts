@@ -11,7 +11,9 @@ import {
 import { errorHandler } from "../middleware/index.js";
 import {
   __clearIssueListResponseCacheForTests,
+  __getIssueListResponseCacheBytesForTests,
   __getIssueListResponseCacheSizeForTests,
+  __setIssueListResponseCacheMaxBytesForTests,
   ISSUE_LIST_SERVER_CACHE_MAX_ENTRIES,
   issueRoutes,
 } from "../routes/issues.js";
@@ -39,6 +41,7 @@ describeEmbeddedPostgres("issue list routes assigneeAgentId filter", () => {
 
   afterEach(async () => {
     __clearIssueListResponseCacheForTests();
+    __setIssueListResponseCacheMaxBytesForTests(null);
     await db.delete(issues);
     await db.delete(activityLog);
     await db.delete(heartbeatRuns);
@@ -612,6 +615,114 @@ describeEmbeddedPostgres("issue list routes assigneeAgentId filter", () => {
     expect(computeCount).toBe(1);
     expect(first.headers["x-paperclip-request-cache"]).toBe("miss");
     expect(second.headers["x-paperclip-request-cache"]).toBe("hit");
+  });
+
+  it("serves repeated full issue-list requests from the short server cache and revalidates with an ETag", async () => {
+    const companyId = randomUUID();
+    const issueId = randomUUID();
+    let computeCount = 0;
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: uniqueIssuePrefix(),
+      requireBoardApprovalForNewAgents: false,
+    });
+    await seedCloudTenantMember(companyId);
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Cached full issue",
+      description: "The full view carries the whole description, so it is the costly one to repeat.",
+      status: "todo",
+      priority: "medium",
+    });
+
+    const app = createApp(companyId, {
+      issueListDiagnostics: {
+        onComputeStart() {
+          computeCount += 1;
+        },
+      },
+    });
+    const first = await request(app)
+      .get(`/api/companies/${companyId}/issues`)
+      .query({ limit: "20" });
+    const second = await request(app)
+      .get(`/api/companies/${companyId}/issues`)
+      .query({ limit: "20" });
+    const revalidated = await request(app)
+      .get(`/api/companies/${companyId}/issues`)
+      .set("If-None-Match", first.headers.etag as string)
+      .query({ limit: "20" });
+
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(first.headers.etag).toMatch(/^"issues:/);
+    expect(first.headers["cache-control"]).toBe("private, must-revalidate");
+    expect(first.body).toHaveLength(1);
+    expect(first.body[0]).toMatchObject({ id: issueId, title: "Cached full issue" });
+
+    expect(second.status).toBe(200);
+    expect(second.body).toEqual(first.body);
+    expect(first.headers["x-paperclip-request-cache"]).toBe("miss");
+    expect(second.headers["x-paperclip-request-cache"]).toBe("hit");
+    expect(computeCount).toBe(1);
+
+    expect(revalidated.status).toBe(304);
+    expect(revalidated.headers.etag).toBe(first.headers.etag);
+    expect(computeCount).toBe(1);
+  });
+
+  it("bounds the issue-list server cache by total response bytes", async () => {
+    const companyId = randomUUID();
+    const issueId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: uniqueIssuePrefix(),
+      requireBoardApprovalForNewAgents: false,
+    });
+    await seedCloudTenantMember(companyId);
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Byte budget issue",
+      description: "x".repeat(2_000),
+      status: "todo",
+      priority: "medium",
+    });
+
+    const app = createApp(companyId);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      // Vary `limit` so each request is a distinct cache key while still
+      // returning the one issue, and its description, in full.
+      const first = await request(app)
+        .get(`/api/companies/${companyId}/issues`)
+        .query({ limit: "20" });
+      expect(first.status, JSON.stringify(first.body)).toBe(200);
+      expect(first.body).toHaveLength(1);
+      const oneEntryBytes = __getIssueListResponseCacheBytesForTests();
+      expect(oneEntryBytes).toBeGreaterThan(2_000);
+
+      // Budget for a single entry, then add three more distinct keys.
+      __setIssueListResponseCacheMaxBytesForTests(oneEntryBytes);
+      for (let index = 1; index <= 3; index += 1) {
+        const res = await request(app)
+          .get(`/api/companies/${companyId}/issues`)
+          .query({ limit: String(20 + index) });
+        expect(res.status, JSON.stringify(res.body)).toBe(200);
+        expect(res.body).toHaveLength(1);
+      }
+
+      expect(__getIssueListResponseCacheSizeForTests()).toBe(1);
+      expect(__getIssueListResponseCacheBytesForTests()).toBeLessThanOrEqual(
+        oneEntryBytes,
+      );
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("bounds compact issue-list server cache entries", async () => {
