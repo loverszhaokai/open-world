@@ -33,7 +33,7 @@ Outbound links (PEN-1601): neither frame gets popup or navigation rights. A trus
 script in the artifact frame forwards clicks on absolute `https:` `<a href>` links to
 the host page by `postMessage`. The host accepts only messages from its own artifact
 frame, re-validates the URL (`https:`, exact host in `HTML_PREVIEW_LINK_HOSTS`, default
-`growth.nb-internal.com`; no credentials, no explicit port), requires user activation
+`growth.nb-internal.com` and `static.particlenews.com`; no credentials, no explicit port), requires user activation
 while focus is in that preview's iframe (typing elsewhere on the host also grants
 activation; browsers without `navigator.userActivation` fail closed), allows one open per
 second, and calls `window.open(url, "_blank", "noopener,noreferrer")`.

@@ -3,7 +3,8 @@ import { devices, expect, test, type BrowserContext, type Page } from "@playwrig
 // PEN-1601: Growth links inside a report visual open as a normal new tab from the
 // trusted host, while both iframes keep sandbox="allow-scripts" only.
 const GROWTH = "https://growth.nb-internal.com/labs/adjust?days=7&appid=newsbreak";
-const NEGATIVE = ["HTTP Growth", "JavaScript link", "Data link", "Look-alike suffix", "Look-alike query", "Credential trick", "Embedded credentials", "Other port", "Forged message"];
+const STATIC = "https://static.particlenews.com/nova/assets/1/abc.mp4";
+const NEGATIVE = ["HTTP Growth", "Static look-alike suffix", "Static look-alike prefix", "HTTP Static", "JavaScript link", "Data link", "Look-alike suffix", "Look-alike query", "Credential trick", "Embedded credentials", "Other port", "Forged message"];
 
 async function watch(context: BrowserContext) {
   await context.addCookies([
@@ -12,10 +13,10 @@ async function watch(context: BrowserContext) {
   ]);
   const growth: { url: string; cookie: string; referer: string }[] = [];
   const blocked: string[] = [];
-  await context.route(/^https?:\/\/(growth\.nb-internal\.com|[^/]*html-preview-attacker\.invalid)[:/]/, async (route) => {
+  await context.route(/^https?:\/\/(growth\.nb-internal\.com|static\.particlenews\.com|xstatic\.particlenews\.com|[^/]*html-preview-attacker\.invalid)[:/]/, async (route) => {
     const request = route.request();
     const headers = await request.allHeaders();
-    if (new URL(request.url()).origin !== "https://growth.nb-internal.com") {
+    if (!["https://growth.nb-internal.com", "https://static.particlenews.com"].includes(new URL(request.url()).origin)) {
       blocked.push(request.url());
       return route.abort();
     }
@@ -79,6 +80,14 @@ for (const story of ["html-artifacts-04-document--growth-links", "html-artifacts
     await page.screenshot({ path: testInfo.outputPath("desktop-visual.png"), fullPage: true });
     await tab.screenshot({ path: testInfo.outputPath("desktop-growth-tab.png") });
     await tab.close();
+    await page.waitForTimeout(1100); // host allows one open per second
+
+    const [staticTab] = await Promise.all([context.waitForEvent("page"), visual.getByRole("link", { name: "Open Static CDN" }).click()]);
+    await staticTab.waitForLoadState();
+    expect(staticTab.url()).toBe(STATIC);
+    expect(await staticTab.evaluate(() => ({ opener: window.opener, referrer: document.referrer }))).toEqual({ opener: null, referrer: "" });
+    await staticTab.close();
+    await page.waitForTimeout(1100); // host allows one open per second
 
     for (const name of NEGATIVE) {
       await visual.getByRole(name === "Forged message" ? "button" : "link", { name, exact: true }).click();
@@ -94,7 +103,7 @@ for (const story of ["html-artifacts-04-document--growth-links", "html-artifacts
     expect(await visual.locator("body").evaluate(() => document.title)).not.toBe("javascript ran");
     expect(page.url()).toBe(host);
     expect(context.pages().map((p) => p.url())).toEqual([host]);
-    expect(seen.growth.map((entry) => entry.url)).toEqual([GROWTH]);
+    expect(seen.growth.map((entry) => entry.url)).toEqual([GROWTH, STATIC]);
     expect(seen.blocked).toEqual([]);
     // Artifact still has no access to host DOM/cookies.
     expect(await visual.locator("body").evaluate(() => { try { return String(parent.parent.document.cookie); } catch { return "blocked"; } })).toBe("blocked");
@@ -150,7 +159,7 @@ for (const [label, device] of [["Pixel 7", devices["Pixel 7"]], ["iPhone 13 view
     await page.screenshot({ path: testInfo.outputPath("phone-visual.png"), fullPage: true });
     await tab.screenshot({ path: testInfo.outputPath("phone-growth-tab.png") });
     await tab.close();
-    await visual.getByRole("link", { name: "Look-alike suffix" }).tap();
+    await visual.getByRole("link", { name: "Look-alike suffix", exact: true }).tap();
     await visual.getByRole("link", { name: "HTTP Growth" }).tap();
     await visual.getByRole("button", { name: "Chart clicks: 0" }).tap();
     await expect(visual.getByRole("button", { name: "Chart clicks: 1" })).toBeVisible();
