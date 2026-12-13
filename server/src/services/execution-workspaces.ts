@@ -902,26 +902,43 @@ async function inspectGitCloseReadiness(workspace: ExecutionWorkspace): Promise<
     return { git: null, warnings, statusInspectionSucceeded: false };
   }
 
-  if (!(await pathExists(workspacePath))) {
-    warnings.push(`Workspace path "${workspacePath}" does not exist, so Paperclip cannot inspect git status before close.`);
-    return {
-      git: {
-        repoRoot: null,
-        workspacePath,
-        branchName: workspace.branchName,
-        baseRef: workspace.baseRef,
-        hasDirtyTrackedFiles: false,
-        hasUntrackedFiles: false,
-        dirtyEntryCount: 0,
-        untrackedEntryCount: 0,
-        aheadCount: null,
-        behindCount: null,
-        isMergedIntoBase: null,
-        createdByRuntime,
-      },
-      warnings,
-      statusInspectionSucceeded: true,
-    };
+  // Avoid forking git for ordinary isolated directories. A worktree's .git
+  // is a file, so accept either form and search all ancestors. A missing cwd
+  // must not inherit a repository from an existing parent.
+  let gitMarkerFound = false;
+  const existsForGitInspection = async (candidate: string) => {
+    try {
+      await fs.stat(candidate);
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return false;
+      throw error;
+    }
+  };
+  try {
+    if (await existsForGitInspection(workspacePath)) {
+      // Git resolves cwd physically: a symlink outside the repository may
+      // point to a nested directory inside it. Walk that real ancestor chain.
+      let directory = await fs.realpath(workspacePath);
+      while (true) {
+        if (await existsForGitInspection(path.join(directory, ".git"))) {
+          gitMarkerFound = true;
+          break;
+        }
+        const parent = path.dirname(directory);
+        if (parent === directory) break;
+        directory = parent;
+      }
+    }
+  } catch (error) {
+    warnings.push(`Could not inspect git status for "${workspacePath}": ${error instanceof Error ? error.message : String(error)}`);
+    return { git: null, warnings, statusInspectionSucceeded: false };
+  }
+
+  if (!gitMarkerFound) {
+    warnings.push(`Workspace path "${workspacePath}" is not inside a git repository.`);
+    return { git: null, warnings, statusInspectionSucceeded: true };
   }
 
   let repoRoot: string | null = null;
@@ -3430,7 +3447,7 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
             result.skippedBackoff += 1;
             continue;
           }
-          if (terminalInspections.size >= 256) terminalInspections.delete(terminalInspections.keys().next().value!);
+          if (terminalInspections.size >= 4096) terminalInspections.delete(terminalInspections.keys().next().value!);
           terminalInspections.set(workspace.id, {
             revision, issueIds: new Set(issueTree.map(issue => issue.id)),
             nextAt: now().getTime() + opts.terminalWorkspaceInspectionBackoffMs,

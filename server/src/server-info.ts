@@ -168,7 +168,7 @@ export function createServerInfoSnapshot(
 // code while keeping this module alive, so a commit captured once at boot goes
 // stale. Re-read git HEAD on demand, throttled by a short TTL so frequent health
 // polls don't spawn git on every request.
-const GIT_INFO_CACHE_TTL_MS = 3000;
+const GIT_INFO_CACHE_TTL_MS = 60_000;
 const processStartedAt = new Date().toISOString();
 let gitInfoCache: { value: ServerGitInfo; expiresAt: number } | null = null;
 
