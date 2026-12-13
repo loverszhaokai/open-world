@@ -1,3 +1,4 @@
+import { readWorkspaceReaperHealth } from "../services/workspace-reaper-health.js";
 import * as localServiceSupervisor from "../services/local-service-supervisor.js";
 import { EMBEDDED_POSTGRES_TEST_TIMEOUT_MS } from "@paperclipai/db";
 import { execFile } from "node:child_process";
@@ -569,7 +570,7 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
     const seed = await seedTerminalWorkspace({ mergedPr: true });
     await svc.getById(seed.executionWorkspaceId);
     await fs.writeFile(path.join(seed.worktreePath, "unsaved.txt"), "keep this work\n");
-    expect(await svc.sweepTerminalWorkspaces()).toMatchObject({ archived: 0, skippedUndelivered: 1 });
+    expect(await svc.sweepTerminalWorkspaces()).toMatchObject({ archived: 0, skippedUndelivered: 1, skippedDirty: 1, skippedInspectionFailed: 0, skippedDeliveryState: 0 });
     expect(await fs.readFile(path.join(seed.worktreePath, "unsaved.txt"), "utf8")).toBe("keep this work\n");
   });
 
@@ -612,7 +613,11 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
     });
     const scan = vi.spyOn(workspaceGitOperationScheduler, "run");
     try {
-      expect(await service.sweepTerminalWorkspaces()).toMatchObject({ archived: 0, skippedUndelivered: 1 });
+      expect(await service.sweepTerminalWorkspaces()).toMatchObject({ archived: 0, skippedUndelivered: 1, skippedDeliveryState: 1, skippedInspectionFailed: 0, skippedDirty: 0 });
+      const health = await readWorkspaceReaperHealth(db);
+      const active = await db.select().from(executionWorkspaces).where(eq(executionWorkspaces.status, "active"));
+      expect(health.activeWorkspaces).toBe(active.length);
+      expect(health.reaper?.last).toMatchObject({ checked: 1, skippedUndelivered: 0, skippedDeliveryState: 1 });
       const initial = scan.mock.calls.length;
       expect(initial).toBeGreaterThan(0);
       service.terminalWorkspaceWorkSettled(new Set(["issue:unrelated"]));
@@ -1003,7 +1008,9 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
       });
 
       const sweep = await svc.sweepTerminalWorkspaces();
-      expect(sweep).toMatchObject({ archived: 0, skippedUndelivered: 1 });
+      expect(sweep).toMatchObject({ archived: 0, skippedUndelivered: 1, skippedInspectionFailed: 1, skippedDeliveryState: 0, skippedDirty: 0 });
+      const health = await readWorkspaceReaperHealth(db);
+      expect(health.reaper?.last).toMatchObject({ checked: 1, skippedUndelivered: 1, skippedDeliveryState: 0 });
       const [workspace] = await db
         .select({ status: executionWorkspaces.status })
         .from(executionWorkspaces)
