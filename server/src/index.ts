@@ -77,6 +77,7 @@ import detectPort from "detect-port";
 import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { logger } from "./middleware/logger.js";
+import { startMemoryHygiene } from "./services/memory-hygiene.js";
 import { setStartupRecoveryPhase } from "./startup-recovery-state.js";
 import { getBootCommit } from "./server-info.js";
 import {
@@ -1262,6 +1263,8 @@ async function startServerWithDatabaseTeardown(
   skillVersionRetentionInterval.unref?.();
   const skillVersionRetentionStartup = setTimeout(sweepSkillVersionSnapshots, SKILL_VERSION_RETENTION_STARTUP_DELAY_MS);
   skillVersionRetentionStartup.unref?.();
+  // PEN-2004: hand V8's pooled pages back to the OS on a never-idle process.
+  const memoryHygiene = startMemoryHygiene({ logger, env: process.env });
   const nativeHarnessBackupExpiration = nativeHarnessBackupExpirationService(db as any, {
     dryRun: config.nativeHarnessBackupExpirationDryRun,
     closedForDays: config.nativeHarnessBackupExpirationDays,
@@ -2106,6 +2109,7 @@ async function startServerWithDatabaseTeardown(
     await step("systemd notify stopping", () =>
       systemdNotify(["--stopping", `--status=Stopping after ${signal}`]));
     heartbeatSchedulerStopped = true;
+    memoryHygiene.stop();
     clearInterval(skillVersionRetentionInterval);
     clearTimeout(skillVersionRetentionStartup);
     clearTimeout(skillVersionRetentionContinuation);
