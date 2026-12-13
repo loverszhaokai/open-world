@@ -301,7 +301,11 @@ describe("forecastTrains", () => {
         .toEqual([["PEN-183"], [], []]);
     });
 
-    it("breaks a same-slot tie by QUEUE line order", () => {
+    // The train breaks a same-slot tie by PEN-1880 wait time (train_lib.pullup_rank, which
+    // explicitly refuses 行序即优先级). The forecast can't read a clearance time, so it approximates
+    // with QUEUE line order — this pins the mirror's approximation, not the train's rule, and the
+    // two can name different tickets once one slot holds two cleared candidates.
+    it("breaks a same-slot tie by QUEUE line order (mirror approximation, not the train's rule)", () => {
       const first = redline("PEN-703", "cccccccccc", "pc-2026.12.04-17");
       const second = redline("PEN-704", "dddddddddd", "pc-2026.12.04-17");
       const result = run([first, second], [["PEN-703", ["cccccccccc"]], ["PEN-704", ["dddddddddd"]]]);

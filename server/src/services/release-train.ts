@@ -427,10 +427,18 @@ export function forecastTrains(input: ForecastInput): Forecast {
       .slice(0, regs || redTrain ? 1 : maxPerSlot);
     // PEN-1857: `@slot` is the earliest train a ticket may board, not the one it waits for. When a
     // red-line train has nothing it can carry (everything ahead is shipped, waiting, or held — a
-    // `HOLD:` line never clears), train_lib.pull_up takes the next cleared red-line ticket in queue
-    // order instead of running empty. Still one ticket per train, still only cleared red lines, and
-    // nothing moves to a later train: the pulled-up ticket vacates its own slot. A recovery train
-    // (PEN-1886) only ever carries the ticket it was registered for, so it never pulls one up.
+    // `HOLD:` line never clears), train_lib.pull_up takes the next cleared red-line ticket instead
+    // of running empty. Still one ticket per train, still only cleared red lines, and nothing moves
+    // to a later train: the pulled-up ticket vacates its own slot. A recovery train (PEN-1886) only
+    // ever carries the ticket it was registered for, so it never pulls one up.
+    // *Which* ticket it takes is not the same rule on both sides. train_lib.pull_up takes the
+    // earliest `@slot`, then orders the tickets inside that slot by PEN-1880 wait time (when the sha
+    // was cleared, read off ALLOW_REDLINE / RELEASES.md), falling back to issue number with a WARN
+    // (train_lib.pullup_rank: 不按 QUEUE / candidates 的行序). The forecast cannot recompute that —
+    // parseAllowRedline keeps only ident + sha, and the clearance time lives in the line's `at=`,
+    // the clearance card, or the RELEASES.md ledger — so it approximates with `@slot` → QUEUE line
+    // order and may name the wrong ticket once a single slot holds two or more cleared candidates
+    // (delivery.md §4 「已知镜像误差」).
     if (!regs && redTrain && board.length === 0) {
       const next = boardable
         .filter((ident) => {
@@ -444,6 +452,7 @@ export function forecastTrains(input: ForecastInput): Forecast {
         })
         .sort((a, b) => {
           const bySlot = tickets.get(a)!.queueSlot!.localeCompare(tickets.get(b)!.queueSlot!);
+          // Same `@slot`: the train uses PEN-1880 wait time, which isn't readable here — approximate.
           return bySlot !== 0 ? bySlot : queueLine(a) - queueLine(b);
         })[0];
       if (next) {
