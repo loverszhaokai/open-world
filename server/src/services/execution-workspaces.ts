@@ -918,7 +918,9 @@ async function inspectGitCloseReadiness(workspace: ExecutionWorkspace): Promise<
   };
   try {
     if (await existsForGitInspection(workspacePath)) {
-      let directory = path.resolve(workspacePath);
+      // Git resolves cwd physically: a symlink outside the repository may
+      // point to a nested directory inside it. Walk that real ancestor chain.
+      let directory = await fs.realpath(workspacePath);
       while (true) {
         if (await existsForGitInspection(path.join(directory, ".git"))) {
           gitMarkerFound = true;

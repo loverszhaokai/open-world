@@ -682,6 +682,27 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
     } finally { spawn.mockRestore(); }
   });
 
+  it.each(["repository", "worktree"] as const)("scans dirty git subdirectories reached through an external symlink (%s)", async (kind) => {
+    const seed = await seedTerminalWorkspace();
+    const repoRoot = kind === "repository" ? seed.repoRoot : seed.worktreePath;
+    const nested = path.join(repoRoot, "nested", "child");
+    await fs.mkdir(nested, { recursive: true });
+    await fs.writeFile(path.join(nested, "untracked.txt"), "must not skip git status\n");
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-git-symlink-"));
+    tempDirs.add(outside);
+    const linkedCwd = path.join(outside, "linked-child");
+    await fs.symlink(nested, linkedCwd, "dir");
+    await db.update(executionWorkspaces).set({ cwd: linkedCwd, providerRef: linkedCwd })
+      .where(eq(executionWorkspaces.id, seed.executionWorkspaceId));
+    const spawn = vi.spyOn(ChildProcess.prototype, "spawn");
+    try {
+      const readiness = await svc.getCloseReadiness(seed.executionWorkspaceId);
+      expect(readiness?.git).toMatchObject({ repoRoot, hasUntrackedFiles: true });
+      expect(readiness?.warnings.join(" ")).not.toContain("not inside a git repository");
+      expect(spawn).toHaveBeenCalled();
+    } finally { spawn.mockRestore(); }
+  });
+
   it("backs off unchanged terminal candidates while unrelated commits wake the worker", async () => {
     await seedTerminalWorkspace();
     let clock = Date.now();
