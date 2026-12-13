@@ -8,8 +8,12 @@ import { createHash } from "node:crypto";
 import { deliverReport, validateVisual } from "./deliver.mjs";
 
 const env = { PAPERCLIP_API_URL: "http://localhost/api/", PAPERCLIP_API_KEY: "test", PAPERCLIP_RUN_ID: "run" };
-const spec = { issueId: "issue", key: "report", expectedRevisionId: "rev", html: "<h1>Diagram</h1>" };
+// Visual layers must carry the report-generator page skeleton (PEN-1988): toolbar `id="view"` + `id="toc"` nav.
+const rendered = (body) => `<body><div class="toolbar"><select id="view"><option value="analysis">完整分析</option></select></div><main id="content">${body}</main><nav id="toc" aria-label="报告目录"></nav></body>`;
+const spec = { issueId: "issue", key: "report", expectedRevisionId: "rev", html: rendered("<h1>Diagram</h1>") };
 const hash = createHash("sha256").update(spec.html).digest("hex");
+// Resource/link lint fixtures are fragments, not renderer output; exercise the lint alone.
+const lint = (html) => validateVisual(html, { allowHandwritten: "lint fixture" });
 const binding = { documentRevisionId: "rev", attachmentId: "attachment", attachmentSha256: hash, version: "v1", kind: "html" };
 const doc = { key: "report", companyId: "company", issueId: "issue", latestRevisionId: "rev", format: "markdown", body: "Complete evidence", title: "Report", presentation: null, presentationStale: false };
 function harness(initial = doc, options = {}) {
@@ -53,15 +57,23 @@ test("dry run is offline, requires explicit revision and both layers for new rep
   }
   assert.equal((await deliverReport({ ...spec, expectedRevisionId: null, title: "New", markdown: "Full body" }, { request })).dryRun, true);
 });
+test("visual layer must be report-generator output unless --allow-handwritten=<reason> (PEN-1988)", () => {
+  assert.throws(() => validateVisual("<h1>Diagram</h1>"), /not report-generator output/);
+  assert.throws(() => validateVisual('<nav id="toc"></nav>'), /not report-generator output/);
+  for (const empty of ["", "  ", null, undefined]) assert.throws(() => validateVisual("<h1>Diagram</h1>", { allowHandwritten: empty }), /not report-generator output/);
+  assert.doesNotThrow(() => validateVisual("<h1>Diagram</h1>", { allowHandwritten: "python3 missing in sandbox" }));
+  assert.doesNotThrow(() => validateVisual(spec.html));
+});
 test("visual lint rejects external dependencies", () => {
-  assert.throws(() => validateVisual('<script src="https://cdn.invalid/chart.js"></script>'), /Bundle/);
-  assert.throws(() => validateVisual("x".repeat(2 * 1024 * 1024 + 1)), /2 MiB/);
-  assert.doesNotThrow(() => validateVisual('<button onclick="this.textContent=2">1</button>'));
+  assert.throws(() => lint('<script src="https://cdn.invalid/chart.js"></script>'), /Bundle/);
+  assert.throws(() => lint("x".repeat(2 * 1024 * 1024 + 1)), /2 MiB/);
+  assert.doesNotThrow(() => lint('<button onclick="this.textContent=2">1</button>'));
   for (const html of ['<img src="chart.png">', '<img src=/chart.png>', '<style>p{background:url(./chart.png)}</style>', '<img srcset="chart.png 2x">']) {
-    assert.throws(() => validateVisual(html), /Bundle/);
+    assert.throws(() => lint(html), /Bundle/);
   }
-  assert.doesNotThrow(() => validateVisual('<a href="#details">Details</a><img src="data:image/png;base64,AA=="><style>p{background:url(data:image/png;base64,AA==)}</style>'));
-
+  assert.doesNotThrow(() => lint('<a href="#details">Details</a><img src="data:image/png;base64,AA=="><style>p{background:url(data:image/png;base64,AA==)}</style>'));
+  // The lint also applies to rendered pages.
+  assert.throws(() => validateVisual(rendered('<script src="https://cdn.invalid/chart.js"></script>')), /Bundle/);
 });
 test("visual lint allows only explicit HTTPS Growth links on <a href> (PEN-1601)", () => {
   const rel = 'target="_blank" rel="noopener noreferrer"';
@@ -73,7 +85,7 @@ test("visual lint allows only explicit HTTPS Growth links on <a href> (PEN-1601)
     `<a href="https://growth.nb-internal.com/" ${rel} title="a > b">x</a><a href="#top">top</a>`,
     `<a href="https://static.particlenews.com/nova/assets/1/abc.mp4" ${rel}>video</a>`,
     `<a href='https://STATIC.particlenews.com/a.png?x=1&amp;y=2' TARGET=_blank REL="noopener noreferrer">img</a>`,
-  ]) assert.doesNotThrow(() => validateVisual(html), html);
+  ]) assert.doesNotThrow(() => lint(html), html);
   for (const href of [
     "http://growth.nb-internal.com/", "javascript:alert(1)", "data:text/html,<b>x</b>", "//growth.nb-internal.com/", "/labs/adjust",
     "https://growth.nb-internal.com.evil.invalid/", "https://evilgrowth.nb-internal.com/", "https://x.growth.nb-internal.com/",
@@ -83,12 +95,12 @@ test("visual lint allows only explicit HTTPS Growth links on <a href> (PEN-1601)
     "https://static.particlenews.com./", "https://static.particlenews.com@evil.invalid/", "https://user:pw@static.particlenews.com/", "https://static.particlenews.com:8443/",
     "https://particlenews.com/", "https://evil.invalid/?u=https://static.particlenews.com/",
     "https&#58;//growth.nb-internal.com/", "http://172.31.26.17:5101/", "https://172.31.26.17/", "",
-  ]) assert.throws(() => validateVisual(`<a href="${href}" ${rel}>x</a>`), /Visual links|character references/, href);
+  ]) assert.throws(() => lint(`<a href="${href}" ${rel}>x</a>`), /Visual links|character references/, href);
   for (const html of [
     '<a href="https://growth.nb-internal.com/">x</a>', '<a href="https://growth.nb-internal.com/" target="_blank">x</a>',
     '<a href="https://growth.nb-internal.com/" target="_blank" rel="noopener">x</a>', '<a href="https://growth.nb-internal.com/" target="_self" rel="noopener noreferrer">x</a>',
-  ]) assert.throws(() => validateVisual(html), /target="_blank" rel="noopener noreferrer"/, html);
-  assert.throws(() => validateVisual(`<a href="#a" href="https://evil.invalid/" ${rel}>x</a>`), /more than one href/);
+  ]) assert.throws(() => lint(html), /target="_blank" rel="noopener noreferrer"/, html);
+  assert.throws(() => lint(`<a href="#a" href="https://evil.invalid/" ${rel}>x</a>`), /more than one href/);
   // Only <a href> is widened: resources, CSS and other link-bearing tags stay data:/# only.
   for (const html of [
     '<img src="https://static.particlenews.com/x.png">', '<video src="https://static.particlenews.com/x.mp4"></video>', '<img src="https://growth.nb-internal.com/x.png">', '<script src="https://growth.nb-internal.com/x.js"></script>',
@@ -97,7 +109,7 @@ test("visual lint allows only explicit HTTPS Growth links on <a href> (PEN-1601)
     '<video poster="https://growth.nb-internal.com/x.png"></video>', '<area href="https://growth.nb-internal.com/">',
     '<a-link href="https://growth.nb-internal.com/">x</a-link>', '<script>img.src = "https://growth.nb-internal.com/x.png"</script>',
     `<a href="https://growth.nb-internal.com/" ${rel} style="background:url(https://evil.invalid/x.png)">x</a>`,
-  ]) assert.throws(() => validateVisual(html), /Bundle/, html);
+  ]) assert.throws(() => lint(html), /Bundle/, html);
 });
 test("new report saves full Markdown then uploads, binds saved revision and reads back bytes", async () => {
   const h = harness(null);
