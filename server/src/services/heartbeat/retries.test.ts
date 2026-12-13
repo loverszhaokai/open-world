@@ -324,4 +324,45 @@ describePostgres("heartbeat retry module database wiring", () => {
     expect(await deps.getRun(foreign.run.id)).toMatchObject({ status: "scheduled_retry", scheduledRetryAt: foreign.dueAt });
     expect(await retries.retryScheduledRetryNow({ issueId: selected.issue.id, now })).toMatchObject({ outcome: "already_promoted" });
   });
+
+  it("uses a neutral response when a concurrent check advances the due time before promotion", async () => {
+    const { run, issue } = await fixture();
+    const first = boundRetries(), second = boundRetries();
+    const scheduled = await first.retries.scheduleBoundedRetry(run.id, { now, delayMs: 60_000 });
+    if (scheduled.outcome !== "scheduled") throw new Error("Expected retry");
+    function barrier() {
+      let resolve!: () => void;
+      const promise = new Promise<void>((done) => { resolve = done; });
+      return { promise, resolve };
+    }
+    const firstUpdated = barrier();
+    const secondUpdated = barrier();
+    const firstReturned = barrier();
+    // Synchronize only event callbacks; both calls use real DB updates and
+    // dispatch transactions. The later request's due time beats the first now.
+    first.deps.appendRunEvent.mockImplementation(async () => {
+      firstUpdated.resolve();
+      await secondUpdated.promise;
+    });
+    second.deps.appendRunEvent.mockImplementation(async () => {
+      secondUpdated.resolve();
+      await firstReturned.promise;
+    });
+    const earlier = first.retries.retryScheduledRetryNow({ issueId: issue.id, now });
+    await firstUpdated.promise;
+    const later = second.retries.retryScheduledRetryNow({ issueId: issue.id, now: new Date(now.getTime() + 1) });
+    try {
+      const response = await earlier;
+      expect(response).toMatchObject({ outcome: "waiting", scheduledRetry: { runId: scheduled.run.id, status: "scheduled_retry" } });
+      expect(response.message).toBe("Retry check completed. Another check may update its status; this page will refresh automatically.");
+    } finally {
+      firstReturned.resolve();
+      await later;
+    }
+    expect(await later).toMatchObject({ outcome: "promoted", scheduledRetry: { runId: scheduled.run.id, status: "queued" } });
+    expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, run.id)))
+      .toEqual([expect.objectContaining({ id: scheduled.run.id, status: "queued" })]);
+    expect(first.deps.applyRunDispatchPostCommitEffects).not.toHaveBeenCalled();
+    expect(second.deps.applyRunDispatchPostCommitEffects).toHaveBeenCalledTimes(1);
+  });
 });
