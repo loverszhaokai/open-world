@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "packageName": "@paperclipai/skills-catalog",
   "packageVersion": "0.3.1",
-  "generatedAt": "2026-10-06T01:21:47.421Z",
+  "generatedAt": "2026-12-13T21:39:09.810Z",
   "skills": [
     {
       "id": "paperclipai:bundled:docs:doc-maintenance",
@@ -37,6 +37,145 @@
         }
       ],
       "contentHash": "sha256:2e02299210fd17c1fe1867b4ee8c144a11b6fe1fe481f83b8268cfbaaf10f9aa"
+    },
+    {
+      "id": "paperclipai:bundled:docs:report-generator",
+      "key": "paperclipai/bundled/docs/report-generator",
+      "kind": "bundled",
+      "category": "docs",
+      "slug": "report-generator",
+      "name": "report-generator",
+      "description": "Turn Markdown, CSV, SQL output or structured analysis into a traceable, offline-readable interactive HTML report (report.json → validate → render), and use it as the default visual layer for human-facing documents. Instructions and rendered labels are Chinese. 适用于增长 / 留存 / 实验 / 归因 报告、诊断、方案与日报。",
+      "path": "catalog/bundled/docs/report-generator",
+      "entrypoint": "SKILL.md",
+      "trustLevel": "scripts_executables",
+      "compatibility": "compatible",
+      "defaultInstall": true,
+      "recommendedForRoles": [
+        "analyst",
+        "engineer",
+        "operations"
+      ],
+      "requires": [
+        "python3"
+      ],
+      "tags": [
+        "report",
+        "html",
+        "analytics",
+        "visualization"
+      ],
+      "files": [
+        {
+          "path": "SKILL.md",
+          "kind": "skill",
+          "sizeBytes": 11775,
+          "sha256": "9d89d27cc54fbc46a3182df2dfb14d89d19ccbc3bb6ac4d68fcd5a48ac5dc93c"
+        },
+        {
+          "path": "examples/demo.json",
+          "kind": "other",
+          "sizeBytes": 9563,
+          "sha256": "c42530c22e44aa85c582604ff59bb80b36dc21eb5e90578fabfdd9a543a522f2"
+        },
+        {
+          "path": "examples/document-illustration.md",
+          "kind": "markdown",
+          "sizeBytes": 6884,
+          "sha256": "f0318a2ab38ad3886eaaad28b9b74deec95e07dfb167f91ae65ab2ea274a5209"
+        },
+        {
+          "path": "examples/markdown-to-report.md",
+          "kind": "markdown",
+          "sizeBytes": 11304,
+          "sha256": "48ee9400dfe0f3ac625e7f039bd7fe8cc86eb37fdf743e1799926a04270ab2a0"
+        },
+        {
+          "path": "examples/verification.json",
+          "kind": "other",
+          "sizeBytes": 1573,
+          "sha256": "1f3bb3a95181b2279f0b85d20ce5489fa18ff51ba257293350ec968a932aa3fa"
+        },
+        {
+          "path": "prompts/extract.md",
+          "kind": "markdown",
+          "sizeBytes": 1684,
+          "sha256": "86352e553e57f8e93f35a048e7ba87c9f21e7b57ebf8d8ec720045da842f9ed3"
+        },
+        {
+          "path": "prompts/organize.md",
+          "kind": "markdown",
+          "sizeBytes": 1169,
+          "sha256": "cd32cfbc66a1581d42127236fa1449625ef4d869b034add2c5f10449e96fa0f6"
+        },
+        {
+          "path": "prompts/review.md",
+          "kind": "markdown",
+          "sizeBytes": 1295,
+          "sha256": "767452730bd7dcd05579596025660cb4325d17f32e4d345fa0ce12e88d569b41"
+        },
+        {
+          "path": "references/design-system.md",
+          "kind": "reference",
+          "sizeBytes": 1998,
+          "sha256": "93ce4a6b970243642a5f7a2f0d3fa64e9d9b9664396b27f43d8db64f5325a78d"
+        },
+        {
+          "path": "references/scenarios.md",
+          "kind": "reference",
+          "sizeBytes": 883,
+          "sha256": "af02f8c610bca3485ac2138aeb9fb0a48132402054afc056431d147042a3acec"
+        },
+        {
+          "path": "schemas/report.schema.json",
+          "kind": "other",
+          "sizeBytes": 13225,
+          "sha256": "65848829b1cb118851828c284008534170df48f003eac542d3ee1261f6f5c607"
+        },
+        {
+          "path": "scripts/browser_test.py",
+          "kind": "script",
+          "sizeBytes": 7347,
+          "sha256": "bb2b9fa8b5f7ca03402dbd61f9fe1a5e0243a0afc0208e39f52a4fa405959c20"
+        },
+        {
+          "path": "scripts/render.py",
+          "kind": "script",
+          "sizeBytes": 11986,
+          "sha256": "ff8007faf4e3d91af3506b98d9cdf064ed2eedd96ab4ed06ca9a4460a8fa024d"
+        },
+        {
+          "path": "scripts/test_invariants.py",
+          "kind": "script",
+          "sizeBytes": 4475,
+          "sha256": "c4572030425ce4917884974fb163650710efbc82b84328bf7d6cfdf083976f3e"
+        },
+        {
+          "path": "scripts/validate.py",
+          "kind": "script",
+          "sizeBytes": 5410,
+          "sha256": "984a20dffd5882bb5b30041f20db53893f0dba092953a8b5457d53830e54d3fe"
+        },
+        {
+          "path": "templates/report.html",
+          "kind": "other",
+          "sizeBytes": 1052,
+          "sha256": "f9e47050fb7d72a5d947a00a83ea3953c1dc8d6e26c9a89779295b26f401edad"
+        },
+        {
+          "path": "templates/report.js",
+          "kind": "other",
+          "sizeBytes": 4253,
+          "sha256": "01bf645dd9e18e4369da7b18beffc17f82648c6aa18728689752f12f2e5fc477"
+        },
+        {
+          "path": "themes/professional.css",
+          "kind": "other",
+          "sizeBytes": 4812,
+          "sha256": "ee033842a19cf668dd88708e663f8890e5793714a9d2966eb40acb9ac8bdda11"
+        }
+      ],
+      "contentHash": "sha256:8fb7f3fdc140f158db00b83c7f4bb5d8f67ab93a7bf2b72190d989c3b6d88b3d"
     },
     {
       "id": "paperclipai:bundled:paperclip-operations:issue-triage",

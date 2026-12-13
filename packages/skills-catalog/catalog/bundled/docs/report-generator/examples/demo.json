@@ -1,0 +1,406 @@
+{
+  "schema_version": "1.0",
+  "report": {
+    "id": "demo",
+    "title": "增长变化分析 · 合成示例",
+    "type": "root_cause_analysis",
+    "updated_at": "2026-12-12",
+    "language": "zh-CN",
+    "owner": "示例负责人",
+    "scope": "展示格式、追溯与交互；不用于业务判断",
+    "synthetic": true
+  },
+  "summary": "合成当前值75，相比基准100下降25%；贡献项-15和-10与总变化闭合。",
+  "findings": [
+    {
+      "text": "下降25%仅为幅度描述，不意味着统计显著。",
+      "status": "observed",
+      "source_ids": [
+        "S1"
+      ]
+    },
+    {
+      "text": "渠道变化的业务原因待验证，不能从贡献直接推断因果。",
+      "status": "hypothesis",
+      "source_ids": [
+        "S1"
+      ]
+    }
+  ],
+  "metrics": [
+    {
+      "id": "users",
+      "label": "日均用户（合成）",
+      "point": {
+        "dataset_id": "current",
+        "row": 0,
+        "column": "value"
+      },
+      "baseline": {
+        "dataset_id": "baseline",
+        "row": 0,
+        "column": "value"
+      },
+      "direction": "higher_is_better"
+    }
+  ],
+  "sections": [
+    {
+      "id": "attribution",
+      "title": "变化贡献",
+      "summary": "两项贡献之和为-25。",
+      "blocks": [
+        {
+          "type": "dataset",
+          "dataset_id": "attribution",
+          "core": true
+        },
+        {
+          "type": "text",
+          "text": "贡献闭合仅验证算术一致性，不验证业务因果。",
+          "status": "hypothesis",
+          "source_ids": [
+            "S1"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "trend",
+      "title": "时间序列与分类",
+      "summary": "缺失观测保留缺口。",
+      "blocks": [
+        {
+          "type": "dataset",
+          "dataset_id": "trend",
+          "core": false
+        },
+        {
+          "type": "dataset",
+          "dataset_id": "channels",
+          "core": false
+        },
+        {
+          "type": "dataset",
+          "dataset_id": "cpa",
+          "core": false
+        }
+      ]
+    }
+  ],
+  "datasets": [
+    {
+      "id": "current",
+      "title": "当前值",
+      "unit": "users",
+      "window": "2026-12-01 至 2026-12-06",
+      "baseline_window": "2026-11-24 至 2026-11-29",
+      "timezone": "UTC",
+      "definition": "合成日均用户数；不代表真实分析",
+      "filters": "全部合成样本",
+      "source_ids": [
+        "S1"
+      ],
+      "columns": [
+        {
+          "key": "label",
+          "label": "分类",
+          "type": "text"
+        },
+        {
+          "key": "value",
+          "label": "用户数",
+          "type": "number",
+          "precision": 0
+        }
+      ],
+      "rows": [
+        [
+          "本期",
+          75
+        ]
+      ],
+      "chart": "table",
+      "limitations": "合成测试数据，禁止用于决策"
+    },
+    {
+      "id": "baseline",
+      "title": "基准值",
+      "unit": "users",
+      "window": "2026-11-24 至 2026-11-29",
+      "baseline_window": "2026-11-24 至 2026-11-29",
+      "timezone": "UTC",
+      "definition": "合成日均用户数；不代表真实分析",
+      "filters": "全部合成样本",
+      "source_ids": [
+        "S1"
+      ],
+      "columns": [
+        {
+          "key": "label",
+          "label": "分类",
+          "type": "text"
+        },
+        {
+          "key": "value",
+          "label": "用户数",
+          "type": "number",
+          "precision": 0
+        }
+      ],
+      "rows": [
+        [
+          "上期",
+          100
+        ]
+      ],
+      "chart": "table",
+      "limitations": "合成测试数据，禁止用于决策"
+    },
+    {
+      "id": "attribution",
+      "title": "贡献合计与变化一致",
+      "unit": "users",
+      "window": "2026-12-01 至 2026-12-06",
+      "baseline_window": "2026-11-24 至 2026-11-29",
+      "timezone": "UTC",
+      "definition": "合成日均用户数；不代表真实分析",
+      "filters": "全部合成样本",
+      "source_ids": [
+        "S1"
+      ],
+      "columns": [
+        {
+          "key": "label",
+          "label": "分类",
+          "type": "text"
+        },
+        {
+          "key": "value",
+          "label": "用户数",
+          "type": "number",
+          "precision": 0
+        }
+      ],
+      "rows": [
+        [
+          "渠道 A",
+          -15
+        ],
+        [
+          "渠道 B",
+          -10
+        ]
+      ],
+      "chart": "waterfall",
+      "limitations": "合成测试数据，禁止用于决策",
+      "start": 100,
+      "end": 75
+    },
+    {
+      "id": "trend",
+      "title": "观测时间存在缺口",
+      "unit": "users",
+      "window": "2026-12-01 至 2026-12-06",
+      "baseline_window": "2026-11-24 至 2026-11-29",
+      "timezone": "UTC",
+      "definition": "合成日均用户数；不代表真实分析",
+      "filters": "全部合成样本",
+      "source_ids": [
+        "S1"
+      ],
+      "columns": [
+        {
+          "key": "label",
+          "label": "日期",
+          "type": "date"
+        },
+        {
+          "key": "value",
+          "label": "用户数",
+          "type": "number",
+          "precision": 0
+        }
+      ],
+      "rows": [
+        [
+          "2026-12-01",
+          100
+        ],
+        [
+          "2026-12-02",
+          90
+        ],
+        [
+          "2026-12-03",
+          null
+        ],
+        [
+          "2026-12-04",
+          75
+        ],
+        [
+          "2026-12-06",
+          80
+        ]
+      ],
+      "chart": "line",
+      "limitations": "合成测试数据，禁止用于决策",
+      "interval_days": 1
+    },
+    {
+      "id": "channels",
+      "title": "分类对比（测试）",
+      "unit": "users",
+      "window": "2026-12-01 至 2026-12-06",
+      "baseline_window": "2026-11-24 至 2026-11-29",
+      "timezone": "UTC",
+      "definition": "合成日均用户数；不代表真实分析",
+      "filters": "全部合成样本",
+      "source_ids": [
+        "S1"
+      ],
+      "columns": [
+        {
+          "key": "label",
+          "label": "分类",
+          "type": "text"
+        },
+        {
+          "key": "value",
+          "label": "用户数",
+          "type": "number",
+          "precision": 0
+        }
+      ],
+      "rows": [
+        [
+          "组 1",
+          10
+        ],
+        [
+          "组 2",
+          20
+        ],
+        [
+          "组 3",
+          30
+        ],
+        [
+          "组 4",
+          40
+        ],
+        [
+          "组 5",
+          50
+        ],
+        [
+          "组 6",
+          60
+        ],
+        [
+          "组 7",
+          70
+        ],
+        [
+          "组 8",
+          80
+        ],
+        [
+          "组 9",
+          90
+        ],
+        [
+          "组 10",
+          100
+        ]
+      ],
+      "chart": "bar",
+      "limitations": "合成测试数据，禁止用于决策"
+    },
+    {
+      "id": "cpa",
+      "title": "CPA 方向与阈值（合成）",
+      "unit": "USD",
+      "window": "2026-12-01 至 2026-12-06",
+      "baseline_window": "2026-11-24 至 2026-11-29",
+      "timezone": "UTC",
+      "definition": "合成成本/转化；当前与基准同口径",
+      "filters": "全部合成样本",
+      "source_ids": [
+        "S1"
+      ],
+      "columns": [
+        {
+          "key": "label",
+          "label": "渠道",
+          "type": "text"
+        },
+        {
+          "key": "baseline",
+          "label": "基准 CPA",
+          "type": "number",
+          "precision": 2
+        },
+        {
+          "key": "current",
+          "label": "当前 CPA",
+          "type": "number",
+          "precision": 2,
+          "baseline_column": "baseline",
+          "direction": "lower_is_better"
+        }
+      ],
+      "rows": [
+        [
+          "渠道A",
+          100,
+          120
+        ],
+        [
+          "渠道B",
+          100,
+          80
+        ],
+        [
+          "渠道C",
+          0,
+          20
+        ]
+      ],
+      "chart": "table",
+      "limitations": "合成测试数据，禁止用于决策"
+    }
+  ],
+  "sources": [
+    {
+      "id": "S1",
+      "title": "内置合成 fixture",
+      "locator": "examples/demo.json",
+      "excerpt": "合成数据：基准100，当前75；渠道A贡献-15，渠道B贡献-10。趋势12月1日100、2日90、3日缺失、4日75、6日80。仅用于软件测试，不代表任何真实业务。 分类测试组1至10，各组值为组号乘10。 CPA合成数据：渠道A基准100当前120、渠道B基准100当前80、渠道C基准0当前20。"
+    }
+  ],
+  "actions": [
+    {
+      "text": "补充真实证据后再做业务判断",
+      "owner": "示例分析负责人",
+      "due": "真实报告生成前",
+      "acceptance": "输入源数据与查询口径可逐项核对"
+    }
+  ],
+  "history": [
+    {
+      "date": "2026-12-12",
+      "text": "首次创建合成演示。"
+    }
+  ],
+  "original_markdown": "# 合成测试输入\n\n合成数据：基准100，当前75；渠道A贡献-15，渠道B贡献-10。趋势12月1日100、2日90、3日缺失、4日75、6日80。仅用于软件测试，不代表任何真实业务。 分类测试组1至10，各组值为组号乘10。 CPA合成数据：渠道A基准100当前120、渠道B基准100当前80、渠道C基准0当前20。",
+  "coverage": [
+    {
+      "locator": "完整合成测试输入",
+      "disposition": "retained",
+      "target": "datasets / sources / original_markdown"
+    }
+  ],
+  "theme": "professional_light"
+}

@@ -1,0 +1,43 @@
+{
+  "ok": true,
+  "version": "1.1",
+  "date": "2026-12-12",
+  "checks": [
+    "1440px: modes, tables, navigation, overflow, print passed",
+    "390px: modes, tables, navigation, overflow, print passed",
+    "no JavaScript: core content and table visible",
+    "sandboxed srcdoc preview: 15 in-page links stay same-document (no frame navigation)"
+  ],
+  "javascript_errors": [],
+  "network_requests": [],
+  "limitations": "Does not establish business truth or cross-browser compatibility.",
+  "skill_structure": "SKILL.md frontmatter name/description present",
+  "invariant_tests": {
+    "passed": 18,
+    "failed": 0
+  },
+  "review_type": "author self-check",
+  "browser_environment": "Playwright (python) + Chromium 1234 headless (REPORT_BROWSER_PATH), TMPDIR=/tmp",
+  "sandbox_regression": "demo rendered by v1.0 fails the nested-srcdoc check (frame navigation blocked); v1.1 passes",
+  "supported_charts": [
+    "line",
+    "bar",
+    "waterfall"
+  ],
+  "table_fallbacks": [
+    "funnel",
+    "stacked",
+    "heatmap",
+    "scatter",
+    "flow",
+    "timeline"
+  ],
+  "changes_1_1": [
+    "templates/report.js: in-page links navigate via location.hash (same-document) so sandboxed srcdoc previews do not block them",
+    "scripts/render.py: source URLs link only for preview-allowlisted hosts, otherwise plain text",
+    "scripts/browser_test.py: nested srcdoc sandbox TOC click check",
+    "scripts/test_invariants.py: +2 tests",
+    "SKILL.md: OpenWorld delivery section"
+  ],
+  "scope": "Skill implementation validation; synthetic fixture is not business evidence."
+}
