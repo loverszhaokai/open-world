@@ -9,8 +9,10 @@ export interface DocumentAnnotationHashTarget {
    *   properties pane. Since PEN-2181 this is also the default for every
    *   document link, so plain `#document-<key>` behaves the same way.
    * - `panel` (PEN-2181): opt out — open the document in the docked side
-   *   pane at its current size. Used by in-pane links (e.g. the document
-   *   header's "updated …" reload) that must not resize the pane.
+   *   pane at its current size. Reserved for links rendered inside the pane
+   *   that must not resize it; no product link emits it yet. Note the classic
+   *   `IssueDocumentsSection` resolves `#document-<key>` with a plain prefix
+   *   slice, so links rendered there must stay query-free.
    */
   viewer: "full" | "panel" | null;
 }

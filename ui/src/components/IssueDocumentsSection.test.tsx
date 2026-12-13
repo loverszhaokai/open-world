@@ -26,6 +26,10 @@ const markdownEditorMockState = vi.hoisted(() => ({
   emitMountEmptyChange: false,
 }));
 
+const routerMockState = vi.hoisted(() => ({
+  hash: "",
+}));
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -58,7 +62,7 @@ vi.mock("../hooks/useAutosaveIndicator", () => ({
 }));
 
 vi.mock("@/lib/router", () => ({
-  useLocation: () => ({ hash: "" }),
+  useLocation: () => ({ hash: routerMockState.hash }),
 }));
 
 vi.mock("./MarkdownBody", () => ({
@@ -293,6 +297,7 @@ describe("IssueDocumentsSection", () => {
     window.localStorage.clear();
     vi.clearAllMocks();
     markdownEditorMockState.emitMountEmptyChange = false;
+    routerMockState.hash = "";
   });
 
   afterEach(() => {
@@ -341,6 +346,76 @@ describe("IssueDocumentsSection", () => {
       root.unmount();
     });
     queryClient.clear();
+  });
+
+  // PEN-2181 regression: this section resolves `#document-<key>` hashes with a
+  // plain prefix slice, so the header's "updated …" link must stay a bare
+  // `#document-<key>` href. Any query suffix (e.g. `&viewer=panel`) turns the
+  // click into a dead link that neither unfolds nor highlights the document.
+  it("unfolds and highlights the document targeted by the header's updated link", async () => {
+    const issue = createIssue();
+    const root = createRoot(container);
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    const scrollIntoView = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+
+    mockIssuesApi.listDocuments.mockResolvedValue([
+      createIssueDocument({ key: "plan", body: "# Plan" }),
+      createIssueDocument({ id: "document-report", key: "report", title: "Report", body: "# Report body" }),
+    ]);
+
+    const render = async () => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <IssueDocumentsSection issue={issue} canDeleteDocuments={false} />
+          </QueryClientProvider>,
+        );
+      });
+      await flush();
+      await flush();
+    };
+
+    try {
+      await render();
+
+      const reportCard = container.querySelector("#document-report");
+      expect(reportCard).toBeTruthy();
+      expect(reportCard?.textContent).toContain("# Report body");
+
+      // Fold the document the way a user would, then make sure it stayed folded.
+      const collapseButton = reportCard?.querySelector('button[aria-label="Collapse report document"]');
+      expect(collapseButton).toBeTruthy();
+      await act(async () => {
+        collapseButton?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      await flush();
+      expect(reportCard?.textContent).not.toContain("# Report body");
+      expect(reportCard?.className).not.toContain("border-primary/50");
+
+      const updatedLink = Array.from(reportCard?.querySelectorAll("a") ?? [])
+        .find((anchor) => anchor.textContent?.startsWith("updated"));
+      expect(updatedLink?.getAttribute("href")).toBe("#document-report");
+
+      routerMockState.hash = updatedLink!.getAttribute("href")!;
+      await render();
+
+      expect(reportCard?.textContent).toContain("# Report body");
+      expect(reportCard?.className).toContain("border-primary/50");
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+      await act(async () => {
+        root.unmount();
+      });
+      queryClient.clear();
+    }
   });
 
   it("copies document bodies through the plain HTTP clipboard fallback", async () => {

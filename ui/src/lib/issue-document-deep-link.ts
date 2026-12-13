@@ -16,7 +16,7 @@ export type IssueDocumentDeepLinkRoute =
  * report in the thread lands straight on the full-size reading surface instead
  * of a docked drawer that needs a second "maximize" click. `viewer=full`
  * (LOOA-2181) keeps meaning the same thing for external links; `viewer=panel`
- * opts out for in-pane links that must not resize the pane.
+ * is the opt-out for future in-pane links that must not resize the pane.
  */
 export function resolveIssueDocumentDeepLink(hash: string): IssueDocumentDeepLinkRoute | null {
   const target = parseDocumentAnnotationHash(hash);
