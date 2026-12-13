@@ -76,6 +76,30 @@ describe("GET /health", () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
   });
+  it("reads workspace metrics only when requested and preserves unavailable counts", async () => {
+    const db = createHealthyDb();
+    const app = createApp(db);
+    const ordinary = await request(app).get("/health");
+    expect(ordinary.body.workspaceReaper).toBeUndefined();
+    const result = await request(app).get("/health?workspaceMetrics=1");
+    expect(result.body.workspaceReaper).toMatchObject({ activeWorkspaces: null, activeCountStatus: "unavailable", reaper: null });
+  });
+
+  it.each(["board", "agent", "none"])("limits instance workspace totals to operators (%s)", async (actor) => {
+    const db = {
+      execute: vi.fn().mockResolvedValue([{ active: 17 }]),
+      select: vi.fn(() => ({ from: vi.fn(() => ({ where: vi.fn().mockResolvedValue([{ count: 1 }]) })) })),
+    } as unknown as Db;
+    const app = express();
+    app.use((req, _res, next) => { (req as any).actor = { type: actor }; next(); });
+    app.use("/health", healthRoutes(db, { deploymentMode: "authenticated", deploymentExposure: "private",
+      authReady: true, companyDeletionEnabled: false, serverInfo: testServerInfo }));
+    const result = await request(app).get("/health?workspaceMetrics=1");
+    expect(result.status).toBe(200);
+    if (actor === "board") expect(result.body.workspaceReaper.activeWorkspaces).toBe(17);
+    else expect(result.body.workspaceReaper).toBeUndefined();
+  });
+
   it("returns 200 with status ok", async () => {
     const app = createApp();
     const res = await request(app).get("/health");

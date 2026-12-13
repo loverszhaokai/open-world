@@ -1,3 +1,4 @@
+import { recordWorkspaceReaperSweep } from "./workspace-reaper-health.js";
 import { effectiveProjectWorkspacePolicy } from "./project-workspace-provider.js";
 import { inspectPluginWorkspace, removePluginWorkspace, restorePluginWorkspace, type WorkspaceWorkers } from "./plugin-workspaces.js";
 import { acquireExecutionWorkspaceLifecycleLock, withExecutionWorkspaceLifecycleLock } from "./execution-workspace-lifecycle-lock.js";
@@ -3239,7 +3240,10 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
           cleanupFailed: 0,
           skippedActiveRun: 0,
           skippedNonTerminalTree: 0,
-          skippedUndelivered: 0,
+          skippedUndelivered: 0, // Legacy aggregate; health exposes the disjoint reasons below.
+          skippedInspectionFailed: 0,
+          skippedDirty: 0,
+          skippedDeliveryState: 0,
           skippedRace: 0,
           skippedReopened: 0,
           skippedCooldown: 0,
@@ -3314,7 +3318,10 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
         cleanupFailed: 0,
         skippedActiveRun: 0,
         skippedNonTerminalTree: 0,
-        skippedUndelivered: 0,
+        skippedUndelivered: 0, // Legacy aggregate; health exposes the disjoint reasons below.
+        skippedInspectionFailed: 0,
+        skippedDirty: 0,
+        skippedDeliveryState: 0,
         skippedRace: 0,
         skippedReopened: 0,
         skippedCooldown: 0,
@@ -3467,6 +3474,7 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
         }
         const { git, statusInspectionSucceeded } = await inspection;
         if (!statusInspectionSucceeded) {
+          result.skippedInspectionFailed += 1;
           result.skippedUndelivered += 1;
           continue;
         }
@@ -3488,6 +3496,7 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
           continue;
         }
         if (assessment.workspaceDirty) {
+          result.skippedDirty += 1;
           result.skippedUndelivered += 1;
           continue;
         }
@@ -3495,6 +3504,7 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
           assessment.deliveryState !== "merged_via_pr"
           && assessment.deliveryState !== "merged_by_ancestry"
         ) {
+          result.skippedDeliveryState += 1;
           result.skippedUndelivered += 1;
           continue;
         }
@@ -3741,6 +3751,7 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
           });
         }
       }
+      recordWorkspaceReaperSweep(db, result);
       return result;
       } catch (error) {
         terminalSweepCursor = previousCursor;

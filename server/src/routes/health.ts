@@ -1,3 +1,4 @@
+import { readWorkspaceReaperHealth } from "../services/workspace-reaper-health.js";
 import { supportsLocalAiLogin } from "../services/local-ai-login-policy.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { Router } from "express";
@@ -413,6 +414,12 @@ export function healthRoutes(
       ? inspectDatabaseBackupHealth(opts.databaseBackupHealth)
       : undefined;
     const warnings = databaseBackup?.warnings.length ? databaseBackup.warnings : undefined;
+    // Opt-in operator read: keep normal liveness cheap and do not expose instance
+    // totals to company-scoped agents or anonymous authenticated-mode callers.
+    const workspaceReaper = db && req.query.workspaceMetrics === "1"
+      && (opts.deploymentMode !== "authenticated" || req.actor?.type === "board")
+      ? await readWorkspaceReaperHealth(db) : undefined;
+
     const nativeRecovery = exposeFullDetails
       ? await nativeRestartRecoverySummary(db).catch((error) => {
           logger.warn({ err: error }, "native recovery health summary failed");
@@ -465,6 +472,7 @@ export function healthRoutes(
       serverInfo,
       startupRecovery,
       nativeRecovery,
+      ...(workspaceReaper ? { workspaceReaper } : {}),
       ...(databaseBackup ? { databaseBackup } : {}),
       ...(warnings ? { warnings } : {}),
       ...(devServer ? { devServer } : {}),
