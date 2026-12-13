@@ -35,7 +35,7 @@ node scripts/health/workspace-reaper-probe.mjs \
 
 单进程顺序探测：完成一轮后等 60 秒再读，超时 10 秒；不要多个进程共用一个 state 文件。state 使用原子替换、0600 权限，重启探针可保留计时，服务重启或计数回退重置计时。输出 JSONL 到现有监控日志，`status=alert` / `alerts` 为告警；单次执行返回码 2 表示告警、0 表示通过；脚本运行/存储错误非零退出。`--watch` 持续输出，需由既有日志告警器订阅 `status=alert`，本变更不擅自创建外发通道或安装线上服务。
 
-同一观察间隔对累计值做差，再分别输出 inspection、deliveryState 和 combined 比例；不平均各页比例。combined = 两道闸之和 / checked。严格大于 90% 持续 24 小时才告警；等于 90% 重置。checked 差值为零不算连续证据。采样间隔超过 10 分钟、reaper 读数超过 10 分钟、服务重启或失败探测打断连续性。陈旧读数报 observation_unavailable，不能当作零跳过；空闲 reaper 也可能没有新样本，需结合 active 和工作状态判断。
+统计窗口为相邻两次成功探测之间新完成的全部页（可能一页或多页；不是全库完整轮转）。同一观察间隔对累计值做差，再分别输出 inspection、deliveryState 和 combined 比例；不平均各页比例。combined = 两道闸之和 / checked。严格大于 90% 持续 24 小时才告警；等于 90% 重置。按 sweeps 和 completedAt 判断是否有新完成页。重复读取同一新鲜页时保留 highSince，ratios=null 表示本次没有新比例；不能把重复读取当作新扫描的零分母。新完成页的 checked 差值为零才打断连续证据。采样间隔超过 10 分钟、reaper 读数超过 10 分钟、服务重启或失败探测打断连续性。陈旧读数报 observation_unavailable，不能当作零跳过；空闲 reaper 也可能没有新样本，需结合 active 和工作状态判断。
 
 `latencyMs` 包含请求、事件循环排队、响应与 JSON 读取；不在被阻塞的服务内部自测。不记录 token 或响应错误正文。不传 `--latency-ms` 时明确标记待第一班实测定阈值，不伪装已开启延迟阈值告警。第一班上线验收取连续样本并由执行人定阈值后，使用 `--latency-ms=<实测确定的毫秒值>` 启动。请求失败/超时始终告警。选择延迟指标，未额外埋点统计全部 git spawn。
 

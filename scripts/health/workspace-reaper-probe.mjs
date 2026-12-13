@@ -13,19 +13,31 @@ export function evaluate(previous, sample, now = Date.now()) {
     && now >= previous.at && now - previous.at <= MAX_GAP;
   const delta = compatible ? Object.fromEntries(Object.entries(r.totals).map(([k, v]) => [k, v - (previous.totals[k] ?? 0)])) : null;
   const valid = delta && Object.values(delta).every(v => Number.isFinite(v) && v >= 0);
-  let highSince = compatible ? previous.highSince : null;
+  // A poll is not a completed sweep. Keep the page identity in persisted state
+  // so a one-minute poll does not erase a streak between five-minute sweeps.
+  const hasPageIdentity = compatible && Number.isSafeInteger(r.sweeps)
+    && Number.isSafeInteger(previous.sweeps);
+  const newPages = hasPageIdentity && r.sweeps > previous.sweeps
+    && Date.parse(r.completedAt) >= Date.parse(previous.completedAt);
+  const unchanged = hasPageIdentity && r.sweeps === previous.sweeps
+    && r.completedAt === previous.completedAt && valid && Object.values(delta).every(v => v === 0);
+  let highSince = compatible ? previous.highSince ?? null : null;
   let ratios = null;
   if (!fresh) { alerts.push('reaper_observation_unavailable'); highSince = null; }
-  if (valid && delta.checked > 0) {
+  if (newPages && valid && delta.checked > 0) {
     ratios = { inspection: delta.skippedUndelivered / delta.checked,
       deliveryState: delta.skippedDeliveryState / delta.checked,
       combined: (delta.skippedUndelivered + delta.skippedDeliveryState) / delta.checked };
     highSince = ratios.combined > 0.9 ? highSince ?? now : null;
-  } else highSince = null; // No denominator is not evidence of continuous high skips.
+  } else if (!unchanged) {
+    // A newly completed empty page, reset, malformed identity or counter
+    // rollback breaks the evidence. Repeated fresh reads alone do not.
+    highSince = null;
+  }
   if (highSince !== null && now - highSince >= DAY) alerts.push('reaper_gate_skip_over_90_percent_for_24h');
   if (sample.workspaceReaper?.activeCountStatus !== 'ok') alerts.push('active_workspace_count_unavailable');
   return { alerts, ratios, state: { at: now, boot: sample.processStartedAt, since: r?.since,
-    totals: r?.totals, highSince } };
+    sweeps: r?.sweeps, completedAt: r?.completedAt, totals: r?.totals, highSince } };
 }
 
 export async function probe({ url, statePath, latencyMs = null, timeoutMs = 10000 }) {
