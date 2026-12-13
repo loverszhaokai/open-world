@@ -8,20 +8,35 @@ describe("resolveIssueDocumentDeepLink", () => {
     });
   });
 
-  it("routes plan to its dedicated pane tab", () => {
+  it("routes plan to its dedicated pane tab, maximized by default", () => {
     expect(resolveIssueDocumentDeepLink("#document-plan")).toEqual({
       kind: "properties-pane",
       tab: "plans",
       documentKey: "plan",
-      maximize: false,
+      maximize: true,
     });
   });
 
-  it("routes ordinary and annotated documents to a dedicated document tab", () => {
+  it("routes ordinary and annotated documents to a dedicated document tab, maximized by default", () => {
     expect(resolveIssueDocumentDeepLink("#document-qa%20evidence&thread=thread-1")).toEqual({
       kind: "properties-pane",
       tab: "document",
       documentKey: "qa evidence",
+      maximize: true,
+    });
+  });
+
+  it("keeps the docked pane size for viewer=panel links", () => {
+    expect(resolveIssueDocumentDeepLink("#document-report&viewer=panel")).toEqual({
+      kind: "properties-pane",
+      tab: "document",
+      documentKey: "report",
+      maximize: false,
+    });
+    expect(resolveIssueDocumentDeepLink("#document-plan&viewer=panel")).toEqual({
+      kind: "properties-pane",
+      tab: "plans",
+      documentKey: "plan",
       maximize: false,
     });
   });

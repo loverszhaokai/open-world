@@ -2416,6 +2416,54 @@ describe("IssueDetail", () => {
     });
   });
 
+  it.each([false, true])("maximizes the desktop pane when a report file is opened in a tab (mobile: %s)", async (isMobile) => {
+    // PEN-2181: "Open in tab" on a report file must land on the full-size
+    // pane directly, without a second click on the maximize button. Mobile
+    // uses the full-screen sheet, so no maximize request is made there.
+    mockSidebarState.isMobile = isMobile;
+    mockPanelState.panelVisible = false;
+    mockIssuesApi.get.mockResolvedValue(createIssue());
+    mockIssuesApi.listWorkProducts.mockResolvedValue([
+      createArtifactWorkProduct({
+        id: "artifact-report",
+        attachmentId: "00000000-0000-4000-8000-000000000009",
+        contentType: "text/html",
+        originalFilename: "report-visual.html",
+      }),
+    ]);
+    await act(async () => {
+      renderIssueView();
+    });
+    const openInTab = () => container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open in tab: report-visual.html"]',
+    );
+    await waitForAssertion(() => {
+      expect(openInTab()).not.toBeNull();
+    });
+    expect(mockRequestPanelMaximize).not.toHaveBeenCalled();
+
+    await act(async () => openInTab()!.click());
+
+    if (isMobile) {
+      expect(mockRequestPanelMaximize).not.toHaveBeenCalled();
+      return;
+    }
+    expect(mockSetPanelVisible).toHaveBeenCalledWith(true);
+    expect(mockRequestPanelMaximize).toHaveBeenCalledTimes(1);
+    const panelProps = () => mockOpenPanel.mock.calls.at(-1)?.[0]?.props.children?.props as {
+      openAttachment?: { id: string; title: string } | null;
+    } | undefined;
+    await waitForAssertion(() => {
+      expect(panelProps()?.openAttachment).toMatchObject({
+        id: "00000000-0000-4000-8000-000000000009",
+        title: "report-visual.html",
+      });
+    });
+    // No document hash is active, so the deep-link routing effect must not
+    // drop the attachment's request before the pane consumes it.
+    expect(mockClearPanelMaximizeRequest).not.toHaveBeenCalled();
+  });
+
   it("opens Artifacts for existing output without discarding a document deep link", async () => {
     mockLocation.hash = "#document-agents";
     mockIssuesApi.get.mockResolvedValue(createIssue({

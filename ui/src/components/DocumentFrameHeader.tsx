@@ -164,7 +164,9 @@ export function DocumentFrameHeader({
           ) : null}
           {updatedAt ? (
             <a
-              href={updatedHref ?? `#document-${encodeURIComponent(documentKey)}`}
+              // `viewer=panel` (PEN-2181): reloading from inside the pane must not
+              // resize it; only thread/activity links open maximized by default.
+              href={updatedHref ?? `#document-${encodeURIComponent(documentKey)}&viewer=panel`}
               className="truncate text-(length:--text-micro) text-muted-foreground transition-colors hover:text-foreground hover:underline"
             >
               updated {relativeTime(updatedAt)}
