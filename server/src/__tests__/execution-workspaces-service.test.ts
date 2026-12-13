@@ -1,6 +1,6 @@
 import * as localServiceSupervisor from "../services/local-service-supervisor.js";
 import { EMBEDDED_POSTGRES_TEST_TIMEOUT_MS } from "@paperclipai/db";
-import { execFile } from "node:child_process";
+import { ChildProcess, execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -601,6 +601,85 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
       scan.mockRestore();
       select.mockRestore();
     }
+  });
+
+  it("skips git spawning for 867 non-git candidates and retains five-minute backoff", async () => {
+    const seed = await seedTerminalWorkspace();
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-non-git-"));
+    tempDirs.add(root);
+    const [original] = await db.select().from(executionWorkspaces)
+      .where(eq(executionWorkspaces.id, seed.executionWorkspaceId));
+    const directories = Array.from({ length: 867 }, (_, i) => path.join(root, String(i)));
+    await Promise.all(directories.map(directory => fs.mkdir(directory)));
+    const rows = directories.map((cwd, i) => ({
+      ...original!, id: i === 0 ? seed.executionWorkspaceId : randomUUID(),
+      providerType: "local_fs", strategyType: "isolated_directory", cwd, providerRef: cwd,
+      repoUrl: null, branchName: null, baseRef: null, updatedAt: new Date("2020-01-01"),
+    }));
+    await db.update(executionWorkspaces).set(rows[0]!).where(eq(executionWorkspaces.id, seed.executionWorkspaceId));
+    await db.insert(executionWorkspaces).values(rows.slice(1));
+    let clock = Date.now();
+    const service = executionWorkspaceService(db, {
+      workspaceReaperCooldownDays: 0, terminalWorkspaceInspectionBackoffMs: 300_000,
+      now: () => new Date(clock),
+    });
+    const spawn = vi.spyOn(ChildProcess.prototype, "spawn");
+    try {
+      const readiness = await service.getCloseReadiness(seed.executionWorkspaceId);
+      expect(readiness).toMatchObject({ git: null, deliveryState: "unknown", state: "ready_with_warnings", blockingReasons: [] });
+      expect(readiness?.warnings.join(" ")).toContain("not inside a git repository");
+      expect(await service.sweepTerminalWorkspaces(1000)).toMatchObject({ archived: 0, skippedUndelivered: 867 });
+      clock += 299_999;
+      expect(await service.sweepTerminalWorkspaces(1000)).toMatchObject({ archived: 0, skippedBackoff: 867 });
+      clock += 1;
+      expect(await service.sweepTerminalWorkspaces(1000)).toMatchObject({ archived: 0, skippedUndelivered: 867, skippedBackoff: 0 });
+      expect(spawn).not.toHaveBeenCalled();
+    } finally { spawn.mockRestore(); }
+  }, 60_000);
+
+  it("treats missing cwd inside a git parent as non-git without spawning", async () => {
+    const seed = await seedTerminalWorkspace();
+    const missing = path.join(seed.repoRoot, "does-not-exist");
+    await db.update(executionWorkspaces).set({ cwd: missing, providerRef: missing })
+      .where(eq(executionWorkspaces.id, seed.executionWorkspaceId));
+    const spawn = vi.spyOn(ChildProcess.prototype, "spawn");
+    try {
+      expect(await svc.getCloseReadiness(seed.executionWorkspaceId)).toMatchObject({ git: null });
+      expect(spawn).not.toHaveBeenCalled();
+    } finally { spawn.mockRestore(); }
+  });
+
+  it("blocks close on filesystem access errors instead of treating them as non-git", async () => {
+    const seed = await seedTerminalWorkspace();
+    const stat = vi.spyOn(fs, "stat").mockRejectedValue(Object.assign(new Error("permission denied"), { code: "EACCES" }));
+    const spawn = vi.spyOn(ChildProcess.prototype, "spawn");
+    try {
+      const readiness = await svc.getCloseReadiness(seed.executionWorkspaceId);
+      expect(readiness?.blockingReasons).toContain("Paperclip could not verify the workspace git status. Retry before destructive cleanup.");
+      expect(spawn).not.toHaveBeenCalled();
+    } finally { stat.mockRestore(); spawn.mockRestore(); }
+  });
+
+  it("still scans 11 git paths including ancestor discovery and a worktree git file", async () => {
+    const seed = await seedTerminalWorkspace();
+    expect((await fs.stat(path.join(seed.worktreePath, ".git"))).isFile()).toBe(true);
+    const paths = [seed.worktreePath, seed.repoRoot];
+    for (let i = 0; i < 9; i++) {
+      const nested = path.join(seed.worktreePath, `nested-${i}`, "child");
+      await fs.mkdir(nested, { recursive: true });
+      paths.push(nested);
+    }
+    const spawn = vi.spyOn(ChildProcess.prototype, "spawn");
+    try {
+      for (const cwd of paths) {
+        await db.update(executionWorkspaces).set({ cwd, providerRef: cwd })
+          .where(eq(executionWorkspaces.id, seed.executionWorkspaceId));
+        const before = spawn.mock.calls.length;
+        const readiness = await svc.getCloseReadiness(seed.executionWorkspaceId);
+        expect(readiness?.git?.repoRoot).toBe(cwd === seed.repoRoot ? seed.repoRoot : seed.worktreePath);
+        expect(spawn.mock.calls.length).toBeGreaterThan(before);
+      }
+    } finally { spawn.mockRestore(); }
   });
 
   it("backs off unchanged terminal candidates while unrelated commits wake the worker", async () => {
