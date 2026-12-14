@@ -47,6 +47,10 @@ import {
   issueService,
   readIssueCommentRunLogText,
 } from "../services/issues.ts";
+import {
+  findNearestAncestorGoalId,
+  ISSUE_GOAL_ANCESTOR_MAX_DEPTH,
+} from "../services/issue-goal-fallback.ts";
 import { getRunLogStore } from "../services/run-log-store.js";
 import { terminalizeLegacyExecution } from "../services/legacy-execution-recovery.js";
 import { settleUnrecoverableExecutions } from "../services/execution-recovery-resolution.js";
@@ -4815,6 +4819,27 @@ describeEmbeddedPostgres("issueService.create ancestor goal inheritance (PEN-742
     return { grandparentId, parentId };
   }
 
+  /**
+   * Straight chain of `length` issues where only the oldest carries a goal.
+   * Returns the youngest id, so passing it as `parentId` puts the goal exactly
+   * `length` ancestors above the new issue (the direct parent is level 1).
+   */
+  async function seedGoalChainAbove(companyId: string, length: number, goalId: string) {
+    const ids = Array.from({ length }, () => randomUUID());
+    await db.insert(issues).values(
+      ids.map((id, index) => ({
+        id,
+        companyId,
+        parentId: index === 0 ? null : ids[index - 1]!,
+        goalId: index === 0 ? goalId : null,
+        title: `Ancestor level ${length - index}`,
+        status: "in_progress" as const,
+        priority: "medium" as const,
+      })),
+    );
+    return ids[length - 1]!;
+  }
+
   it("create() inherits the grandparent goal when the direct parent has none", async () => {
     const companyId = randomUUID();
     await seedIssueCompany(db, companyId);
@@ -4977,6 +5002,100 @@ describeEmbeddedPostgres("issueService.create ancestor goal inheritance (PEN-742
     const child = await svc.create(companyId, { title: "Cycle child", status: "todo", parentId });
 
     expect(child.goalId).toBe(defaultGoalId);
+  });
+
+  it(
+    `inherits a goal ${ISSUE_GOAL_ANCESTOR_MAX_DEPTH} ancestors up but not one level further`,
+    async () => {
+      const companyId = randomUUID();
+      await seedIssueCompany(db, companyId);
+      const defaultGoalId = await seedGoal(companyId, "Company default", "company");
+      const deepGoalId = await seedGoal(companyId, "Deep ancestor goal");
+      const lastReachableParentId = await seedGoalChainAbove(
+        companyId,
+        ISSUE_GOAL_ANCESTOR_MAX_DEPTH,
+        deepGoalId,
+      );
+      const firstUnreachableParentId = await seedGoalChainAbove(
+        companyId,
+        ISSUE_GOAL_ANCESTOR_MAX_DEPTH + 1,
+        deepGoalId,
+      );
+
+      const atLimit = await svc.create(companyId, {
+        title: "At the depth limit",
+        status: "todo",
+        parentId: lastReachableParentId,
+      });
+      const pastLimit = await svc.create(companyId, {
+        title: "Past the depth limit",
+        status: "todo",
+        parentId: firstUnreachableParentId,
+      });
+
+      expect(atLimit.goalId).toBe(deepGoalId);
+      expect(pastLimit.goalId).toBe(defaultGoalId);
+    },
+    20_000,
+  );
+
+  it("does not inherit the goal of a parent in another company", async () => {
+    const companyId = randomUUID();
+    const otherCompanyId = randomUUID();
+    await seedIssueCompany(db, companyId);
+    await seedIssueCompany(db, otherCompanyId);
+    const defaultGoalId = await seedGoal(companyId, "Company default", "company");
+    // Three shapes, because the query scopes the company twice: on the parent
+    // it starts from, and again on every ancestor it walks to.
+    const foreignParentGoalId = await seedGoal(otherCompanyId, "Foreign parent goal");
+    const foreignGrandparentGoalId = await seedGoal(otherCompanyId, "Foreign grandparent goal");
+    const foreignParentWithGoalId = randomUUID();
+    await db.insert(issues).values({
+      id: foreignParentWithGoalId,
+      companyId: otherCompanyId,
+      goalId: foreignParentGoalId,
+      title: "Foreign parent with goal",
+      status: "in_progress",
+      priority: "medium",
+    });
+    const { parentId: foreignParentWithoutGoalId } =
+      await seedChain(otherCompanyId, foreignGrandparentGoalId);
+    // Chain that crosses the boundary midway: local parent, foreign grandparent.
+    const localChildOfForeignId = randomUUID();
+    await db.insert(issues).values({
+      id: localChildOfForeignId,
+      companyId,
+      parentId: foreignParentWithGoalId,
+      goalId: null,
+      title: "Local issue under a foreign parent",
+      status: "in_progress",
+      priority: "medium",
+    });
+
+    // The first two shapes are checked on the resolver rather than through
+    // create(): create() rejects a cross-company parent before goal resolution,
+    // so that is the only level where the anchor's company scope is observable.
+    await expect(findNearestAncestorGoalId(db, otherCompanyId, foreignParentWithGoalId))
+      .resolves.toBe(foreignParentGoalId);
+    await expect(findNearestAncestorGoalId(db, otherCompanyId, foreignParentWithoutGoalId))
+      .resolves.toBe(foreignGrandparentGoalId);
+    await expect(findNearestAncestorGoalId(db, companyId, foreignParentWithGoalId))
+      .resolves.toBeNull();
+    await expect(findNearestAncestorGoalId(db, companyId, foreignParentWithoutGoalId))
+      .resolves.toBeNull();
+    await expect(svc.create(companyId, {
+      title: "Cross-company child",
+      status: "todo",
+      parentId: foreignParentWithGoalId,
+    })).rejects.toThrow(/not found/i);
+
+    const acrossBoundary = await svc.create(companyId, {
+      title: "Child of a local issue with a foreign parent",
+      status: "todo",
+      parentId: localChildOfForeignId,
+    });
+
+    expect(acrossBoundary.goalId).toBe(defaultGoalId);
   });
 });
 
