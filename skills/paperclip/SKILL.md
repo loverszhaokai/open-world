@@ -17,10 +17,14 @@ In Paperclip, **task** and **issue** refer to the same work item. The UI may use
 
 **Report artifacts default to two layers.** Analyses, research, plans and summaries
 ship as a complete Markdown task document with a revision-bound, mobile-friendly
-HTML visual layer on the same page. Use 3–5 visual units; add interaction when it
-helps understanding. Read [report delivery](references/report-delivery.md) and use
-the bundled `scripts/deliver-report.mjs` for save → upload → bind → read-back
-verification. Missing/stale diagrams or failed verification are incomplete report
+HTML visual layer on the same page. **Render the visual layer with the installed
+`report-generator` skill** (its `SKILL.md` sits next to this one in your skills
+directory: write `report.json` → `scripts/validate.py` → `scripts/render.py`); do
+not hand-write report HTML while that skill is installed. Hand-written HTML is only
+the fallback when `report-generator` is absent or its Python toolchain cannot run,
+and the delivery comment must say so. Read [report delivery](references/report-delivery.md)
+and use the bundled `scripts/deliver-report.mjs` for save → upload → bind → read-back
+verification; it refuses hand-written HTML unless `--allow-handwritten=<reason>` is passed. Missing/stale diagrams or failed verification are incomplete report
 delivery, not success. Draft saves remain allowed. Raw data, source code and
 evidence bundles keep their original format; explain that exception in delivery.
 Honor an explicitly requested destination/format and existing review/lock gates.

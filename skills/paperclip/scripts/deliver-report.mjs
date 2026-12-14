@@ -22,8 +22,18 @@ function checkLink(href, attributes) {
   }
 }
 
-export function validateVisual(html) {
+/** Page skeleton emitted by the report-generator skill's templates/report.html (toc + reading-mode switcher). */
+export const RENDERER_MARKERS = ['id="toc"', 'id="view"'];
+
+export function isRenderedByReportGenerator(html) {
+  return RENDERER_MARKERS.every((marker) => html.includes(marker));
+}
+
+export function validateVisual(html, { allowHandwritten = null } = {}) {
   if (typeof html !== "string" || !html.trim()) throw new Error("Report requires a nonempty HTML visual layer");
+  if (!isRenderedByReportGenerator(html) && !(typeof allowHandwritten === "string" && allowHandwritten.trim())) {
+    throw new Error("Visual layer is not report-generator output; render it with that skill (report.json → validate.py → render.py), or pass --allow-handwritten=<reason> only when the renderer is absent or cannot run");
+  }
   if (Buffer.byteLength(html) > 2 * 1024 * 1024) throw new Error("Visual exceeds 2 MiB");
   // Authoring lint only. The opaque-origin sandbox/CSP and the UI's link
   // allowlist own security; this lint cannot control what scripts do at runtime.
@@ -74,7 +84,7 @@ export async function deliverReport(spec, { apply = false, request = fetch, env 
       !(spec.expectedRevisionId === null || (typeof spec.expectedRevisionId === "string" && spec.expectedRevisionId.trim()))) {
     throw new Error("Explicit issueId, key and expectedRevisionId required (null for creation)");
   }
-  validateVisual(spec.html);
+  validateVisual(spec.html, { allowHandwritten: spec.allowHandwritten ?? null });
   if (spec.markdown !== undefined && (typeof spec.markdown !== "string" || !spec.markdown.trim())) throw new Error("Complete Markdown required");
   if (spec.expectedRevisionId === null && (!spec.markdown || !spec.title?.trim())) throw new Error("New reports require complete Markdown and title");
   const hash = createHash("sha256").update(spec.html).digest("hex");
@@ -135,13 +145,18 @@ export async function deliverReport(spec, { apply = false, request = fetch, env 
 
 export async function runCli(args = process.argv.slice(2)) {
   const [manifest, ...flags] = args;
-  if (!manifest || flags.some((flag) => flag !== "--apply")) throw new Error("Usage: node deliver-report.mjs manifest.json [--apply]");
+  const handwritten = flags.find((flag) => flag.startsWith("--allow-handwritten="));
+  const allowHandwritten = handwritten ? handwritten.slice("--allow-handwritten=".length) : null;
+  if (!manifest || flags.some((flag) => flag !== "--apply" && !flag.startsWith("--allow-handwritten="))) {
+    throw new Error("Usage: node deliver-report.mjs manifest.json [--apply] [--allow-handwritten=<reason>]");
+  }
+  if (handwritten && !allowHandwritten.trim()) throw new Error("--allow-handwritten needs a non-empty reason");
   const specs = JSON.parse(await readFile(manifest, "utf8"));
   if (!Array.isArray(specs) || !specs.length) throw new Error("Manifest must contain at least one report");
   for (const spec of specs) {
     const html = await readFile(resolve(dirname(manifest), spec.htmlPath), "utf8");
     const markdown = spec.markdownPath ? await readFile(resolve(dirname(manifest), spec.markdownPath), "utf8") : undefined;
-    console.log(JSON.stringify(await deliverReport({ ...spec, html, markdown }, { apply: flags.includes("--apply") })));
+    console.log(JSON.stringify(await deliverReport({ ...spec, html, markdown, allowHandwritten }, { apply: flags.includes("--apply") })));
   }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await runCli();
