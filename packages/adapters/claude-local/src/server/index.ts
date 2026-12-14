@@ -22,6 +22,7 @@ export {
   readClaudeToken,
   readIsolatedClaudeKeychainToken,
   fetchClaudeQuota,
+  fetchClaudeUsage,
   fetchClaudeCliQuota,
   captureClaudeCliUsageText,
   parseClaudeCliUsageText,
