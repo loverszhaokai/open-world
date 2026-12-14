@@ -24,6 +24,11 @@ interface ReviewPolicyIssue {
  * `issue.updated` activity rows that record an actual transition into
  * `in_review`. A repeated `status: in_review` PATCH logs the requested status
  * but no previous/changed status, so it does not match.
+ *
+ * The native runtime writes a third shape: `status-decision-committer` logs a
+ * flat `fromStatus`/`toStatus` pair and neither `_previous` nor `changes`, so
+ * the first two branches miss it and the review clock would fall back to an
+ * earlier entry into `in_review` (PEN-1206).
  */
 export function issueEnteredInReviewActivity() {
   return sql`(
@@ -37,6 +42,12 @@ export function issueEnteredInReviewActivity() {
       ${activityLog.details} -> 'changes' -> 'status' ->> 'to' = 'in_review'
       AND ${activityLog.details} -> 'changes' -> 'status' ->> 'from' IS NOT NULL
       AND ${activityLog.details} -> 'changes' -> 'status' ->> 'from' <> 'in_review'
+    )
+    OR
+    (
+      ${activityLog.details} ->> 'toStatus' = 'in_review'
+      AND ${activityLog.details} ->> 'fromStatus' IS NOT NULL
+      AND ${activityLog.details} ->> 'fromStatus' <> 'in_review'
     )
   )`;
 }
