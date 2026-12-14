@@ -3002,11 +3002,18 @@ function toCompactIssue(issue: any): CompactIssue {
   };
 }
 
-function compactIssueListEtag(issues: CompactIssue[]): string {
-  const hash = createHash("sha256")
-    .update(JSON.stringify(issues))
-    .digest("base64url");
-  return `"compact-issues:${hash}"`;
+/**
+ * ETag over the exact bytes that will be sent. Callers encode the list once and
+ * reuse that buffer for the ETag, the response body, the logged size and the
+ * cache entry, so one issue-list response no longer stringifies the same
+ * multi-megabyte array two or three times and then re-encodes it (PEN-2072).
+ * Hashing the buffer rather than the string also skips a second UTF-8 encode.
+ */
+function issueListEtag(kind: "compact" | "full", body: Buffer): string {
+  const hash = createHash("sha256").update(body).digest("base64url");
+  return kind === "compact"
+    ? `"compact-issues:${hash}"`
+    : `"issues:${hash}"`;
 }
 
 function requestMatchesEtag(
@@ -3023,21 +3030,26 @@ function requestMatchesEtag(
 const ISSUE_LIST_SERVER_CACHE_TTL_MS = 2_000;
 const ISSUE_LIST_SERVER_CACHE_STALE_MS = 5_000;
 export const ISSUE_LIST_SERVER_CACHE_MAX_ENTRIES = 256;
+/**
+ * The cache now also holds the serialized full-view bodies, which run to a few
+ * megabytes each on a large company. Cap the cache by bytes as well as entries
+ * so a burst of distinct actor/filter keys cannot grow the heap without bound
+ * (the memory budget PEN-2004 is defending).
+ */
+export const ISSUE_LIST_SERVER_CACHE_MAX_BYTES = 48 * 1024 * 1024;
+let issueListResponseCacheMaxBytes = ISSUE_LIST_SERVER_CACHE_MAX_BYTES;
 const ISSUE_LIST_STORM_WINDOW_MS = 500;
 const ISSUE_LIST_STORM_THRESHOLD = 4;
 const ISSUE_LIST_MAX_ACTOR_CLIENT_INFLIGHT = 8;
 
-type IssueListPreparedResponse =
-  | {
-      kind: "compact";
-      body: CompactIssue[];
-      etag: string;
-      cacheControl: string;
-    }
-  | {
-      kind: "full";
-      body: unknown[];
-    };
+type IssueListPreparedResponse = {
+  kind: "compact" | "full";
+  /** Response body already serialized to UTF-8 JSON; also the ETag's input. */
+  body: Buffer;
+  bytes: number;
+  etag: string;
+  cacheControl: string;
+};
 
 type IssueListCacheStatus = "miss" | "hit" | "coalesced" | "stale" | "retry";
 
@@ -3083,6 +3095,18 @@ const issueListActorClientInflight = new Map<string, number>();
 
 export function __getIssueListResponseCacheSizeForTests() {
   return issueListResponseCache.size;
+}
+
+export function __getIssueListResponseCacheBytesForTests() {
+  return issueListResponseCacheBytes();
+}
+
+/** Shrink the byte budget so the eviction path is reachable in a test. */
+export function __setIssueListResponseCacheMaxBytesForTests(
+  maxBytes: number | null,
+) {
+  issueListResponseCacheMaxBytes =
+    maxBytes ?? ISSUE_LIST_SERVER_CACHE_MAX_BYTES;
 }
 
 export function __clearIssueListResponseCacheForTests() {
@@ -3228,11 +3252,41 @@ function touchIssueListResponseCacheEntry(
   issueListResponseCache.set(key, entry);
 }
 
+function prepareIssueListResponse(
+  kind: "compact" | "full",
+  rows: unknown[],
+): IssueListPreparedResponse {
+  const body = Buffer.from(JSON.stringify(rows), "utf8");
+  return {
+    kind,
+    body,
+    bytes: body.byteLength,
+    etag: issueListEtag(kind, body),
+    cacheControl: "private, must-revalidate",
+  };
+}
+
+function issueListResponseCacheBytes() {
+  let bytes = 0;
+  for (const entry of issueListResponseCache.values()) {
+    bytes += entry.response.bytes;
+  }
+  return bytes;
+}
+
 function trimIssueListResponseCache() {
-  while (issueListResponseCache.size > ISSUE_LIST_SERVER_CACHE_MAX_ENTRIES) {
+  let bytes = issueListResponseCacheBytes();
+  while (
+    issueListResponseCache.size > ISSUE_LIST_SERVER_CACHE_MAX_ENTRIES ||
+    // Never evict the entry that was just stored: one oversized response should
+    // still be reusable by the burst that asked for it.
+    (issueListResponseCache.size > 1 &&
+      bytes > issueListResponseCacheMaxBytes)
+  ) {
     const oldestKey = issueListResponseCache.keys().next().value as
       string | undefined;
     if (oldestKey === undefined) return;
+    bytes -= issueListResponseCache.get(oldestKey)?.response.bytes ?? 0;
     issueListResponseCache.delete(oldestKey);
   }
 }
@@ -8862,6 +8916,12 @@ export function issueRoutes(
       req,
       companyId,
       requestKey,
+      // Only the compact view is TTL-cached. The full view is a live read:
+      // nothing invalidates this cache on a write, and the UI refetches this
+      // list right after a realtime issue event, so a cached full view would
+      // hand back the pre-write list and leave the page stale (PEN-2072
+      // review). Full-view repeats still get in-flight coalescing and the
+      // single serialization.
       allowTtlCache: compactView,
       diagnostics: opts.issueListDiagnostics,
       compute: async () => {
@@ -8874,12 +8934,7 @@ export function issueRoutes(
         const interruptions = await taskInterruptionPresentations(db, companyId, result);
         if (compactView) {
           const compactResult = await compactIssueRowsForRead(req, companyId, result, interruptions);
-          return {
-            kind: "compact",
-            body: compactResult,
-            etag: compactIssueListEtag(compactResult),
-            cacheControl: "private, must-revalidate",
-          };
+          return prepareIssueListResponse("compact", compactResult);
         }
         const [handoffStates, recoveryActionByIssue] = await Promise.all([
           listSuccessfulRunHandoffStates(db, companyId, issueIds),
@@ -8901,15 +8956,15 @@ export function issueRoutes(
             else recoveryActionByIssue.delete(issue.id);
           }),
         );
-        return {
-          kind: "full",
-          body: result.map((issue) => ({
+        return prepareIssueListResponse(
+          "full",
+          result.map((issue) => ({
             ...issue,
             successfulRunHandoff: handoffStates.get(issue.id) ?? null,
             activeRecoveryAction: recoveryActionByIssue.get(issue.id) ?? null,
             interruption: interruptions.get(issue.id) ?? null,
           })),
-        };
+        );
       },
     });
 
@@ -8935,34 +8990,13 @@ export function issueRoutes(
       return;
     }
 
-    if (coordinated.response.kind === "compact") {
-      res.setHeader("Cache-Control", coordinated.response.cacheControl);
-      res.setHeader("ETag", coordinated.response.etag);
-      const etagMatched = requestMatchesEtag(
-        req.header("if-none-match"),
-        coordinated.response.etag,
-      );
-      logIssueListRequest({
-        req,
-        res,
-        companyId,
-        requestKey,
-        startedAt,
-        cacheStatus: coordinated.cacheStatus,
-        bodyBytes: etagMatched
-          ? 0
-          : estimatedJsonBytes(coordinated.response.body),
-        etagOutcome: etagMatched ? "not_modified" : "fresh",
-        identicalInFlightCount: coordinated.identicalInFlightCount,
-      });
-      if (etagMatched) {
-        res.status(304).end();
-        return;
-      }
-      res.json(coordinated.response.body);
-      return;
-    }
-
+    const prepared = coordinated.response;
+    res.setHeader("Cache-Control", prepared.cacheControl);
+    res.setHeader("ETag", prepared.etag);
+    const etagMatched = requestMatchesEtag(
+      req.header("if-none-match"),
+      prepared.etag,
+    );
     logIssueListRequest({
       req,
       res,
@@ -8970,11 +9004,17 @@ export function issueRoutes(
       requestKey,
       startedAt,
       cacheStatus: coordinated.cacheStatus,
-      bodyBytes: estimatedJsonBytes(coordinated.response.body),
-      etagOutcome: "none",
+      bodyBytes: etagMatched ? 0 : prepared.bytes,
+      etagOutcome: etagMatched ? "not_modified" : "fresh",
       identicalInFlightCount: coordinated.identicalInFlightCount,
     });
-    res.json(coordinated.response.body);
+    if (etagMatched) {
+      res.status(304).end();
+      return;
+    }
+    // Already serialized by prepareIssueListResponse; `res.json` would stringify
+    // the same array a second time and re-encode it.
+    res.type("application/json").send(prepared.body);
   });
 
   router.get("/companies/:companyId/issues/count", async (req, res) => {

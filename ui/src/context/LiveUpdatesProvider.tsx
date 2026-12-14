@@ -27,6 +27,7 @@ import type {
   Agent,
   HeartbeatRun,
   Issue,
+  CompactIssue,
   IssueComment,
   LiveEvent,
 } from "@paperclipai/shared";
@@ -225,8 +226,8 @@ function resolveIssueQueryRefs(
   const detailIssue = queryClient.getQueryData<Issue>(
     queryKeys.issues.detail(issueId),
   );
-  const listIssues = queryClient.getQueryData<Issue[]>(
-    queryKeys.issues.list(companyId),
+  const listIssues = queryClient.getQueryData<CompactIssue[]>(
+    queryKeys.issues.recent(companyId),
   );
   const detailsIdentifier =
     readString(details?.identifier) ?? readString(details?.issueIdentifier);
@@ -265,7 +266,7 @@ function resolveIssueToastContext(
     .map((ref) => queryClient.getQueryData<Issue>(queryKeys.issues.detail(ref)))
     .find((issue): issue is Issue => !!issue);
   const listIssue = queryClient
-    .getQueryData<Issue[]>(queryKeys.issues.list(companyId))
+    .getQueryData<CompactIssue[]>(queryKeys.issues.recent(companyId))
     ?.find((issue) =>
       issueRefs.some((ref) => issue.id === ref || issue.identifier === ref),
     );

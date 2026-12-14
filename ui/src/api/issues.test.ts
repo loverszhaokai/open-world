@@ -167,6 +167,15 @@ describe("issuesApi.list", () => {
     );
   });
 
+  it("fetches the unfiltered latest-issues lookup as a capped compact page (PEN-2072)", async () => {
+    await issuesApi.listRecent("company-1");
+
+    const path = mockApi.get.mock.calls.at(-1)?.[0] as string;
+    expect(path).toContain("/companies/company-1/issues?");
+    expect(path).toContain("view=compact");
+    expect(path).toContain("limit=100");
+  });
+
   it("passes issue list sort options through to the company issues endpoint", async () => {
     await issuesApi.list("company-1", {
       limit: 500,
