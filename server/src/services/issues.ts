@@ -1,4 +1,5 @@
 import { documentPresentations } from "@paperclipai/db";
+import { issueEnteredStatusActivity } from "./issue-review-policy.js";
 import { insertIssueComment } from "./issue-comment-writes.js";
 import { measureRunTransaction } from "./execution-transaction-timing.js";
 import { readNativeMonitorSource } from "./native-runtime/native-monitor-delivery.js";
@@ -3087,7 +3088,8 @@ function inboxParticipationCondition(companyId: string, userId: string) {
 /**
  * A real status transition into `status`, made by someone other than the user, after `after`.
  * Routes record `_previous` only for fields that changed, so a PATCH that resends the
- * current status has no `_previous.status` and is not a transition.
+ * current status has no `_previous.status` and is not a transition; native rows carry
+ * flat `fromStatus`/`toStatus` instead (see `issueEnteredStatusActivity`).
  */
 function statusTransitionByOtherAfterCondition(
   companyId: string,
@@ -3102,9 +3104,7 @@ function statusTransitionByOtherAfterCondition(
       AND ${activityLog.entityType} = 'issue'
       AND ${activityLog.entityId} = ${issues.id}::text
       AND ${activityLog.action} = 'issue.updated'
-      AND ${activityLog.details}->>'status' = ${status}
-      AND ${activityLog.details}->'_previous'->>'status' IS NOT NULL
-      AND ${activityLog.details}->'_previous'->>'status' <> ${status}
+      AND ${issueEnteredStatusActivity([status])}
       AND NOT (${activityLog.actorType} = 'user' AND ${activityLog.actorId} = ${userId})
       AND ${activityLog.createdAt} > ${after}
   )`;
@@ -3248,11 +3248,13 @@ function inboxVisibleForUserCondition(companyId: string, userId: string) {
               AND ${activityLog.entityId} = ${issues.id}::text
               AND ${activityLog.action} = 'issue.updated'
               AND ${activityLog.createdAt} > ${issueInboxArchives.archivedAt}
-              AND ${activityLog.details}->>'status' IN ('in_review', 'blocked', 'done')
-              AND ${activityLog.details}->'_previous'->>'status'
-                IS DISTINCT FROM ${activityLog.details}->>'status'
+              AND ${issueEnteredStatusActivity(["in_review", "blocked", "done"])}
               AND NOT (
-                ${activityLog.details}->>'status' = 'done'
+                COALESCE(
+                  ${activityLog.details}->>'status',
+                  ${activityLog.details}->'changes'->'status'->>'to',
+                  ${activityLog.details}->>'toStatus'
+                ) = 'done'
                 AND ${issues.completedAt} IS NOT NULL
                 AND ${issueInboxArchives.archivedAt} >= ${issues.completedAt}
               )
