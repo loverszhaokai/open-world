@@ -2981,6 +2981,7 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
       nativeNoop: randomUUID(),
       resend: randomUUID(),
       resendNoPrevious: randomUUID(),
+      recoveryBlocked: randomUUID(),
     };
     await db.insert(issues).values(Object.entries(ids).map(([title, id]) => ({
       id, companyId, title, status: "todo", priority: "medium" as const, createdByUserId: userId,
@@ -2999,12 +3000,13 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
       log(ids.nativeNoop, { fromStatus: "in_review", toStatus: "in_review" }),
       log(ids.resend, { status: "in_review", _previous: { executionRunId: null } }),
       log(ids.resendNoPrevious, { status: "blocked" }),
+      log(ids.recoveryBlocked, { status: "blocked", previousStatus: "in_progress" }),
     ]);
     const visible = new Set((await svc.list(companyId, {
       touchedByUserId: userId,
       inboxArchivedByUserId: userId,
     })).map((issue) => issue.id));
-    expect(visible).toEqual(new Set([ids.nativeReview, ids.nativeDone]));
+    expect(visible).toEqual(new Set([ids.nativeReview, ids.nativeDone, ids.recoveryBlocked]));
   });
 
   it("resurfaces archived issues only for user-attention events", async () => {

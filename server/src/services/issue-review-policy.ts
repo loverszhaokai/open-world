@@ -25,11 +25,12 @@ interface ReviewPolicyIssue {
  * `statuses`. A repeated PATCH logs the requested status but no
  * previous/changed status, so it does not match.
  *
- * Three row shapes exist, each needing a real, different "from" status:
+ * Four row shapes exist, each needing a real, different "from" status:
  * the routes' `status` + `_previous.status`, the `changes.status.{from,to}`
  * diff, and the flat `fromStatus`/`toStatus` pair that the native runtime's
  * `status-decision-committer` writes (it logs neither `_previous` nor
- * `changes`; PEN-1206, PEN-2092).
+ * `changes`; PEN-1206, PEN-2092), and the recovery writers' `status` +
+ * `previousStatus` (recovery.native_blocked_wait, execution-recovery).
  */
 export function issueEnteredStatusActivity(statuses: readonly string[]) {
   const list = sql.join(statuses.map((status) => sql`${status}`), sql`, `);
@@ -50,6 +51,12 @@ export function issueEnteredStatusActivity(statuses: readonly string[]) {
       ${activityLog.details} ->> 'toStatus' IN (${list})
       AND ${activityLog.details} ->> 'fromStatus' IS NOT NULL
       AND ${activityLog.details} ->> 'fromStatus' <> ${activityLog.details} ->> 'toStatus'
+    )
+    OR
+    (
+      ${activityLog.details} ->> 'status' IN (${list})
+      AND ${activityLog.details} ->> 'previousStatus' IS NOT NULL
+      AND ${activityLog.details} ->> 'previousStatus' <> ${activityLog.details} ->> 'status'
     )
   )`;
 }
