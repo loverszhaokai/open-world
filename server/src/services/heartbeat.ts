@@ -12,6 +12,7 @@ import { createHeartbeatPreparationTiming } from "./heartbeat/preparation-timing
 import { createHeartbeatInstructionCopyRelease, createHeartbeatInstructionWorkingCopy } from "./heartbeat/instruction-working-copy.js";
 import { prepareHeartbeatRuntimeServiceIntents, startHeartbeatRuntimeServices, recordHeartbeatAdapterRuntimeServices } from "./heartbeat/runtime-services.js";
 import { bindHeartbeatRunnerHomeMode, prepareHeartbeatExecutionConfiguration } from "./heartbeat/execution-configuration.js";
+import { MODEL_FALLBACK_EVENT_TYPE, applyRunModelFallback, readActiveRunModelFallback } from "./heartbeat/model-fallback.js";
 import { createHeartbeatRunOutput } from "./heartbeat/run-output.js";
 import { prepareHeartbeatSession, resolveHeartbeatAdapterSession } from "./heartbeat/session-preparation.js";
 import { prepareHeartbeatTaskContext } from "./heartbeat/task-context.js";
@@ -1962,11 +1963,32 @@ export function heartbeatService(
         return;
       }
 
+      // A provider-quota retry may run on the agent's configured fallback.
+      const primaryAgent = agent;
+      agent = applyRunModelFallback(agent, run.contextSnapshot);
+      const activeModelFallback = agent === primaryAgent ? null : readActiveRunModelFallback(primaryAgent, run.contextSnapshot);
+
       // The claimed adapter identity is immutable recovery evidence. Do not
       // execute a newly selected adapter under a previous adapter's claim.
       const selectedAdapter = claimedAdapterType(run);
       if (selectedAdapter && selectedAdapter !== agent.adapterType) {
         throw new Error("Agent adapter changed during startup; start a new turn with the updated agent.");
+      }
+      if (activeModelFallback) {
+        await appendRunEvent(run, {
+          eventType: MODEL_FALLBACK_EVENT_TYPE,
+          stream: "system",
+          level: "warn",
+          message: `Running on fallback ${activeModelFallback.adapterType}/${activeModelFallback.model} after a provider quota failure`,
+          payload: {
+            reason: "provider_quota",
+            requestedAdapterType: primaryAgent.adapterType,
+            requestedModel: readNonEmptyString(parseObject(primaryAgent.adapterConfig).model),
+            effectiveAdapterType: activeModelFallback.adapterType,
+            effectiveModel: activeModelFallback.model,
+            fallbackIndex: activeModelFallback.index,
+          },
+        });
       }
 
       const dispatchIssueId = readNonEmptyString(parseObject(run.contextSnapshot).issueId);
@@ -2219,6 +2241,11 @@ export function heartbeatService(
               issueContext.assigneeAdapterOverrides,
             )
           : null;
+      // An issue-level model belongs to the primary runtime, which hit its quota.
+      if (activeModelFallback && issueAssigneeOverrides?.adapterConfig && "model" in issueAssigneeOverrides.adapterConfig) {
+        const { model: _primaryModel, ...adapterConfig } = issueAssigneeOverrides.adapterConfig;
+        issueAssigneeOverrides = { ...issueAssigneeOverrides, adapterConfig };
+      }
       const experimentalInstanceSettings =
         await instanceSettings.getExperimental();
       const isolatedWorkspacesEnabled =

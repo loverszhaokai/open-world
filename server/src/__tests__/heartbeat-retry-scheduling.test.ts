@@ -5,6 +5,8 @@ import {
   costEvents,
   agents,
   approvals,
+  authUsers,
+  companyMemberships,
   issueApprovals,
   issueThreadInteractions,
   agentRuntimeState,
@@ -71,6 +73,8 @@ const mockedAppendHeartbeatRunEvent = vi.mocked(appendHeartbeatRunEvent);
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
 const PROVIDER_QUOTA_TEST_ADAPTER = "provider_quota_test";
+const MODEL_FALLBACK_TEST_ADAPTER = "model_fallback_test";
+const modelFallbackExecutions: Array<{ runId: string; model: unknown; issueId: unknown }> = [];
 
 if (!embeddedPostgresSupport.supported) {
   console.warn(
@@ -125,6 +129,19 @@ describeEmbeddedPostgres("heartbeat bounded retry scheduling", () => {
         testedAt: new Date().toISOString(),
       }),
     });
+    registerServerAdapter({
+      type: MODEL_FALLBACK_TEST_ADAPTER,
+      execute: async (ctx) => {
+        modelFallbackExecutions.push({ runId: ctx.runId, model: ctx.config.model, issueId: ctx.context.issueId });
+        return { exitCode: 0, signal: null, timedOut: false, label: "Fallback runtime" };
+      },
+      testEnvironment: async () => ({
+        adapterType: MODEL_FALLBACK_TEST_ADAPTER,
+        status: "pass",
+        checks: [],
+        testedAt: new Date().toISOString(),
+      }),
+    });
   }, 20_000);
 
   afterEach(async () => {
@@ -136,11 +153,13 @@ describeEmbeddedPostgres("heartbeat bounded retry scheduling", () => {
     // a late write races the deletes and can deadlock or break a foreign key.
     await drainHeartbeatRunsToQuiescence(db, heartbeat);
     await cleanupRetryFixture();
+    modelFallbackExecutions.length = 0;
     vi.clearAllMocks();
   });
 
   afterAll(async () => {
     unregisterServerAdapter(PROVIDER_QUOTA_TEST_ADAPTER);
+    unregisterServerAdapter(MODEL_FALLBACK_TEST_ADAPTER);
     await tempDb?.cleanup();
   });
 
@@ -179,6 +198,7 @@ describeEmbeddedPostgres("heartbeat bounded retry scheduling", () => {
     await db.delete(agentRuntimeState);
     await db.delete(budgetPolicies);
     await db.delete(agents);
+    await db.delete(companyMemberships);
     await db.delete(companySkills);
     await db.delete(companies);
   }
@@ -398,6 +418,109 @@ describeEmbeddedPostgres("heartbeat bounded retry scheduling", () => {
         { timeout: 5_000, interval: 50 },
       )
       .toEqual({ status: "idle", errorReason: null });
+  });
+
+  it("retries a provider quota failure on the same issue with the next configured fallback runtime", async () => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const issueId = randomUUID();
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+      defaultResponsibleUserId: "responsible-user",
+    });
+    const seededAt = new Date();
+    await db.insert(authUsers).values({
+      id: "responsible-user", name: "Responsible user", email: "quota-fallback@example.test",
+      createdAt: seededAt, updatedAt: seededAt,
+    }).onConflictDoNothing();
+    await db.insert(companyMemberships).values({
+      companyId, principalType: "user", principalId: "responsible-user",
+      status: "active", membershipRole: "member",
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Quota Fallback",
+      role: "engineer",
+      status: "idle",
+      adapterType: PROVIDER_QUOTA_TEST_ADAPTER,
+      adapterConfig: {
+        model: "primary-model",
+        fallbacks: [{ adapterType: MODEL_FALLBACK_TEST_ADAPTER, model: "backup-model" }],
+      },
+      runtimeConfig: { heartbeat: { wakeOnDemand: true, maxConcurrentRuns: 1 } },
+      permissions: {},
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Quota fallback",
+      status: "in_progress",
+      priority: "medium",
+      responsibleUserId: "responsible-user",
+      assigneeAgentId: agentId,
+    });
+
+    const run = await heartbeat.invoke(agentId, "assignment", { issueId, wakeReason: "issue_assigned" }, "system");
+    expect(run).not.toBeNull();
+    const failedRun = await waitForRunToFinish(heartbeat, run!.id);
+    expect(failedRun?.errorCode).toBe("provider_quota");
+
+    const readRetry = () => db.select().from(heartbeatRuns)
+      .where(eq(heartbeatRuns.retryOfRunId, run!.id)).then((rows) => rows[0] ?? null);
+    await expect.poll(async () => (await readRetry())?.status, { timeout: 5_000, interval: 50 }).toBe("scheduled_retry");
+    const scheduled = await readRetry();
+    // The backup runtime does not wait for the primary's 2030 reset.
+    expect(scheduled!.scheduledRetryAt!.getTime()).toBeLessThanOrEqual(Date.now());
+    expect(scheduled!.issueId).toBe(issueId);
+    expect((scheduled!.contextSnapshot as Record<string, unknown>).modelFallback).toEqual({
+      adapterType: MODEL_FALLBACK_TEST_ADAPTER, model: "backup-model", index: 0,
+    });
+
+    expect(await heartbeat.promoteDueScheduledRetries(new Date())).toMatchObject({ promoted: 1, runIds: [scheduled!.id] });
+    await heartbeat.resumeQueuedRuns();
+    const retried = await waitForRunToFinish(heartbeat, scheduled!.id);
+    expect(retried?.status).toBe("succeeded");
+    expect((retried?.runnerProfileJson as Record<string, any> | null)?.adapterDispatch?.adapterType).toBe(MODEL_FALLBACK_TEST_ADAPTER);
+    expect(modelFallbackExecutions).toEqual([{ runId: scheduled!.id, model: "backup-model", issueId }]);
+
+    const fallbackEvents = await db.select().from(heartbeatRunEvents)
+      .where(and(eq(heartbeatRunEvents.companyId, companyId), eq(heartbeatRunEvents.eventType, "runner.model_fallback")));
+    expect(fallbackEvents.map((event) => event.runId).sort()).toEqual([run!.id, scheduled!.id].sort());
+    for (const event of fallbackEvents) {
+      expect(event.payload).toMatchObject({
+        reason: "provider_quota",
+        requestedAdapterType: PROVIDER_QUOTA_TEST_ADAPTER,
+        requestedModel: "primary-model",
+        effectiveAdapterType: MODEL_FALLBACK_TEST_ADAPTER,
+        effectiveModel: "backup-model",
+        fallbackIndex: 0,
+      });
+    }
+  });
+
+  it("returns to the primary at its quota reset once the fallback chain is spent", async () => {
+    const runId = randomUUID(), companyId = randomUUID(), agentId = randomUUID();
+    const now = new Date("2026-04-20T12:00:00.000Z");
+    await seedRetryFixture({ runId, companyId, agentId, now, errorCode: "provider_quota",
+      errorFamily: "provider_quota", retryNotBefore: "2026-04-20T15:00:00.000Z", adapterType: "claude_local" });
+    const fallback = { adapterType: "codex_local", model: "backup-model", index: 0 };
+    await db.update(agents).set({ adapterConfig: { model: "primary-model", fallbacks: [{ adapterType: "codex_local", model: "backup-model" }] } })
+      .where(eq(agents.id, agentId));
+    await db.update(heartbeatRuns).set({ contextSnapshot: { wakeReason: "issue_assigned", modelFallback: fallback } })
+      .where(eq(heartbeatRuns.id, runId));
+
+    const scheduled = await heartbeat.scheduleBoundedRetry(runId, { now, random: () => 0 });
+    expect(scheduled).toMatchObject({ outcome: "scheduled" });
+    if (scheduled.outcome !== "scheduled" || !scheduled.run) throw new Error("Expected a bounded retry");
+    expect(scheduled.run.scheduledRetryAt?.toISOString()).toBe("2026-04-20T15:00:00.000Z");
+    expect((scheduled.run.contextSnapshot as Record<string, unknown>).modelFallback).toBeUndefined();
+    const events = await db.select().from(heartbeatRunEvents)
+      .where(and(eq(heartbeatRunEvents.runId, runId), eq(heartbeatRunEvents.eventType, "runner.model_fallback")));
+    expect(events).toHaveLength(0);
   });
 
   async function seedMaxTurnFixture(input?: {
