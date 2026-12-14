@@ -36,10 +36,41 @@ import {
 import { VOTE_COLLECTION_RECORD_SCHEMA } from "../services/vote-collection.js";
 import {
   loadVoteCollectionSnapshots,
+  pickLatestConvenerWake,
   voteCollectionEffects,
   voteCollectionBackstopService,
 } from "../services/vote-collection-store.js";
 import { voteCollectionWakeIdempotencyKey } from "../services/vote-collection-backstop.js";
+
+// Needs no database, so it runs on hosts where the suite below is skipped.
+describe("pickLatestConvenerWake", () => {
+  const row = (status: string, requestedAt: string) => ({ status, requestedAt: new Date(requestedAt) });
+
+  it("returns nothing when the convener was never woken for this convening", () => {
+    expect(pickLatestConvenerWake([])).toBeNull();
+  });
+
+  it("lets the most recent wake speak, whichever step filed it", () => {
+    expect(pickLatestConvenerWake([
+      row("failed", "2026-12-13T19:38:00.000Z"),
+      row("coalesced", "2026-12-13T19:30:00.000Z"),
+    ])?.status).toBe("failed");
+  });
+
+  // Two steps queued inside one pass share a timestamp, and `requestedAt`
+  // cannot order them. The convener was reached, so do not call it a lost wake.
+  it("resolves a tie to the delivered wake", () => {
+    const sameInstant = "2026-12-13T19:38:00.000Z";
+    expect(pickLatestConvenerWake([
+      row("failed", sameInstant),
+      row("queued", sameInstant),
+    ])?.status).toBe("queued");
+    expect(pickLatestConvenerWake([
+      row("failed", sameInstant),
+      row("cancelled", sameInstant),
+    ])?.status).toBe("failed");
+  });
+});
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -482,6 +513,187 @@ describeEmbeddedPostgres("vote collection backstop (postgres)", () => {
     expect(cardComments[0]!.body).not.toContain("可以去点卡");
     expect((await savedRecord(scenario.convenerIssueId)).haltedForHumanAt).not.toBeNull();
     expect(wakes.map((wake) => wake.agentId)).toEqual([scenario.cao]);
+  });
+
+  // PEN-2079 B, reproduced from PEN-2061: the halt branch woke the convener at
+  // 19:38 under the `halted` idempotency key, and five minutes later the next
+  // tick posted "票齐了，但唤醒召集人这一步没成（唤醒状态：从未建立）" on 召集单 and
+  // escalated it to CAO and CEO — because the observation only read the
+  // `collected` key. Every split vote hit this.
+  it("does not report a lost wake on the tick after a halt", async () => {
+    const scenario = await seed({ votes: ["A", "B"] });
+    const halted = new Date("2026-12-13T19:38:00.000Z");
+    const first = await service().tick(halted);
+    expect(first.failures).toEqual([]);
+    expect(first.steps.halt_for_human).toBe(1);
+    // The halt wake really went out, and under the `halted` key.
+    expect(wakes.map((wake) => wake.idempotencyKey)).toEqual([
+      voteCollectionWakeIdempotencyKey({
+        step: "halted",
+        convenerIssueId: scenario.convenerIssueId,
+        cardInteractionId: scenario.cardInteractionId,
+        agentId: scenario.cao,
+      }),
+    ]);
+
+    const second = await service().tick(new Date(halted.getTime() + 5 * 60 * 1000));
+    expect(second.failures).toEqual([]);
+    expect(second.steps.escalate_wake_failure).toBeUndefined();
+    expect(second.acted).toBe(0);
+    // The halt notice on 发卡单 stands alone; 召集单 stays clean.
+    expect(await commentsOn(scenario.convenerIssueId)).toHaveLength(0);
+    expect(await commentsOn(scenario.cardIssueId)).toHaveLength(1);
+    expect(wakes).toHaveLength(1);
+    expect((await savedRecord(scenario.convenerIssueId)).wakeFailureEscalatedAt).toBeNull();
+  });
+
+  // The fix must not close the path COO constraint ③ asks for: on a split vote
+  // the convener is the one who has to carry it to Kai.
+  it.each(["failed", "cancelled"])("still escalates when the halt wake ended %s", async (status) => {
+    const scenario = await seed({ votes: ["A", "B"] });
+    const halted = new Date("2026-12-13T19:38:00.000Z");
+    await service().tick(halted);
+    await db.update(agentWakeupRequests).set({ status });
+
+    const second = await service().tick(new Date(halted.getTime() + 5 * 60 * 1000));
+    expect(second.steps.escalate_wake_failure).toBe(1);
+    const convenerComments = await commentsOn(scenario.convenerIssueId);
+    expect(convenerComments).toHaveLength(1);
+    expect(convenerComments[0]!.body).toContain("唤醒召集人这一步没成");
+    expect((await savedRecord(scenario.convenerIssueId)).wakeFailureEscalatedAt).not.toBeNull();
+  });
+
+  // And a halt whose wake was never requested at all still escalates.
+  it("still escalates a halted convening nobody was woken for", async () => {
+    const scenario = await seed({
+      votes: ["A", "B"],
+      recordOverrides: { haltedForHumanAt: new Date("2026-12-13T19:38:00.000Z").toISOString() },
+    });
+    const result = await service().tick(new Date("2026-12-13T19:43:00.000Z"));
+    expect(result.steps.escalate_wake_failure).toBe(1);
+    expect((await commentsOn(scenario.convenerIssueId))[0]!.body).toContain("从未建立");
+  });
+
+  // PEN-2148, from the PEN-2079 r2 review: one convening can hold a row under
+  // *both* convener wake keys. A voter corrects their 票 after the summary went
+  // out (the last marker wins), the convening splits, and `halt_for_human`
+  // files a second wake — so `collected` and `halted` are both on file and only
+  // `readConvenerWake`'s `desc(requestedAt)` decides which one answers "was the
+  // convener told?". Reversing that order left all three suites green, while
+  // production would either repeat the PEN-2079 B false alarm (stale
+  // `collected` = failed) or swallow the real lost wake COO constraint ③ asks
+  // for (stale `collected` = completed). Both directions are pinned here.
+  it.each([
+    { newest: "live", collectedStatus: "failed", haltedStatus: "completed", escalations: 0 },
+    { newest: "lost", collectedStatus: "completed", haltedStatus: "failed", escalations: 1 },
+  ])(
+    "lets the newest of the two wake keys speak, not the older one (newest wake $newest)",
+    async ({ collectedStatus, haltedStatus, escalations }) => {
+      const scenario = await seed();
+      const ownKey = (step: "collected" | "halted") =>
+        voteCollectionWakeIdempotencyKey({
+          step,
+          convenerIssueId: scenario.convenerIssueId,
+          cardInteractionId: scenario.cardInteractionId,
+          agentId: scenario.cao,
+        });
+
+      // Votes agree, so the summary goes out and files the `collected` wake.
+      const collectedAt = new Date("2026-12-13T19:38:00.000Z");
+      const first = await service().tick(collectedAt);
+      expect(first.failures).toEqual([]);
+      expect(first.steps.post_summary).toBe(1);
+      await db
+        .update(agentWakeupRequests)
+        .set({ status: collectedStatus, requestedAt: collectedAt })
+        .where(eq(agentWakeupRequests.idempotencyKey, ownKey("collected")));
+
+      // The CEO then corrects their vote on their own 票单. The last marker in
+      // the voter's own words wins, so the two votes now disagree.
+      await db.insert(issueComments).values({
+        companyId: scenario.companyId,
+        issueId: scenario.voteIssueIds[0],
+        authorType: "agent",
+        authorAgentId: scenario.ceo,
+        body: "票：B\n理由：更正前一票。",
+      });
+
+      const haltedAt = new Date(collectedAt.getTime() + 6 * 60 * 1000);
+      const second = await service().tick(haltedAt);
+      expect(second.failures).toEqual([]);
+      expect(second.steps.halt_for_human).toBe(1);
+      await db
+        .update(agentWakeupRequests)
+        .set({ status: haltedStatus, requestedAt: haltedAt })
+        .where(eq(agentWakeupRequests.idempotencyKey, ownKey("halted")));
+
+      // Both keys now hold exactly one row for this convening, six minutes
+      // apart — the state the ordering has to resolve.
+      const ownRows = (
+        await db
+          .select({
+            idempotencyKey: agentWakeupRequests.idempotencyKey,
+            status: agentWakeupRequests.status,
+            requestedAt: agentWakeupRequests.requestedAt,
+          })
+          .from(agentWakeupRequests)
+      )
+        .filter((row) => row.idempotencyKey === ownKey("collected") || row.idempotencyKey === ownKey("halted"))
+        .sort((a, b) => b.requestedAt.getTime() - a.requestedAt.getTime());
+      expect(ownRows.map((row) => [row.idempotencyKey, row.status])).toEqual([
+        [ownKey("halted"), haltedStatus],
+        [ownKey("collected"), collectedStatus],
+      ]);
+
+      // The newest row — `halted` — is the only one that may answer.
+      const third = await service().tick(new Date(haltedAt.getTime() + 5 * 60 * 1000));
+      expect(third.failures).toEqual([]);
+      expect(third.steps.escalate_wake_failure ?? 0).toBe(escalations);
+      const convenerComments = await commentsOn(scenario.convenerIssueId);
+      expect(convenerComments).toHaveLength(escalations);
+      if (escalations === 1) {
+        // And it reports the newest row's status, not the older one's.
+        expect(convenerComments[0]!.body).toContain(`唤醒状态：\`${haltedStatus}\``);
+        expect(convenerComments[0]!.body).not.toContain(collectedStatus);
+      }
+      expect((await savedRecord(scenario.convenerIssueId)).wakeFailureEscalatedAt === null).toBe(
+        escalations === 0,
+      );
+    },
+  );
+
+  // PEN-2079 A: on PEN-1901 and PEN-2061 the convener had already created the
+  // edges, so `link_blockers` never ran and `blockersLinkedAt` stayed null for
+  // the whole convening — leaving no way to tell "the platform checked the
+  // graph" from "the platform never looked". That is what blocked PEN-1900.
+  it.each([
+    { linkBlockers: true, blockersLinkedBy: "observed", step: "confirm_blockers" },
+    { linkBlockers: false, blockersLinkedBy: "backstop", step: "link_blockers" },
+  ])("stamps the blocker check as $blockersLinkedBy when the edges were already there: $linkBlockers", async ({
+    linkBlockers,
+    blockersLinkedBy,
+    step,
+  }) => {
+    const scenario = await seed({ linkBlockers, voteStatuses: ["done", "in_progress"], votes: ["A", null] });
+    const now = new Date("2026-12-12T00:00:00.000Z");
+    const result = await service().tick(now);
+
+    expect(result.failures).toEqual([]);
+    expect(result.steps[step]).toBe(1);
+    const saved = await savedRecord(scenario.convenerIssueId);
+    expect(saved.blockersLinkedAt).toBe(now.toISOString());
+    expect(saved.blockersLinkedBy).toBe(blockersLinkedBy);
+    // Either way the declared graph is on 召集单 and only there.
+    const edges = await db.select().from(issueRelations);
+    expect(edges).toHaveLength(2);
+    expect(edges.every((edge) => edge.relatedIssueId === scenario.convenerIssueId)).toBe(true);
+    // The stamp is a record write: no notice, no wake, and not repeated.
+    if (step === "confirm_blockers") {
+      expect(await commentsOn(scenario.convenerIssueId)).toHaveLength(0);
+      expect(await commentsOn(scenario.cardIssueId)).toHaveLength(0);
+      expect(wakes).toHaveLength(0);
+    }
+    expect((await service().tick(new Date(now.getTime() + 60_000))).acted).toBe(0);
   });
 
   it("escalates a card nobody clicked after the deadline", async () => {

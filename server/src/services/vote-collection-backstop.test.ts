@@ -72,8 +72,15 @@ function record(overrides: Partial<VoteCollectionRecord> = {}): VoteCollectionRe
     voteIssueIds: [VOTE_A, VOTE_B],
     approverAgentId: CEO,
     escalationAgentIds: [CAO, CEO],
+    blockersLinkedAt: "2026-12-11T00:00:00.000Z",
+    blockersLinkedBy: "backstop",
     ...overrides,
   };
+}
+
+/** A declaration the backstop has not stamped the blocker check on yet. */
+function unstampedRecord(overrides: Partial<VoteCollectionRecord> = {}): VoteCollectionRecord {
+  return record({ blockersLinkedAt: null, blockersLinkedBy: null, ...overrides });
 }
 
 function vote(issueId: string, conclusion: string | null, overrides: Partial<VoteObservation> = {}): VoteObservation {
@@ -169,6 +176,95 @@ describe("applyVoteCollectionPass", () => {
     expect(rec.blockerLinks).toHaveLength(1);
   });
 
+  // PEN-2079 A: two real convenings (PEN-1901, PEN-2061) ran to completion with
+  // `blockersLinkedAt` still null, because the convener had already created the
+  // edges and `link_blockers` therefore never ran. The stamp has to record the
+  // check, and has to say that the edges were somebody else's.
+  describe("已有的边（PEN-2079 A）", () => {
+    it("stamps the check on the first pass without posting or waking anything", async () => {
+      const rec = recorder();
+      const result = await applyVoteCollectionPass(
+        snapshot({
+          record: unstampedRecord(),
+          votes: [vote(VOTE_A, "A"), vote(VOTE_B, null, { status: "in_progress" })],
+        }),
+        rec.effects,
+        NOW,
+      );
+
+      expect(result.steps.map((step) => step.kind)).toEqual(["confirm_blockers", "wait"]);
+      expect(rec.comments).toEqual([]);
+      expect(rec.wakes).toEqual([]);
+      // It did not claim the edges by re-inserting them either.
+      expect(rec.blockerLinks).toEqual([]);
+
+      const persisted = parseVoteCollectionRecord(rec.saved.at(-1)!.body);
+      if (!persisted.ok) throw new Error("expected a saved record");
+      expect(persisted.record.blockersLinkedAt).toBe(NOW.toISOString());
+      // Not "backstop": the convener built these edges, not this feature.
+      expect(persisted.record.blockersLinkedBy).toBe("observed");
+
+      // And the stamp is not re-applied on the next pass.
+      const second = await applyVoteCollectionPass(
+        snapshot({ record: persisted.record, votes: [vote(VOTE_A, "A"), vote(VOTE_B, null, { status: "in_progress" })] }),
+        rec.effects,
+        new Date(NOW.getTime() + 60_000),
+      );
+      expect(second.steps.map((step) => step.kind)).toEqual(["wait"]);
+      expect(second.recordSaved).toBe(false);
+    });
+
+    it("stamps and then collects in the same pass when the votes are already in", async () => {
+      const rec = recorder();
+      const result = await applyVoteCollectionPass(
+        snapshot({ record: unstampedRecord() }),
+        rec.effects,
+        NOW,
+      );
+      expect(result.steps.map((step) => step.kind)).toEqual(["confirm_blockers", "post_summary", "wait"]);
+      expect(rec.comments.map((comment) => comment.issueId)).toEqual([CARD_ISSUE]);
+    });
+
+    // PEN-1905's path: the backstop did create the edges, so it says so.
+    it("marks edges it created itself as its own", async () => {
+      const rec = recorder();
+      await applyVoteCollectionPass(
+        snapshot({ record: unstampedRecord(), existingBlockerIssueIds: [] }),
+        rec.effects,
+        NOW,
+      );
+      const persisted = parseVoteCollectionRecord(rec.saved.at(-1)!.body);
+      if (!persisted.ok) throw new Error("expected a saved record");
+      expect(persisted.record.blockersLinkedBy).toBe("backstop");
+      expect(rec.blockerLinks).toEqual([
+        { convenerIssueId: CONVENER_ISSUE, blockerIssueIds: [VOTE_A, VOTE_B] },
+      ]);
+    });
+
+    // A deleted vote task means the graph was never fully in place, so there is
+    // nothing to confirm and the unusable-vote escalation keeps its own path.
+    it("escalates instead of stamping when no declared vote task is left", async () => {
+      const rec = recorder();
+      const result = await applyVoteCollectionPass(
+        snapshot({
+          record: unstampedRecord(),
+          existingBlockerIssueIds: [],
+          votes: [
+            vote(VOTE_A, null, { exists: false, status: "cancelled" }),
+            vote(VOTE_B, null, { exists: false, status: "cancelled" }),
+          ],
+        }),
+        rec.effects,
+        NOW,
+      );
+      expect(result.steps.map((step) => step.kind)).toEqual(["escalate_votes_unusable", "settled"]);
+      const persisted = parseVoteCollectionRecord(rec.saved.at(-1)!.body);
+      if (!persisted.ok) throw new Error("expected a saved record");
+      expect(persisted.record.blockersLinkedAt).toBeNull();
+      expect(persisted.record.blockersLinkedBy).toBeNull();
+    });
+  });
+
   it("summarizes agreeing votes onto 发卡单 and wakes the convener and approver", async () => {
     const rec = recorder();
     const result = await applyVoteCollectionPass(snapshot(), rec.effects, NOW);
@@ -242,6 +338,53 @@ describe("applyVoteCollectionPass", () => {
       );
       expect(later.steps.map((step) => step.kind)).toEqual(["settled"]);
       expect(rec.comments).toHaveLength(1);
+    });
+
+    // PEN-2079 B regression 1. On PEN-2061 the halt wake went out at 19:38 and
+    // the next tick still told CAO and CEO that "唤醒召集人这一步没成" — because
+    // the observation only ever read the `collected` key. Whatever key the halt
+    // wake was filed under, a live wake means the next tick settles quietly.
+    it.each(["queued", "claimed", "completed", "coalesced"])(
+      "does not report a lost wake on the tick after a halt whose wake is %s",
+      async (status) => {
+        const rec = recorder();
+        const votes = [vote(VOTE_A, "A"), vote(VOTE_B, "B")];
+        await applyVoteCollectionPass(snapshot({ votes }), rec.effects, NOW);
+        const persisted = parseVoteCollectionRecord(rec.saved.at(-1)!.body);
+        if (!persisted.ok) throw new Error("expected a saved record");
+
+        const next = await applyVoteCollectionPass(
+          // What `readConvenerWake` returns once it reads the `halted` key the
+          // halt branch actually used.
+          snapshot({ record: persisted.record, votes, convenerWake: { exists: true, status } }),
+          rec.effects,
+          new Date(NOW.getTime() + 5 * 60_000),
+        );
+        expect(next.steps).toEqual([{ kind: "settled", detail: "halted_for_human" }]);
+        expect(next.recordSaved).toBe(false);
+        // Only the halt notice on 发卡单; nothing on 召集单.
+        expect(rec.comments.map((comment) => comment.issueId)).toEqual([CARD_ISSUE]);
+        expect(persisted.record.wakeFailureEscalatedAt ?? null).toBeNull();
+      },
+    );
+
+    // PEN-2079 B regression 2. COO constraint ③ still holds: a split vote with
+    // nobody woken is exactly when the convener has to be chased.
+    it.each([
+      { exists: true, status: "failed" },
+      { exists: false, status: null },
+    ])("still escalates after a halt whose wake is $status", async (convenerWake) => {
+      const rec = recorder();
+      const votes = [vote(VOTE_A, "A"), vote(VOTE_B, "B")];
+      const result = await applyVoteCollectionPass(
+        snapshot({ record: record({ haltedForHumanAt: NOW.toISOString() }), votes, convenerWake }),
+        rec.effects,
+        new Date(NOW.getTime() + 5 * 60_000),
+      );
+      expect(result.steps.map((step) => step.kind)).toEqual(["escalate_wake_failure", "settled"]);
+      expect(rec.comments.map((comment) => comment.issueId)).toEqual([CONVENER_ISSUE]);
+      expect(rec.comments[0]!.body).toContain("唤醒召集人这一步没成");
+      expect(rec.wakes.map((wake) => wake.agentId)).toEqual([CAO, CEO]);
     });
   });
 

@@ -43,6 +43,15 @@ const ABANDONED_ISSUE_STATUSES = new Set(["cancelled"]);
 const COMPLETED_ISSUE_STATUSES = new Set(["done"]);
 
 /**
+ * Where the `票单 → 召集单` edges came from by the time the backstop stamped
+ * `blockersLinkedAt`. `"backstop"` means this feature created at least one of
+ * them; `"observed"` means they were all already there and the backstop only
+ * checked. PEN-2079 A: the stamp answers "is the dependency graph in place?",
+ * and conflating the two would let the platform claim somebody else's edges.
+ */
+export type VoteCollectionBlockerSource = "backstop" | "observed";
+
+/**
  * The convening record. The convener writes the first block (what is being
  * collected); the backstop stamps the second (what it has already done), so
  * every side effect below is replayable and happens at most once.
@@ -67,6 +76,7 @@ export type VoteCollectionRecord = {
 
   // Backstop-stamped progress. Absent means "not done yet".
   blockersLinkedAt?: string | null;
+  blockersLinkedBy?: VoteCollectionBlockerSource | null;
   collectedAt?: string | null;
   summaryPostedAt?: string | null;
   summaryCommentId?: string | null;
@@ -87,7 +97,15 @@ export type VoteObservation = {
   latestBody: string | null;
 };
 
-/** Why the convener's "votes are in" wake cannot be counted on. */
+/**
+ * Whether the convener was told the votes landed, and how that wake ended.
+ *
+ * PEN-2079 B: this is "was the convener woken *for this convening*", not "was
+ * the `collected` wake requested". A split vote wakes them under the `halted`
+ * step instead, and reading only one step's key reported every halt as a lost
+ * wake five minutes after it in fact went out. The caller must fold in every
+ * step this convening could have used.
+ */
 export type VoteCollectionWakeObservation = {
   exists: boolean;
   status: string | null;
@@ -124,6 +142,11 @@ export type VoteProblem = {
 export type VoteCollectionDecision =
   /** Record the `票单 → 召集单` blocker edges so landing votes wake the convener. */
   | { kind: "link_blockers"; blockerIssueIds: string[] }
+  /**
+   * Every declared edge is already recorded. Stamp that the graph was checked
+   * and say so truthfully: record only, no comment and no wake.
+   */
+  | { kind: "confirm_blockers"; blockerIssueIds: string[] }
   /** Votes still outstanding; the blocker graph owns the next wake. */
   | { kind: "wait"; reason: "votes_outstanding" | "click_deadline_pending" }
   /** A vote will never be readable. Hand it to the convener; never guess. */
@@ -150,6 +173,7 @@ export type VoteCollectionDecision =
  */
 export const VOTE_COLLECTION_DECISION_KINDS = [
   "link_blockers",
+  "confirm_blockers",
   "wait",
   "escalate_votes_unusable",
   "halt_for_human",
@@ -286,6 +310,18 @@ export function decideVoteCollection(input: VoteCollectionObservation): VoteColl
     return { kind: "link_blockers", blockerIssueIds: missingBlockers };
   }
 
+  // PEN-2079 A: when the convener (or the disposition path) already created
+  // every edge, `link_blockers` never runs and `blockersLinkedAt` stays null
+  // forever — making "the platform checked the graph" indistinguishable from
+  // "the platform never looked", which is what blocked PEN-1900's acceptance.
+  // Stamp the check itself. At least one declared vote task has to exist for
+  // there to be anything to check; a convening whose tasks are all gone keeps
+  // falling through to the unusable-vote escalation below, unstamped.
+  const checkedBlockers = record.voteIssueIds.filter((voteIssueId) => existingVoteIds.has(voteIssueId));
+  if (!record.blockersLinkedAt && checkedBlockers.length > 0) {
+    return { kind: "confirm_blockers", blockerIssueIds: checkedBlockers };
+  }
+
   if (votes.length < record.voteIssueIds.length || outstanding.length > 0) {
     return { kind: "wait", reason: "votes_outstanding" };
   }
@@ -356,6 +392,7 @@ export const voteCollectionRecordSchema = z
     escalationAgentIds: z.array(z.string().uuid()).max(8).default([]),
     clickDeadlineMs: z.number().int().positive().max(24 * 60 * 60 * 1000).nullish(),
     blockersLinkedAt: timestampField,
+    blockersLinkedBy: z.enum(["backstop", "observed"]).nullish(),
     collectedAt: timestampField,
     summaryPostedAt: timestampField,
     summaryCommentId: z.string().uuid().nullish(),
@@ -449,6 +486,7 @@ export function serializeVoteCollectionRecord(record: VoteCollectionRecord): str
     escalationAgentIds: record.escalationAgentIds,
     clickDeadlineMs: record.clickDeadlineMs ?? null,
     blockersLinkedAt: record.blockersLinkedAt ?? null,
+    blockersLinkedBy: record.blockersLinkedBy ?? null,
     collectedAt: record.collectedAt ?? null,
     summaryPostedAt: record.summaryPostedAt ?? null,
     summaryCommentId: record.summaryCommentId ?? null,

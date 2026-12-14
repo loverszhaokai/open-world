@@ -21,6 +21,9 @@ const CARD_INTERACTION = "55555555-5555-4555-8555-555555555555";
 const CONVENER_AGENT = "66666666-6666-4666-8666-666666666666";
 const APPROVER_AGENT = "77777777-7777-4777-8777-777777777777";
 
+/** A convening past the blocker step, so each test below is about its own step. */
+const BLOCKERS_LINKED_AT = "2026-12-11T00:00:00.000Z";
+
 function record(overrides: Partial<VoteCollectionRecord> = {}): VoteCollectionRecord {
   return {
     schema: VOTE_COLLECTION_RECORD_SCHEMA,
@@ -31,6 +34,8 @@ function record(overrides: Partial<VoteCollectionRecord> = {}): VoteCollectionRe
     voteIssueIds: [VOTE_A, VOTE_B],
     approverAgentId: APPROVER_AGENT,
     escalationAgentIds: [CONVENER_AGENT, APPROVER_AGENT],
+    blockersLinkedAt: BLOCKERS_LINKED_AT,
+    blockersLinkedBy: "backstop",
     ...overrides,
   };
 }
@@ -98,6 +103,73 @@ describe("decideVoteCollection", () => {
     }))).toEqual({ kind: "link_blockers", blockerIssueIds: [VOTE_A, VOTE_B] });
   });
 
+  // PEN-2079 A: `blockersLinkedAt` has to mean "the dependency graph is in
+  // place", not "I am the one who built it", or a convening whose edges were
+  // created by the convener can never be accepted.
+  describe("已有的边（PEN-2079 A）", () => {
+    it("stamps the check when every declared edge already exists", () => {
+      expect(decideVoteCollection(observe({
+        record: record({ blockersLinkedAt: null, blockersLinkedBy: null }),
+        votes: [vote(VOTE_A, "A"), vote(VOTE_B, null, { status: "in_progress" })],
+      }))).toEqual({ kind: "confirm_blockers", blockerIssueIds: [VOTE_A, VOTE_B] });
+    });
+
+    it("stamps before collecting, so a fast convening still gets summarized", () => {
+      expect(decideVoteCollection(observe({
+        record: record({ blockersLinkedAt: null, blockersLinkedBy: null }),
+      }))).toEqual({ kind: "confirm_blockers", blockerIssueIds: [VOTE_A, VOTE_B] });
+      // With the stamp in place the same observation moves on.
+      expect(decideVoteCollection(observe()).kind).toBe("post_summary");
+    });
+
+    it("confirms only the edges of vote tasks that still exist", () => {
+      expect(decideVoteCollection(observe({
+        record: record({ blockersLinkedAt: null, blockersLinkedBy: null }),
+        existingBlockerIssueIds: [VOTE_A],
+        votes: [vote(VOTE_A, "A"), vote(VOTE_B, null, { exists: false, status: "cancelled" })],
+      }))).toEqual({ kind: "confirm_blockers", blockerIssueIds: [VOTE_A] });
+    });
+
+    // Nothing was checked, so nothing is stamped: the deleted-task path keeps
+    // going straight to the unusable-vote escalation.
+    it("stamps nothing when no declared vote task is left to check", () => {
+      expect(decideVoteCollection(observe({
+        record: record({ blockersLinkedAt: null, blockersLinkedBy: null }),
+        existingBlockerIssueIds: [],
+        votes: [
+          vote(VOTE_A, null, { exists: false, status: "cancelled" }),
+          vote(VOTE_B, null, { exists: false, status: "cancelled" }),
+        ],
+      }))).toEqual({ kind: "escalate_votes_unusable", problems: [
+        { issueId: VOTE_A, identifier: "PEN-1802", reason: "abandoned" },
+        { issueId: VOTE_B, identifier: "PEN-1803", reason: "abandoned" },
+      ] });
+    });
+
+    it("prefers creating a missing edge over confirming the rest", () => {
+      expect(decideVoteCollection(observe({
+        record: record({ blockersLinkedAt: null, blockersLinkedBy: null }),
+        existingBlockerIssueIds: [VOTE_A],
+      }))).toEqual({ kind: "link_blockers", blockerIssueIds: [VOTE_B] });
+    });
+
+    it("confirms once and then stays out of the way", () => {
+      expect(decideVoteCollection(observe({
+        record: record({ blockersLinkedAt: BLOCKERS_LINKED_AT, blockersLinkedBy: "observed" }),
+        votes: [vote(VOTE_A, "A"), vote(VOTE_B, null, { status: "in_progress" })],
+      }))).toEqual({ kind: "wait", reason: "votes_outstanding" });
+    });
+
+    // An edge deleted after the stamp is still repaired: the stamp records that
+    // the graph was checked, it does not stop checking it.
+    it("still repairs an edge that disappeared after the stamp", () => {
+      expect(decideVoteCollection(observe({ existingBlockerIssueIds: [VOTE_A] }))).toEqual({
+        kind: "link_blockers",
+        blockerIssueIds: [VOTE_B],
+      });
+    });
+  });
+
   it("waits on the blocker graph while a vote is outstanding", () => {
     const decision = decideVoteCollection(
       observe({ votes: [vote(VOTE_A, "A"), vote(VOTE_B, null, { status: "in_progress" })] }),
@@ -132,6 +204,7 @@ describe("decideVoteCollection", () => {
   it("exposes no decision that can resolve the card", () => {
     expect([...VOTE_COLLECTION_DECISION_KINDS]).toEqual([
       "link_blockers",
+      "confirm_blockers",
       "wait",
       "escalate_votes_unusable",
       "halt_for_human",
@@ -182,6 +255,35 @@ describe("decideVoteCollection", () => {
         }),
       );
       expect(decision).toEqual({ kind: "escalate_wake_failure", wakeStatus: null });
+    });
+
+    // PEN-2079 B regression 1. The halt branch wakes the convener under the
+    // `halted` key; once the observation reads that key, a halted convening
+    // whose wake went out must settle quietly instead of telling CAO and CEO
+    // that collection has no owner.
+    it.each(["queued", "deferred_issue_execution", "claimed", "completed", "coalesced"])(
+      "settles a halted convening whose wake is %s, without reporting a lost wake",
+      (status) => {
+        expect(decideVoteCollection(observe({
+          record: record({ haltedForHumanAt: "2026-12-11T00:00:00.000Z" }),
+          votes: [vote(VOTE_A, "A"), vote(VOTE_B, "B")],
+          convenerWake: { exists: true, status },
+        }))).toEqual({ kind: "settled", reason: "halted_for_human", cardStatus: "pending" });
+      },
+    );
+
+    // PEN-2079 B regression 2. The fix must not close this path: on a split
+    // vote the convener is the one who has to carry it to the human.
+    it.each([
+      { exists: true, status: "failed" },
+      { exists: true, status: "cancelled" },
+      { exists: false, status: null },
+    ])("still escalates a halted convening whose wake is $status", (convenerWake) => {
+      expect(decideVoteCollection(observe({
+        record: record({ haltedForHumanAt: "2026-12-11T00:00:00.000Z" }),
+        votes: [vote(VOTE_A, "A"), vote(VOTE_B, "B")],
+        convenerWake,
+      }))).toEqual({ kind: "escalate_wake_failure", wakeStatus: convenerWake.status });
     });
   });
 
@@ -399,6 +501,27 @@ describe("vote-collection record", () => {
     if (!parsed.ok) throw new Error("expected a parsed record");
     expect(parsed.record.summaryPostedAt).toBe("2026-12-12T00:00:00.000Z");
     expect(parsed.record.voteIssueIds).toEqual([VOTE_A, VOTE_B]);
+  });
+
+  it.each(["backstop", "observed"] as const)("round-trips blockersLinkedBy: %s", (blockersLinkedBy) => {
+    const parsed = parseVoteCollectionRecord(
+      serializeVoteCollectionRecord(record({ blockersLinkedBy })),
+    );
+    if (!parsed.ok) throw new Error("expected a parsed record");
+    expect(parsed.record.blockersLinkedBy).toBe(blockersLinkedBy);
+  });
+
+  it("rejects a blocker source it did not stamp itself", () => {
+    expect(parseVoteCollectionRecord(
+      JSON.stringify({ ...record(), blockersLinkedBy: "convener" }),
+    ).ok).toBe(false);
+  });
+
+  it("reads a record written before the blocker source existed", () => {
+    const { blockersLinkedBy: _omitted, ...legacy } = record();
+    const parsed = parseVoteCollectionRecord(JSON.stringify(legacy));
+    if (!parsed.ok) throw new Error("expected a parsed record");
+    expect(parsed.record.blockersLinkedBy ?? null).toBeNull();
   });
 
   it("accepts a bare JSON body", () => {
