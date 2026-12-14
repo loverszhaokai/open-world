@@ -23,6 +23,7 @@ import { assertLegacyRunTaskOwnership } from "../legacy-run-task-ownership.js";
 import { retryIdempotentDatabaseOperation } from "../database-retry.js";
 import { externalConversationStateSql, nonIdleSlackIssueCondition, resumeSlackConversation } from "./slack-conversation-state.js";
 import { documentService } from "./documents.js";
+import { resolveChecklistAttachment } from "./issue-checklist.js";
 import { parseTaskSearch, taskSearchCtes, taskSearchScore } from "./task-search.js";
 import { createdFromIssueCondition } from "./issue-creation-origin.js";
 import { executionProjectionsForRuns } from "./execution-projection.js";
@@ -11199,7 +11200,23 @@ export function issueService(db: Db) {
             : values.parentId ? `issue:${values.parentId}` : undefined);
         }
         if (values.monitorNextCheckAt) await notifyDeliveryWork(tx, DELIVERY_QUEUES.issueMonitors);
+        // PEN-2334: default acceptance checklist (PEN-227 plan B). Read on `db`, not `tx`, so a failed read cannot abort the create.
+        const checklistAttachment = await resolveChecklistAttachment(db, companyId, { title: values.title, description: values.description });
+        if (checklistAttachment) values.description = checklistAttachment.description;
         const [issue] = await tx.insert(issues).values(values).returning();
+        if (checklistAttachment) {
+          await logActivity(tx as unknown as Db, {
+            companyId,
+            actorType: issueData.createdByAgentId ? "agent" : issueData.createdByUserId ? "user" : "system",
+            actorId: issueData.createdByAgentId ?? issueData.createdByUserId ?? "issue_service",
+            agentId: issueData.createdByAgentId ?? null,
+            runId: actorRunId ?? null,
+            action: "checklist_attached",
+            entityType: "issue",
+            entityId: issue.id,
+            details: { identifier: issue.identifier, checklist: checklistAttachment.kind, trigger: checklistAttachment.trigger, version: "v1", parentId: issue.parentId ?? null },
+          });
+        }
         await attachOwnedDraftImages(tx, issue, issue.description, { userId: issueData.createdByUserId, agentId: issueData.createdByAgentId });
         if (issue.visibility === "private" && !inheritedPrivateSubtree && issueData.createdByAgentId) {
           await tx.insert(issueAccessGrants).values({
