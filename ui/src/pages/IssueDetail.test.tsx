@@ -69,6 +69,7 @@ const mockIssuesApi = vi.hoisted(() => ({
   markRead: vi.fn(),
   update: vi.fn(),
   resolveRecoveryAction: vi.fn(),
+  mergeInto: vi.fn(),
   previewTreeControl: vi.fn(),
   getTreeControlState: vi.fn(),
   listTreeHolds: vi.fn(),
@@ -2413,6 +2414,54 @@ describe("IssueDetail", () => {
     await waitForAssertion(() => {
       expect(mockRequestPanelMaximize).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it.each([false, true])("maximizes the desktop pane when a report file is opened in a tab (mobile: %s)", async (isMobile) => {
+    // PEN-2181: "Open in tab" on a report file must land on the full-size
+    // pane directly, without a second click on the maximize button. Mobile
+    // uses the full-screen sheet, so no maximize request is made there.
+    mockSidebarState.isMobile = isMobile;
+    mockPanelState.panelVisible = false;
+    mockIssuesApi.get.mockResolvedValue(createIssue());
+    mockIssuesApi.listWorkProducts.mockResolvedValue([
+      createArtifactWorkProduct({
+        id: "artifact-report",
+        attachmentId: "00000000-0000-4000-8000-000000000009",
+        contentType: "text/html",
+        originalFilename: "report-visual.html",
+      }),
+    ]);
+    await act(async () => {
+      renderIssueView();
+    });
+    const openInTab = () => container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open in tab: report-visual.html"]',
+    );
+    await waitForAssertion(() => {
+      expect(openInTab()).not.toBeNull();
+    });
+    expect(mockRequestPanelMaximize).not.toHaveBeenCalled();
+
+    await act(async () => openInTab()!.click());
+
+    if (isMobile) {
+      expect(mockRequestPanelMaximize).not.toHaveBeenCalled();
+      return;
+    }
+    expect(mockSetPanelVisible).toHaveBeenCalledWith(true);
+    expect(mockRequestPanelMaximize).toHaveBeenCalledTimes(1);
+    const panelProps = () => mockOpenPanel.mock.calls.at(-1)?.[0]?.props.children?.props as {
+      openAttachment?: { id: string; title: string } | null;
+    } | undefined;
+    await waitForAssertion(() => {
+      expect(panelProps()?.openAttachment).toMatchObject({
+        id: "00000000-0000-4000-8000-000000000009",
+        title: "report-visual.html",
+      });
+    });
+    // No document hash is active, so the deep-link routing effect must not
+    // drop the attachment's request before the pane consumes it.
+    expect(mockClearPanelMaximizeRequest).not.toHaveBeenCalled();
   });
 
   it("opens Artifacts for existing output without discarding a document deep link", async () => {
@@ -5998,6 +6047,150 @@ describe("IssueDetail", () => {
       releasePolicy: { strategy: "manual" },
       metadata: { wakeAgents: false },
     });
+  });
+
+  it("merges this task into a picked target from the action menu", async () => {
+    mockIssuesApi.mergeInto.mockClear();
+    const targetIssue = createIssue({
+      id: "issue-2",
+      identifier: "PAP-2",
+      issueNumber: 2,
+      title: "Work already underway",
+      status: "in_progress",
+    });
+    const childIssue = createIssue({
+      id: "child-1",
+      parentId: "issue-1",
+      identifier: "PAP-3",
+      issueNumber: 3,
+      title: "Subtask of this task",
+    });
+    mockIssuesApi.get.mockResolvedValue(createIssue());
+    mockIssuesApi.list.mockImplementation(
+      (_companyId, filters?: { descendantOf?: string }) =>
+        Promise.resolve(
+          filters?.descendantOf === "issue-1"
+            ? [childIssue]
+            : [createIssue(), targetIssue, childIssue],
+        ),
+    );
+    mockIssuesApi.mergeInto.mockResolvedValue({
+      issue: createIssue({
+        status: "cancelled",
+        parentId: "issue-2",
+      }),
+      target: {
+        id: "issue-2",
+        identifier: "PAP-2",
+        title: "Work already underway",
+        status: "in_progress",
+      },
+    });
+    mockAuthApi.getSession.mockResolvedValue({
+      session: { userId: "user-1" },
+      user: { id: "user-1" },
+    });
+
+    await act(async () => {
+      renderIssueView();
+    });
+    await flushReact();
+    await flushReact();
+
+    // The chat shell is the default task view; the action menu must be reachable
+    // there without expanding the properties panel (PEN-1859).
+    expect(container.querySelector("[data-task-chat-shell]")).toBeTruthy();
+    const moreButton = container.querySelector(
+      'button[aria-label="More task actions"]',
+    ) as HTMLButtonElement | null;
+    expect(moreButton).toBeTruthy();
+
+    await act(async () => {
+      moreButton!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      );
+    });
+    await flushReact();
+
+    const mergeMenuButton = Array.from(
+      container.querySelectorAll("button"),
+    ).find((button) => button.textContent?.trim() === "Merge into...");
+    expect(mergeMenuButton).toBeTruthy();
+
+    await act(async () => {
+      mergeMenuButton!.click();
+    });
+    await flushReact();
+    await flushReact();
+
+    // Neither this task nor its own subtask is offered as a merge target.
+    const options = Array.from(
+      container.querySelectorAll<HTMLElement>('[role="option"]'),
+    );
+    // The mocked StatusIcon renders the status as text ahead of the label.
+    expect(options.map((option) => option.textContent?.trim())).toEqual([
+      "in_progressPAP-2 Work already underway",
+    ]);
+
+    await act(async () => {
+      options[0]!.click();
+    });
+    await flushReact();
+
+    const applyButton = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "Merge into PAP-2",
+    );
+    expect(applyButton).toBeTruthy();
+
+    await act(async () => {
+      applyButton!.click();
+    });
+    await flushReact();
+    await flushReact();
+
+    expect(mockIssuesApi.mergeInto).toHaveBeenCalledWith("PAP-1", {
+      targetIssueId: "issue-2",
+      cancelSource: true,
+    });
+    // One request does the whole merge; the dialog closes on success.
+    expect(
+      Array.from(container.querySelectorAll("button")).some(
+        (button) => button.textContent?.trim() === "Merge into PAP-2",
+      ),
+    ).toBe(false);
+  });
+
+  it("links a merged task to its target from the header", async () => {
+    mockIssuesApi.get.mockResolvedValue(
+      createIssue({
+        status: "cancelled",
+        parentId: "issue-2",
+        mergedInto: {
+          id: "issue-2",
+          identifier: "PAP-2",
+          title: "Work already underway",
+          status: "in_progress",
+        },
+      }),
+    );
+    mockIssuesApi.list.mockResolvedValue([]);
+    mockAuthApi.getSession.mockResolvedValue({
+      session: { userId: "user-1" },
+      user: { id: "user-1" },
+    });
+
+    await act(async () => {
+      renderIssueView();
+    });
+    await flushReact();
+    await flushReact();
+
+    const notice = container.querySelector<HTMLElement>(
+      '[data-testid="issue-merged-notice"]',
+    );
+    expect(notice).toBeTruthy();
+    expect(notice!.textContent).toContain("Merged into");
+    expect(notice!.querySelector('a[href="/issues/PAP-2"]')).toBeTruthy();
   });
 
   it("confirms cancellation once without a reason, checkbox, or task inventory", async () => {

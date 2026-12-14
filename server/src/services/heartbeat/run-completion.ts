@@ -72,7 +72,8 @@ export interface HeartbeatRunCompletionDependencies extends Pick<RunState,
   Pick<HeartbeatRetryDependencies, "finalizeAgentStatus">,
   Pick<ReturnType<typeof createHeartbeatQueue>, "enqueueWakeup"> {
   issuesSvc: Pick<ReturnType<typeof issueService>, "addComment">;
-  recovery: Pick<ReturnType<typeof recoveryService>, "reconcileLegacyContinuation" | "reconcileResolvedDependencyWakeBackstop">;
+  recovery: Pick<ReturnType<typeof recoveryService>,
+    "reconcileLegacyContinuation" | "reconcileResolvedDependencyWakeBackstop" | "armProviderQuotaMonitorForUnretriedRun">;
   getCurrentUserRedactionOptions: () => Promise<CurrentUserRedactionOptions>;
   budgetHooks: BudgetServiceHooks;
   runLogStore: Pick<ReturnType<typeof getRunLogStore>, "finalize">;
@@ -955,7 +956,13 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
         outcome === "failed" &&
         readTransientRecoveryContractFromRun(livenessRun)
       ) {
-        await scheduleBoundedRetryForRun(livenessRun, agent);
+        const retry = await scheduleBoundedRetryForRun(livenessRun, agent);
+        if (retry.outcome !== "scheduled" && readHeartbeatRunErrorFamily(livenessRun) === "provider_quota") {
+          // Without a retry, only a quota monitor brings this task back once
+          // the quota returns (PEN-1260). The run's outcome is already settled.
+          await recovery.armProviderQuotaMonitorForUnretriedRun(livenessRun.id).catch((err: unknown) =>
+            logger.warn({ err, runId: livenessRun.id }, "failed to arm the provider quota monitor"));
+        }
       } else if (
         outcome === "failed" &&
         !(await legacyExecutionNeedsReconciliationWithEvidence(db, livenessRun))

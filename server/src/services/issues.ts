@@ -1,4 +1,5 @@
 import { documentPresentations } from "@paperclipai/db";
+import { issueEnteredStatusActivity } from "./issue-review-policy.js";
 import { insertIssueComment } from "./issue-comment-writes.js";
 import { measureRunTransaction } from "./execution-transaction-timing.js";
 import { readNativeMonitorSource } from "./native-runtime/native-monitor-delivery.js";
@@ -1999,6 +2000,22 @@ type IssueUserContextInput = {
 };
 type ProjectGoalReader = Pick<Db, "select">;
 type DbReader = Pick<Db, "select">;
+
+/**
+ * Markdown link to a task, matching the board's `/<prefix>/issues/<identifier>`
+ * route. Server-written comments use this so a reader can click through instead
+ * of pasting an identifier into search. A task without an identifier yet links
+ * by id, which the same route resolves.
+ */
+export function issueMarkdownLink(issue: {
+  id: string;
+  identifier?: string | null;
+}) {
+  const identifier = issue.identifier?.trim() || issue.id;
+  const prefix = identifier.split("-")[0] || "PAP";
+  return `[${identifier}](/${prefix}/issues/${identifier})`;
+}
+
 /** Conversation containers cannot acquire new child edges, even with the experiment disabled. */
 async function assertExecutionTaskParent(db: Db, companyId: string, parentId?: string | null) {
   if (!parentId) return;
@@ -3071,7 +3088,8 @@ function inboxParticipationCondition(companyId: string, userId: string) {
 /**
  * A real status transition into `status`, made by someone other than the user, after `after`.
  * Routes record `_previous` only for fields that changed, so a PATCH that resends the
- * current status has no `_previous.status` and is not a transition.
+ * current status has no `_previous.status` and is not a transition; native rows carry
+ * flat `fromStatus`/`toStatus` instead (see `issueEnteredStatusActivity`).
  */
 function statusTransitionByOtherAfterCondition(
   companyId: string,
@@ -3086,9 +3104,7 @@ function statusTransitionByOtherAfterCondition(
       AND ${activityLog.entityType} = 'issue'
       AND ${activityLog.entityId} = ${issues.id}::text
       AND ${activityLog.action} = 'issue.updated'
-      AND ${activityLog.details}->>'status' = ${status}
-      AND ${activityLog.details}->'_previous'->>'status' IS NOT NULL
-      AND ${activityLog.details}->'_previous'->>'status' <> ${status}
+      AND ${issueEnteredStatusActivity([status])}
       AND NOT (${activityLog.actorType} = 'user' AND ${activityLog.actorId} = ${userId})
       AND ${activityLog.createdAt} > ${after}
   )`;
@@ -3232,11 +3248,13 @@ function inboxVisibleForUserCondition(companyId: string, userId: string) {
               AND ${activityLog.entityId} = ${issues.id}::text
               AND ${activityLog.action} = 'issue.updated'
               AND ${activityLog.createdAt} > ${issueInboxArchives.archivedAt}
-              AND ${activityLog.details}->>'status' IN ('in_review', 'blocked', 'done')
-              AND ${activityLog.details}->'_previous'->>'status'
-                IS DISTINCT FROM ${activityLog.details}->>'status'
+              AND ${issueEnteredStatusActivity(["in_review", "blocked", "done"])}
               AND NOT (
-                ${activityLog.details}->>'status' = 'done'
+                COALESCE(
+                  ${activityLog.details}->>'status',
+                  ${activityLog.details}->'changes'->'status'->>'to',
+                  ${activityLog.details}->>'toStatus'
+                ) = 'done'
                 AND ${issues.completedAt} IS NOT NULL
                 AND ${issueInboxArchives.archivedAt} >= ${issues.completedAt}
               )
@@ -8513,9 +8531,7 @@ export function issueService(db: Db) {
       sql`select pg_advisory_xact_lock(hashtextextended(${relayKey}, 0))`,
     );
 
-    const childIdentifier = child.identifier?.trim() || child.id;
-    const childPrefix = childIdentifier.split("-")[0] || "PAP";
-    const body = `System relay: [${childIdentifier}](/${childPrefix}/issues/${childIdentifier}) transitioned to \`${child.status}\`.`;
+    const body = `System relay: ${issueMarkdownLink(child)} transitioned to \`${child.status}\`.`;
     const existingRelay = await dbOrTx
       .select({ id: issueComments.id })
       .from(issueComments)

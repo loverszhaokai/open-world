@@ -266,6 +266,8 @@ export interface OkrProgressReport {
 export type ReleaseTrainTicketState = "scheduled" | "waiting" | "blocked" | "not_queued" | "merged";
 
 export interface ReleaseTrainTicket {
+  /** Evidence-backed kind; absent on older servers. */
+  kind?: "plain" | "redline" | "extra" | "recovery";
   identifier: string;
   issueId: string;
   title: string;
@@ -287,6 +289,8 @@ export interface ReleaseTrainTicket {
 }
 
 export interface ReleaseTrainSlot {
+  /** Evidence-backed kind; absent on older servers. */
+  kind?: "plain" | "redline" | "extra" | "recovery";
   version: string;
   departsAt: string;
   /** Started but no RELEASES.md row yet. */
@@ -297,6 +301,8 @@ export interface ReleaseTrainSlot {
 }
 
 export interface ReleaseTrainRun {
+  /** Evidence-backed kind; absent on older servers. */
+  kind?: "plain" | "redline" | "extra" | "recovery";
   version: string;
   departsAt: string;
   outcome: "shipped" | "empty" | "not_run";
@@ -328,6 +334,8 @@ export type ReleaseTrainIssueState = ReleaseTrainTicketState | "shipped" | "none
 
 /** One ticket's train line on its detail page (PEN-475); `none` = not on the train at all. */
 export interface ReleaseTrainIssueStatus {
+  /** Evidence-backed kind; absent on older servers. */
+  kind?: "plain" | "redline" | "extra" | "recovery";
   /** False when there is no release dir or the ticket isn't this company's / readable. */
   available: boolean;
   generatedAt: string;

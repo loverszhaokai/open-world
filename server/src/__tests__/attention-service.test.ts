@@ -2425,6 +2425,54 @@ describeEmbeddedPostgres("attention service", () => {
       .toHaveLength(0);
   });
 
+  it("reads the native runtime's own review transition shape (PEN-1206)", async () => {
+    const { companyId, workerId } = await seedCompany("DLN");
+    const now = Date.parse("2026-08-02T12:00:00.000Z");
+    const nativeId = await insertIssue({
+      companyId,
+      identifier: "DLN-1",
+      title: "Native delivery",
+      status: "in_review",
+      assigneeAgentId: workerId,
+      updatedAt: new Date("2026-08-02T11:59:00.000Z"),
+    });
+    const nativeRow = (createdAt: string, fromStatus: string, toStatus: string) => ({
+      companyId,
+      // `status-decision-committer` logs flat fromStatus/toStatus, no _previous/changes.
+      actorType: "system" as const,
+      actorId: "native-status-committer",
+      action: "issue.updated",
+      entityType: "issue",
+      entityId: nativeId,
+      details: { source: "native_status_decision", fromStatus, toStatus, reasonCode: "completion_review" },
+      createdAt: new Date(createdAt),
+    });
+    await db.insert(activityLog).values([
+      // An older PATCH-shaped entry: the clock must not fall back to it.
+      {
+        companyId,
+        actorType: "agent",
+        actorId: workerId,
+        action: "issue.updated",
+        entityType: "issue",
+        entityId: nativeId,
+        details: { status: "in_review", _previous: { status: "in_progress" } },
+        createdAt: new Date("2026-07-20T12:00:00.000Z"),
+      },
+      nativeRow("2026-08-02T06:00:00.000Z", "in_progress", "in_review"),
+      // Already in review: a native decision that keeps the status must not restart the clock.
+      nativeRow("2026-08-02T11:00:00.000Z", "in_review", "in_review"),
+    ]);
+
+    const feed = await attentionService(db, { now: () => now }).list(companyId, { userId: "board-user", all: true, allowUnscopedAll: true });
+    expect(feed.items.find((item) => item.sourceKind === "review" && item.subject.id === nativeId)?.detail)
+      .toMatchObject({
+        kind: "delivery",
+        inReviewSince: "2026-08-02T06:00:00.000Z",
+        overdue: false,
+      });
+  });
+
   async function attachDocuments(
     companyId: string,
     issueId: string,

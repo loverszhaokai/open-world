@@ -339,7 +339,7 @@ function loadIssueCollectionPreferences(
   });
 }
 
-function sortIssues(issues: Issue[], state: IssueViewState): Issue[] {
+function sortIssues(issues: Issue[], state: IssueViewState, projectId?: string): Issue[] {
   // The server already placed these (PEN-708); see orderAttentionTree for sub-tasks.
   if (state.sortField === "attention") return issues;
   if (state.sortField === "workflow") {
@@ -349,6 +349,13 @@ function sortIssues(issues: Issue[], state: IssueViewState): Issue[] {
   const sorted = [...issues];
   const dir = state.sortDir === "asc" ? 1 : -1;
   sorted.sort((a, b) => {
+    // Project recency views keep ongoing work ahead of closed tasks, even
+    // when a completed task was updated more recently (or dates ascend).
+    if (projectId && (state.sortField === "updated" || state.sortField === "created")) {
+      const closed = (issue: Issue) => issue.status === "done" || issue.status === "cancelled";
+      const completionOrder = Number(closed(a)) - Number(closed(b));
+      if (completionOrder !== 0) return completionOrder;
+    }
     switch (state.sortField) {
       case "status":
         return dir * (issueStatusOrder.indexOf(a.status) - issueStatusOrder.indexOf(b.status));
@@ -1433,9 +1440,10 @@ function StreamlinedIssuesList({
       liveIssueIds,
       issueFilterContext,
     );
-    return sortIssues(filteredByControls, viewState);
+    return sortIssues(filteredByControls, viewState, projectId);
   }, [
     searchScopedIssues,
+    projectId,
     viewState,
     currentUserId,
     enableAgentCreatedVisibilityFilter,
@@ -1666,7 +1674,7 @@ function StreamlinedIssuesList({
     // Re-sort so contextual ancestors take their own place among the roots
     // rather than trailing the group.
     items: hierarchyEnabled
-      ? (attentionActive ? orderAttentionTree : (rows: Issue[]) => sortIssues(rows, viewState))(
+      ? (attentionActive ? orderAttentionTree : (rows: Issue[]) => sortIssues(rows, viewState, projectId))(
         hierarchyUnsettled
           ? withholdUnplacedSubtasks(
             includeIssueHierarchyContext(group.items, [...issues, ...(attentionActive ? attentionLists.issues : []), ...hierarchy.issues], { descendants: hierarchyChildrenEnabled }),
@@ -1677,7 +1685,7 @@ function StreamlinedIssuesList({
       : group.items,
   })), [
     attentionActive, baseGroupedContent, hierarchy.issues, hierarchyUnsettled, hierarchy.coveredRootIds,
-    issues, attentionLists.issues, hierarchyEnabled, hierarchyChildrenEnabled, viewState,
+    issues, attentionLists.issues, hierarchyEnabled, hierarchyChildrenEnabled, viewState, projectId,
   ]);
   const isGroupCollapsed = useCallback(
     (key: string) => (attentionActive
@@ -2778,7 +2786,7 @@ function StreamlinedIssuesList({
                   ? null
                   : attentionActive
                     ? (group.key === "attention:done" ? "updatedAt" : null)
-                    : issueDateSeparatorField(viewState);
+                    : (projectId ? null : issueDateSeparatorField(viewState));
                 const separatorNow = new Date();
                 const nodes: ReactNode[] = [];
                 let previousDateGroup: TaskDateGroup | null = null;

@@ -3,15 +3,25 @@ export interface DocumentAnnotationHashTarget {
   threadId: string | null;
   commentId: string | null;
   /**
-   * `viewer=full` (LOOA-2181): external deep links — e.g. the Slack gateway's
-   * "Open task" button on an approval card — request the document opened in
-   * the maximized (full-size) properties pane, skipping the manual
-   * open-pane → Artifacts → open → maximize click chain.
+   * Pane size request for the document tab.
+   *
+   * - `full` (LOOA-2181): explicitly ask for the maximized (full-size)
+   *   properties pane. Since PEN-2181 this is also the default for every
+   *   document link, so plain `#document-<key>` behaves the same way.
+   * - `panel` (PEN-2181): opt out — open the document in the docked side
+   *   pane at its current size. Reserved for links rendered inside the pane
+   *   that must not resize it; no product link emits it yet. Note the classic
+   *   `IssueDocumentsSection` resolves `#document-<key>` with a plain prefix
+   *   slice, so links rendered there must stay query-free.
    */
-  viewer: "full" | null;
+  viewer: "full" | "panel" | null;
 }
 
 const DOCUMENT_HASH_PREFIX = "#document-";
+
+function parseViewer(value: string | null): DocumentAnnotationHashTarget["viewer"] {
+  return value === "full" || value === "panel" ? value : null;
+}
 
 export function parseDocumentAnnotationHash(hash: string): DocumentAnnotationHashTarget | null {
   if (!hash.startsWith(DOCUMENT_HASH_PREFIX)) return null;
@@ -32,12 +42,12 @@ export function parseDocumentAnnotationHash(hash: string): DocumentAnnotationHas
     documentKey,
     threadId: threadId && threadId.length > 0 ? threadId : null,
     commentId: commentId && commentId.length > 0 ? commentId : null,
-    viewer: params.get("viewer") === "full" ? "full" : null,
+    viewer: parseViewer(params.get("viewer")),
   };
 }
 
 export function buildDocumentAnnotationHash(
-  target: Omit<DocumentAnnotationHashTarget, "viewer"> & { viewer?: "full" | null },
+  target: Omit<DocumentAnnotationHashTarget, "viewer"> & { viewer?: DocumentAnnotationHashTarget["viewer"] },
 ): string {
   const params = new URLSearchParams();
   if (target.threadId) params.set("thread", target.threadId);

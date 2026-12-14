@@ -77,6 +77,7 @@ import detectPort from "detect-port";
 import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { logger } from "./middleware/logger.js";
+import { startMemoryHygiene } from "./services/memory-hygiene.js";
 import { setStartupRecoveryPhase } from "./startup-recovery-state.js";
 import { getBootCommit } from "./server-info.js";
 import {
@@ -148,6 +149,11 @@ import { initTelemetry, getTelemetryClient } from "./telemetry.js";
 import { conflict } from "./errors.js";
 import { ensureDecisionSigningSecret } from "./services/decision-signing.js";
 import { createDecisionRetentionNotifyOriginAgent, createDecisionWakeOriginAgent } from "./services/decision-wakeup.js";
+import {
+  VOTE_COLLECTION_BACKSTOP_INTERVAL_MS,
+  VOTE_COLLECTION_BACKSTOP_STARTUP_DELAY_MS,
+  voteCollectionBackstopService,
+} from "./services/vote-collection-store.js";
 import {
   closeHttpListenerForShutdown,
   coordinateHeartbeatSchedulerShutdown,
@@ -1257,6 +1263,8 @@ async function startServerWithDatabaseTeardown(
   skillVersionRetentionInterval.unref?.();
   const skillVersionRetentionStartup = setTimeout(sweepSkillVersionSnapshots, SKILL_VERSION_RETENTION_STARTUP_DELAY_MS);
   skillVersionRetentionStartup.unref?.();
+  // PEN-2004: hand V8's pooled pages back to the OS on a never-idle process.
+  const memoryHygiene = startMemoryHygiene({ logger, env: process.env });
   const nativeHarnessBackupExpiration = nativeHarnessBackupExpirationService(db as any, {
     dryRun: config.nativeHarnessBackupExpirationDryRun,
     closedForDays: config.nativeHarnessBackupExpirationDays,
@@ -1286,6 +1294,35 @@ async function startServerWithDatabaseTeardown(
   nativeHarnessBackupExpirationInterval.unref?.();
   const nativeHarnessBackupExpirationStartup = setTimeout(sweepNativeHarnessBackups, NATIVE_HARNESS_BACKUP_EXPIRATION_STARTUP_DELAY_MS);
   nativeHarnessBackupExpirationStartup.unref?.();
+  // Vote-collection backstop (PEN-1856): collects the votes a convening is
+  // waiting on, summarizes them back onto the card's task, and escalates a
+  // card nobody clicks. It must not depend on the convener having been woken,
+  // which is why it runs here instead of inside a heartbeat.
+  const voteCollectionBackstop = voteCollectionBackstopService(db as any, {
+    wakeup: heartbeat?.wakeup ?? null,
+  });
+  let voteCollectionBackstopInFlight = false;
+  const runVoteCollectionBackstopTick = () => {
+    if (voteCollectionBackstopInFlight || isIdleTaskDrainActive() || heartbeatSchedulerStopped || isWarmStandby()) return;
+    voteCollectionBackstopInFlight = true;
+    trackHeartbeatSchedulerWork(voteCollectionBackstop.tick()
+      .then((result) => {
+        if (result.acted > 0) {
+          logger.info({ ...result, failures: result.failures.length }, "vote collection backstop");
+        }
+        for (const failure of result.failures) {
+          logger.error({ err: failure.error, convenerIssueId: failure.convenerIssueId }, "vote collection pass failed");
+        }
+      })
+      .catch((err) => {
+        logger.error({ err }, "vote collection backstop failed");
+      })
+      .finally(() => { voteCollectionBackstopInFlight = false; }));
+  };
+  const voteCollectionBackstopInterval = setInterval(runVoteCollectionBackstopTick, VOTE_COLLECTION_BACKSTOP_INTERVAL_MS);
+  voteCollectionBackstopInterval.unref?.();
+  const voteCollectionBackstopStartup = setTimeout(runVoteCollectionBackstopTick, VOTE_COLLECTION_BACKSTOP_STARTUP_DELAY_MS);
+  voteCollectionBackstopStartup.unref?.();
   const externalObjects = externalObjectService(db as any, {
     pluginWorkerManager,
     enabled: async () => (await instanceSettingsService(db).getExperimental()).enableExternalObjects === true,
@@ -2072,12 +2109,15 @@ async function startServerWithDatabaseTeardown(
     await step("systemd notify stopping", () =>
       systemdNotify(["--stopping", `--status=Stopping after ${signal}`]));
     heartbeatSchedulerStopped = true;
+    memoryHygiene.stop();
     clearInterval(skillVersionRetentionInterval);
     clearTimeout(skillVersionRetentionStartup);
     clearTimeout(skillVersionRetentionContinuation);
     clearInterval(nativeHarnessBackupExpirationInterval);
     clearTimeout(nativeHarnessBackupExpirationStartup);
     clearTimeout(nativeHarnessBackupExpirationContinuation);
+    clearInterval(voteCollectionBackstopInterval);
+    clearTimeout(voteCollectionBackstopStartup);
     await step("skill version retention", () => skillVersionRetention.dispose());
     await step("skill source sync", () => skillSourceSync.stop());
     unsubscribeChatCompletions();

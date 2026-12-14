@@ -29,6 +29,11 @@ function render(node: React.ReactNode, client = new QueryClient()) {
 }
 
 describe("issueTrainHeadline", () => {
+  it.each(["shipped", "scheduled"] as const)("labels recovery for %s", (state) => {
+    const headline = issueTrainHeadline(status({ state, kind: "recovery", version: "pc-2026.12.04-04", departsAt: "2026-12-04T04:00:00Z" }), now);
+    expect(headline).toContain("（恢复班）");
+    expect(headline).not.toContain("加开班");
+  });
   it("says which train it shipped on, which one it is expected on, or that it isn't on one", () => {
     expect(utcLabel("2026-12-01T08:00:00.000Z")).toBe("12-01 08:00 UTC");
     expect(issueTrainHeadline(status({
@@ -39,6 +44,13 @@ describe("issueTrainHeadline", () => {
       state: "scheduled", version: "pc-2026.11.30-08", departsAt: "2026-11-30T08:00:00.000Z",
     }), now)).toBe("预计上 pc-2026.11.30-08（11-30 08:00 UTC，5h 后）");
     expect(issueTrainHeadline(status({ state: "blocked" }), now)).toBe("没排上");
+    // PEN-1881：加开班（PEN-473）标出来，固定班不标。
+    expect(issueTrainHeadline(status({
+      state: "shipped", version: "pc-2026.12.11-20", departsAt: "2026-12-11T20:00:00.000Z", deployedAt: "2026-12-11T20:23:00.000Z",
+    }), now)).toBe("已上线：pc-2026.12.11-20（加开班）（12-11 20:23 UTC）");
+    expect(issueTrainHeadline(status({
+      state: "shipped", version: "pc-2026.12.11-17", departsAt: "2026-12-11T17:00:00.000Z", deployedAt: "2026-12-11T17:21:00.000Z",
+    }), now)).toBe("已上线：pc-2026.12.11-17（12-11 17:21 UTC）");
     expect(issueTrainHeadline(status({ state: "not_queued" }), now)).toBe("没排车");
     expect(issueTrainHeadline(status({ state: "waiting" }), now)).toBe("排队中");
     expect(issueTrainHeadline(status(), now)).toBeNull();

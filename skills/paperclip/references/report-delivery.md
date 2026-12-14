@@ -1,6 +1,11 @@
 # Default report delivery
 
 A report has one landing page: visual explanation above, complete Markdown below.
+When the `report-generator` skill is installed alongside this skill, the visual layer
+is its deterministic output (`report.json` → `validate.py` → `render.py`), not
+hand-authored HTML; the helper below checks for that renderer's page skeleton and
+rejects other HTML unless you pass `--allow-handwritten=<reason>` (only when the
+renderer is absent or cannot run — state the reason in the delivery comment).
 Keep evidence, reasoning, sources, limitations and conclusions in Markdown, readable
 through the API and copy/export without JavaScript. The visual layer is not a second
 copy of the long report: use 3–5 labeled charts, steps or comparison cards, with a
@@ -9,7 +14,7 @@ Add keyboard-operable interaction only when it explains a choice (scenario switc
 filter, step reveal). Label real data, examples and unverified assumptions clearly.
 Bundle styles/scripts/resources inline or as data URIs; put external source links in
 Markdown. The one exception is a clickable `<a href>` to an allowlisted HTTPS host
-(currently `https://growth.nb-internal.com/...`), written with
+(currently `https://growth.nb-internal.com/...` and `https://static.particlenews.com/...`), written with
 `target="_blank" rel="noopener noreferrer"`; Paperclip opens it in a new tab with the
 reader's own login (HTML attachments previewed in Paperclip get the same allowlist). Other hosts, `http:`, IP addresses, credentials, ports, `src`,
 CSS `url()`, `srcset`, `poster` and `@import` stay rejected. The existing sandbox/CSP
@@ -37,6 +42,13 @@ Create a JSON manifest (file paths resolve relative to that manifest):
 ```bash
 node scripts/deliver-report.mjs /path/to/manifest.json
 node scripts/deliver-report.mjs /path/to/manifest.json --apply
+```
+
+Fallback only, when the renderer is absent or cannot run (the reason is required and
+must be repeated in the delivery comment):
+
+```bash
+node scripts/deliver-report.mjs /path/to/manifest.json --apply --allow-handwritten="python3 missing in sandbox"
 ```
 
 The first command is validation only. `--apply` executes already-authorized report

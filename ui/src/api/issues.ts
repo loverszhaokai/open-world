@@ -25,6 +25,7 @@ import type {
   IssueQueuedCommentQueue,
   IssueDocument,
   IssueLabel,
+  IssueMergeTarget,
   IssueRecoveryAction,
   IssueRetryNowResponse,
   StalledReviewDecision,
@@ -34,6 +35,7 @@ import type {
   IssueTreeHold,
   IssueWatchdog,
   IssueWorkProduct,
+  MergeIssueInto,
   RunnerGoalActionAccepted,
   RunnerGoalActionRequest,
   RunnerGoalProjection,
@@ -390,6 +392,11 @@ export const issuesApi = {
   ) =>
     api.post<ResolveRecoveryActionResponse>(
       `/issues/${id}/recovery-actions/resolve`,
+      data,
+    ),
+  mergeInto: (id: string, data: MergeIssueInto) =>
+    api.post<{ issue: Issue; target: IssueMergeTarget }>(
+      `/issues/${id}/merge-into`,
       data,
     ),
   previewTreeControl: (id: string, data: PreviewIssueTreeControl) =>

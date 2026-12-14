@@ -999,6 +999,24 @@ export const checkoutIssueSchema = z.object({
 
 export type CheckoutIssue = z.infer<typeof checkoutIssueSchema>;
 
+/**
+ * Fold one task into another: the source task is reparented under the target,
+ * both tasks get a linked comment, and the source is cancelled unless the caller
+ * opts out. One request so a mid-way failure cannot leave half a merge behind.
+ */
+export const mergeIssueIntoSchema = z
+  .object({
+    /** Task id or identifier ("PAP-42"); the server resolves either form. */
+    targetIssueId: z.string().trim().min(1).max(80),
+    cancelSource: z.boolean().optional().default(true),
+    note: multilineTextSchema
+      .pipe(z.string().trim().min(1).max(2_000))
+      .optional(),
+  })
+  .strict();
+
+export type MergeIssueInto = z.infer<typeof mergeIssueIntoSchema>;
+
 const commentMetadataLabelSchema = z.string().trim().min(1).max(120);
 const commentMetadataTextSchema = z.string().trim().min(1).max(2000);
 
@@ -1118,6 +1136,19 @@ export const issueCommentMetadataSchema = z
       maxAttempts: z.number().int().positive(),
       reason: z.string().trim().min(1).max(160),
       assigneeAgentId: z.string().guid().nullable(),
+    }).strict().optional(),
+    /**
+     * Written on the two system comments a merge leaves behind (PEN-1859). This
+     * is the structural record of the merge, not decoration: the source's
+     * "merged into" banner is resolved from the `source` side of it, so the
+     * reader never has to parse a comment body to learn where work went.
+     */
+    merge: z.object({
+      kind: z.literal("merged_into"),
+      /** Which end of the merge this comment sits on. */
+      side: z.enum(["source", "target"]),
+      sourceIssueId: z.string().guid(),
+      targetIssueId: z.string().guid(),
     }).strict().optional(),
     sections: z.array(issueCommentMetadataSectionSchema).min(1).max(20),
   })

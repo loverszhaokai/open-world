@@ -39,6 +39,18 @@ describe("parseDocumentAnnotationHash", () => {
     });
   });
 
+  it("parses the viewer=panel opt-out", () => {
+    expect(parseDocumentAnnotationHash("#document-report&viewer=panel")).toEqual({
+      documentKey: "report",
+      threadId: null,
+      commentId: null,
+      viewer: "panel",
+    });
+    expect(
+      buildDocumentAnnotationHash({ documentKey: "report", threadId: null, commentId: null, viewer: "panel" }),
+    ).toBe("#document-report&viewer=panel");
+  });
+
   it("ignores unknown viewer values", () => {
     expect(parseDocumentAnnotationHash("#document-plan&viewer=huge")).toEqual({
       documentKey: "plan",

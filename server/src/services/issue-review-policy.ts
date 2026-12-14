@@ -21,24 +21,48 @@ interface ReviewPolicyIssue {
 }
 
 /**
- * `issue.updated` activity rows that record an actual transition into
- * `in_review`. A repeated `status: in_review` PATCH logs the requested status
- * but no previous/changed status, so it does not match.
+ * `issue.updated` activity rows that record an actual transition into one of
+ * `statuses`. A repeated PATCH logs the requested status but no
+ * previous/changed status, so it does not match.
+ *
+ * Four row shapes exist, each needing a real, different "from" status:
+ * the routes' `status` + `_previous.status`, the `changes.status.{from,to}`
+ * diff, and the flat `fromStatus`/`toStatus` pair that the native runtime's
+ * `status-decision-committer` writes (it logs neither `_previous` nor
+ * `changes`; PEN-1206, PEN-2092), and the recovery writers' `status` +
+ * `previousStatus` (recovery.native_blocked_wait, execution-recovery).
  */
-export function issueEnteredInReviewActivity() {
+export function issueEnteredStatusActivity(statuses: readonly string[]) {
+  const list = sql.join(statuses.map((status) => sql`${status}`), sql`, `);
   return sql`(
     (
-      ${activityLog.details} ->> 'status' = 'in_review'
+      ${activityLog.details} ->> 'status' IN (${list})
       AND ${activityLog.details} -> '_previous' ->> 'status' IS NOT NULL
-      AND ${activityLog.details} -> '_previous' ->> 'status' <> 'in_review'
+      AND ${activityLog.details} -> '_previous' ->> 'status' <> ${activityLog.details} ->> 'status'
     )
     OR
     (
-      ${activityLog.details} -> 'changes' -> 'status' ->> 'to' = 'in_review'
+      ${activityLog.details} -> 'changes' -> 'status' ->> 'to' IN (${list})
       AND ${activityLog.details} -> 'changes' -> 'status' ->> 'from' IS NOT NULL
-      AND ${activityLog.details} -> 'changes' -> 'status' ->> 'from' <> 'in_review'
+      AND ${activityLog.details} -> 'changes' -> 'status' ->> 'from' <> ${activityLog.details} -> 'changes' -> 'status' ->> 'to'
+    )
+    OR
+    (
+      ${activityLog.details} ->> 'toStatus' IN (${list})
+      AND ${activityLog.details} ->> 'fromStatus' IS NOT NULL
+      AND ${activityLog.details} ->> 'fromStatus' <> ${activityLog.details} ->> 'toStatus'
+    )
+    OR
+    (
+      ${activityLog.details} ->> 'status' IN (${list})
+      AND ${activityLog.details} ->> 'previousStatus' IS NOT NULL
+      AND ${activityLog.details} ->> 'previousStatus' <> ${activityLog.details} ->> 'status'
     )
   )`;
+}
+
+export function issueEnteredInReviewActivity() {
+  return issueEnteredStatusActivity(["in_review"]);
 }
 
 export async function resolveIssueReviewRequester(

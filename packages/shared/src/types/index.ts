@@ -825,6 +825,7 @@ export type {
   IssueAttachment,
   IssueCreationSource,
   IssueLabel,
+  IssueMergeTarget,
   IssueWatchdog,
   IssueWatchdogStatus,
   IssueWatchdogSummary,

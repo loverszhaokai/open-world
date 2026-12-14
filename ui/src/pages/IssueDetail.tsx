@@ -364,6 +364,12 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { IssuePrivacyActions } from "@/components/IssuePrivacyActions";
+import {
+  IssueMergeDialog,
+  IssueMergedNotice,
+  IssueMergeMenuItem,
+  type IssueMergeCandidate,
+} from "@/components/IssueMergeControls";
 import type { ShareSheetImplicitPrincipal } from "@/components/IssueShareSheet";
 import {
   deriveOriginatingActor,
@@ -470,6 +476,8 @@ const FEEDBACK_TERMS_URL =
   "https://paperclip.ing/tos";
 const ISSUE_COMMENT_AUTOLOAD_LIMIT = ISSUE_COMMENT_PAGE_SIZE * 3;
 const JUMP_TO_LATEST_MAX_COMMENT_PAGES = 10;
+/** Matches the parent picker's server-side search cap. */
+const MERGE_TARGET_SEARCH_LIMIT = 50;
 function treeControlPreviewErrorCopy(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 403)
@@ -3313,6 +3321,11 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [galleryIndex, setGalleryIndex] = useState(0);
   const [treeControlOpen, setTreeControlOpen] = useState(false);
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [mergeSearch, setMergeSearch] = useState("");
+  const [mergeTarget, setMergeTarget] = useState<IssueMergeCandidate | null>(null);
+  const [mergeNote, setMergeNote] = useState("");
+  const [mergeCancelSource, setMergeCancelSource] = useState(true);
   const [treeControlWakeWarning, setTreeControlWakeWarning] = useState<
     string | null
   >(null);
@@ -4019,8 +4032,12 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     if (!issue?.id) return;
     setOpenAttachment({ issueId: issue.id, id, title, requestId: Date.now() });
     openTaskSidePanel();
+    // "Open in tab" on a report file lands maximized (PEN-2181), same as a
+    // document link: no second click on the pane's maximize button. Mobile
+    // uses the full-screen sheet, so the request is desktop-only.
     if (isMobile) setMobilePropsOpen(true);
-  }, [issue?.id, openTaskSidePanel, isMobile]);
+    else requestPanelMaximize();
+  }, [issue?.id, openTaskSidePanel, isMobile, requestPanelMaximize]);
   const browserQuery = useTaskBrowsers(issue?.id);
   const { openBrowserId, openBrowser: setOpenBrowserId, acknowledgeBrowserOpened: handleBrowserOpened } =
     useBrowserArrivals(currentUserId ?? "anonymous", issue?.id, browserQuery.data);
@@ -4589,6 +4606,76 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       }
     },
   });
+  const normalizedMergeSearch = mergeSearch.trim();
+  // The merge target comes from the same list the parent picker uses: the
+  // default page caps at 500 rows, so a typed query goes back to the server.
+  const { data: mergeCandidateIssues, isFetching: mergeCandidatesFetching } = useQuery({
+    queryKey: normalizedMergeSearch
+      ? queryKeys.issues.search(
+          resolvedCompanyId!,
+          normalizedMergeSearch,
+          undefined,
+          MERGE_TARGET_SEARCH_LIMIT,
+        )
+      : queryKeys.issues.list(resolvedCompanyId!),
+    queryFn: () =>
+      issuesApi.list(
+        resolvedCompanyId!,
+        normalizedMergeSearch
+          ? { q: normalizedMergeSearch, limit: MERGE_TARGET_SEARCH_LIMIT }
+          : undefined,
+      ),
+    enabled: mergeOpen && !!resolvedCompanyId,
+  });
+  // Descendants come from the server rather than from the loaded page, so a
+  // subtask past the list cap is still excluded from the picker. The server
+  // rejects them either way; this keeps the UI from offering a dead option.
+  const { data: mergeExcludedDescendants } = useQuery({
+    queryKey: queryKeys.issues.listDescendantsOf(
+      resolvedCompanyId!,
+      issue?.id ?? "pending",
+    ),
+    queryFn: () => issuesApi.list(resolvedCompanyId!, { descendantOf: issue!.id }),
+    enabled: mergeOpen && !!resolvedCompanyId && !!issue?.id,
+  });
+  const mergeExcludedIds = useMemo(() => {
+    const excluded = new Set<string>(issue?.id ? [issue.id] : []);
+    for (const descendant of mergeExcludedDescendants ?? []) excluded.add(descendant.id);
+    return excluded;
+  }, [issue?.id, mergeExcludedDescendants]);
+  const mergeCandidates = useMemo(
+    () => (mergeCandidateIssues ?? []).filter((candidate) => !mergeExcludedIds.has(candidate.id)),
+    [mergeCandidateIssues, mergeExcludedIds],
+  );
+  const closeMergeDialog = () => {
+    setMergeOpen(false);
+    setMergeSearch("");
+    setMergeTarget(null);
+    setMergeNote("");
+    setMergeCancelSource(true);
+  };
+  const mergeIntoTask = useMutation({
+    mutationFn: (target: IssueMergeCandidate) =>
+      issuesApi.mergeInto(issueId!, {
+        targetIssueId: target.id,
+        cancelSource: mergeCancelSource,
+        ...(mergeNote.trim() ? { note: mergeNote.trim() } : {}),
+      }),
+    onSuccess: async (result) => {
+      closeMergeDialog();
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.issues.detail(issueId!) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.issues.comments(issueId!) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.issues.activity(issueId!) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.issues.detail(result.target.id) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.issues.comments(result.target.id) }),
+        ...(resolvedCompanyId
+          ? [queryClient.invalidateQueries({ queryKey: queryKeys.issues.list(resolvedCompanyId) })]
+          : []),
+      ]);
+    },
+  });
+
   const executeTreeControl = useMutation({
     onMutate: () => setTreeControlWakeWarning(null),
     mutationFn: async ({
@@ -6413,9 +6500,14 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       setDocumentDeepLink(null);
       // The deep link ended (hash cleared or issue changed): drop any
       // maximize request the panel never consumed so it cannot maximize a
-      // later, unrelated panel, and re-arm for the next viewer=full hash.
-      lastMaximizeRequestKeyRef.current = null;
-      clearPanelMaximizeRequest();
+      // later, unrelated panel, and re-arm for the next document hash. Only
+      // a request this deep link made is dropped; an attachment "Open in
+      // tab" request (PEN-2181) raised while no document hash is active
+      // must survive this effect re-running on a dependency change.
+      if (lastMaximizeRequestKeyRef.current !== null) {
+        lastMaximizeRequestKeyRef.current = null;
+        clearPanelMaximizeRequest();
+      }
     }
   }, [
     issueId,
@@ -7463,6 +7555,9 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         shellSectionClass,
       )}
     >
+      {issue.mergedInto ? (
+        <IssueMergedNotice target={issue.mergedInto} />
+      ) : null}
       {streamlinedTaskDetailEnabled ? (
         <div className="flex min-w-0 items-start gap-2 md:items-center md:pr-8">
           {!proposedTaskHeader ? (
@@ -7827,6 +7922,14 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                     setTreeControlMode("restore");
                     setTreeControlWakeAgentsOnResume(false);
                     setTreeControlOpen(true);
+                    setMoreOpen(false);
+                  }}
+                />
+                <IssueMergeMenuItem
+                  disabled={mergeIntoTask.isPending}
+                  onSelect={() => {
+                    mergeIntoTask.reset();
+                    setMergeOpen(true);
                     setMoreOpen(false);
                   }}
                 />
@@ -8667,6 +8770,33 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
               </TabsContent>
             )}
           </Tabs>
+
+          <IssueMergeDialog
+            open={mergeOpen}
+            onOpenChange={(open) => {
+              if (open) setMergeOpen(true);
+              else closeMergeDialog();
+            }}
+            sourceLabel={issue.identifier ?? issue.title}
+            candidates={mergeCandidates}
+            candidatesLoading={mergeCandidatesFetching}
+            search={mergeSearch}
+            onSearchChange={setMergeSearch}
+            selectedTarget={mergeTarget}
+            onSelectTarget={(target) => {
+              mergeIntoTask.reset();
+              setMergeTarget(target);
+            }}
+            note={mergeNote}
+            onNoteChange={setMergeNote}
+            cancelSource={mergeCancelSource}
+            onCancelSourceChange={setMergeCancelSource}
+            pending={mergeIntoTask.isPending}
+            error={mergeIntoTask.error?.message}
+            onMerge={() => {
+              if (mergeTarget) mergeIntoTask.mutate(mergeTarget);
+            }}
+          />
 
           <TaskTreeControlDialog
             open={treeControlOpen}

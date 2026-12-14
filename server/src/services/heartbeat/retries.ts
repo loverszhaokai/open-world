@@ -18,6 +18,13 @@ import {
 } from "../execution-recovery-attempt.js";
 import { WORKSPACE_GIT_SCAN_ERROR_CODES } from "../workspace-git-operation-scheduler.js";
 import { CONTROLLER_LEASE_LOST_FAILURE_CODE } from "../legacy-controller-lease.js";
+import {
+  MODEL_FALLBACK_CONTEXT_KEY,
+  MODEL_FALLBACK_EVENT_TYPE,
+  applyRunModelFallback,
+  readRunModelFallback,
+  resolveNextModelFallback,
+} from "./model-fallback.js";
 import { randomUUID } from "node:crypto";
 import {
   and,
@@ -484,14 +491,20 @@ export function createHeartbeatRetries(db: Db, dependencies: HeartbeatRetryDepen
         ? readTransientRecoveryContractFromRun(run)
         : null;
     const codexTransientFallbackMode =
-      agent.adapterType === "codex_local" &&
+      applyRunModelFallback(agent, run.contextSnapshot).adapterType === "codex_local" &&
       transientRecovery?.errorFamily === "transient_upstream"
         ? resolveCodexTransientFallbackMode(nextAttempt)
         : null;
-    const transientRetryNotBefore = opts?.ignoreRetryNotBefore
+    const contextSnapshot = parseObject(run.contextSnapshot);
+    // A quota failure with a configured backup runtime retries now on that
+    // runtime instead of waiting for this provider's reset.
+    const modelFallback =
+      transientRecovery?.errorFamily === "provider_quota"
+        ? resolveNextModelFallback(agent, contextSnapshot)
+        : null;
+    const transientRetryNotBefore = opts?.ignoreRetryNotBefore || modelFallback
       ? null
       : (transientRecovery?.retryNotBefore ?? null);
-    const contextSnapshot = parseObject(run.contextSnapshot);
     // A retry inherits the durable authorization scope of its source run. Do
     // not promote an untrusted or legacy contextSnapshot.issueId into a new
     // issue binding: that could either violate the FK or misclassify history.
@@ -571,8 +584,9 @@ export function createHeartbeatRetries(db: Db, dependencies: HeartbeatRetryDepen
       }
     }
 
-    const schedule =
-      transientRetryNotBefore &&
+    const schedule = modelFallback
+      ? { ...baseSchedule, dueAt: now, delayMs: 0 }
+      : transientRetryNotBefore &&
       transientRetryNotBefore.getTime() > baseSchedule.dueAt.getTime()
         ? {
             ...baseSchedule,
@@ -697,6 +711,12 @@ export function createHeartbeatRetries(db: Db, dependencies: HeartbeatRetryDepen
       },
       "normal_model",
     );
+    // Other retries stay on the runtime they inherited. A quota failure moves
+    // to the next backup, or back to the primary at its reset once the chain
+    // is spent.
+    if (modelFallback) retryContextSnapshot[MODEL_FALLBACK_CONTEXT_KEY] = modelFallback;
+    else if (transientRecovery?.errorFamily === "provider_quota")
+      delete retryContextSnapshot[MODEL_FALLBACK_CONTEXT_KEY];
     const responsibleUserId = await resolveResponsibleUserIdForRunContext(
       run,
       retryContextSnapshot,
@@ -1307,8 +1327,28 @@ export function createHeartbeatRetries(db: Db, dependencies: HeartbeatRetryDepen
             }
           : {}),
         ...(codexTransientFallbackMode ? { codexTransientFallbackMode } : {}),
+        ...(modelFallback ? { modelFallback } : {}),
       },
     });
+
+    if (modelFallback) {
+      const current = readRunModelFallback(contextSnapshot);
+      await appendRunEvent(run, {
+        eventType: MODEL_FALLBACK_EVENT_TYPE,
+        stream: "system",
+        level: "warn",
+        message: `Provider quota reached; retrying on fallback ${modelFallback.adapterType}/${modelFallback.model}`,
+        payload: {
+          reason: "provider_quota",
+          retryRunId: retryRun.id,
+          requestedAdapterType: current?.adapterType ?? agent.adapterType,
+          requestedModel: current?.model ?? readNonEmptyString(parseObject(agent.adapterConfig).model),
+          effectiveAdapterType: modelFallback.adapterType,
+          effectiveModel: modelFallback.model,
+          fallbackIndex: modelFallback.index,
+        },
+      });
+    }
 
     if (retryReason === INTERACTION_CONTINUATION_INFRA_RETRY_REASON) {
       await recordPlanApprovalResumeFailureRetry({
@@ -1867,11 +1907,13 @@ export function createHeartbeatRetries(db: Db, dependencies: HeartbeatRetryDepen
       : null;
 
     if (currentRun?.status === "scheduled_retry") {
+      // Another check may have moved the due time or may promote this run after
+      // our read. The generic response must not promise it is still scheduled.
       return {
         outcome: "waiting" as const,
         message: parseObject(currentRun.resultJson?.executionWait).cause === "execution_owner_active"
           ? "Waiting for execution cleanup. Paperclip will retry automatically once cleanup finishes."
-          : "The retry remains scheduled. Paperclip will check again at the scheduled time.",
+          : "Retry check completed. Another check may update its status; this page will refresh automatically.",
         scheduledRetry,
       };
     }

@@ -1236,6 +1236,7 @@ export type {
   IssueAttachment,
   IssueCreationSource,
   IssueLabel,
+  IssueMergeTarget,
   IssueTreeControlPreview,
   IssueTreeHold,
   ReleaseIssueTreeHoldResponse,
@@ -2024,6 +2025,7 @@ export {
   issueReviewRequestSchema,
   issueExecutionWorkspaceSettingsSchema,
   checkoutIssueSchema,
+  mergeIssueIntoSchema,
   issueCommentAuthorTypeSchema,
   issueCommentPresentationSchema,
   issueCommentMetadataRowSchema,
@@ -2128,6 +2130,7 @@ export {
   type StalledReviewDecision,
   type ResolveIssueRecoveryAction,
   type CheckoutIssue,
+  type MergeIssueInto,
   type AddIssueComment,
   type CreateIssueThreadInteraction,
   type CreateIssueThreadInteractionInput,
@@ -2899,6 +2902,8 @@ export { HUMAN_TASK_ORIGIN_KINDS, isAgentCreatedIssue, type IssueCreationSourceF
 export * from "./grok-bot.js";
 export * from "./agent-observability.js";
 export * from "./prompt-injection-prevention.js";
+
+export * from "./release-train-slots.js";
 
 export * from "./workspace-provider.js";
 export * from "./workflows.js";

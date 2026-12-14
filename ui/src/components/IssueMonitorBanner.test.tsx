@@ -7,6 +7,7 @@ import type { Issue, IssueWorkProduct } from "@paperclipai/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  PROVIDER_LIMIT_EARLY_RESUME_NOTE,
   IssueMonitorBanner,
   IssueMonitorComposerStrip,
   buildMonitorSurfaceCopy,
@@ -63,6 +64,8 @@ describe("buildMonitorSurfaceCopy", () => {
     expect(retry).toEqual(monitor);
     expect(retry!.bannerTitle).toMatch(/^等额度 · 预计 \d{2}:\d{2} 恢复$/);
     expect(retry!.bannerMeta.join(" ")).not.toMatch(/Attempt|terminal limit/);
+    // The reset is the latest the wait lasts; it can resume earlier (PEN-1260).
+    expect(retry!.bannerMeta).toContain(PROVIDER_LIMIT_EARLY_RESUME_NOTE);
   });
 
   it("keeps a generic scheduled retry on the generic copy", () => {
@@ -260,6 +263,7 @@ describe("IssueMonitorBanner / IssueMonitorComposerStrip rendering", () => {
     expect(container.textContent).toMatch(/等额度 · 预计 \d{2}:\d{2} 恢复/);
     expect(container.textContent).toMatch(/\d{2}:\d{2} 复查额度/);
     expect(container.textContent).toContain("已选定账号的任务等待期间保留该账号");
+    expect(container.textContent).toContain(PROVIDER_LIMIT_EARLY_RESUME_NOTE);
     expect(container.textContent).not.toContain("Attempt 1");
     expect(container.querySelector("button")).not.toBeNull();
     flushSync(() => root.unmount());

@@ -42,7 +42,12 @@ describe("HTML artifact previews", () => {
   it("opens only exact HTTPS Growth links and keeps both frames without popup rights (PEN-1601)", () => {
     expect(htmlPreviewLinkTarget("https://growth.nb-internal.com/labs/adjust?days=7")).toBe("https://growth.nb-internal.com/labs/adjust?days=7");
     expect(htmlPreviewLinkTarget("https://GROWTH.nb-internal.com:443/x")).toBe("https://growth.nb-internal.com/x");
+    expect(htmlPreviewLinkTarget("https://static.particlenews.com/nova/assets/1/abc.mp4?x=1")).toBe("https://static.particlenews.com/nova/assets/1/abc.mp4?x=1");
+    expect(htmlPreviewLinkTarget("https://STATIC.particlenews.com:443/a.png")).toBe("https://static.particlenews.com/a.png");
     for (const href of [
+      "http://static.particlenews.com/a.mp4", "https://static.particlenews.com.evil/", "https://xstatic.particlenews.com/", "https://x.static.particlenews.com/",
+      "https://static.particlenews.com./", "https://static.particlenews.com@evil.invalid/", "https://u:p@static.particlenews.com/", "https://static.particlenews.com:8443/",
+      "https://particlenews.com/", "https://www.particlenews.com/",
       "http://growth.nb-internal.com/", "javascript:alert(1)", "data:text/html,x", "//growth.nb-internal.com/", "/x",
       "https://growth.nb-internal.com.evil.invalid/", "https://evilgrowth.nb-internal.com/", "https://x.growth.nb-internal.com/",
       "https://growth.nb-internal.com./", "https://growth.nb-internal.com@evil.invalid/", "https://u:p@growth.nb-internal.com/",

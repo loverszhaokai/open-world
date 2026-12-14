@@ -2413,6 +2413,33 @@ describe("IssuesList", () => {
     });
   });
 
+  it.each([true, false])("keeps ongoing project tasks before recently closed tasks (streamlined=%s)", async (streamlined) => {
+    mockInstanceSettingsApi.getExperimental.mockResolvedValue({ enableStreamlinedUi: streamlined });
+    const issues = [
+      createIssue({ id: "closed", title: "Recently completed", status: "done", updatedAt: new Date("2026-12-09") }),
+      createIssue({ id: "running", title: "Still running", status: "in_progress", updatedAt: new Date("2026-12-07") }),
+      createIssue({ id: "waiting", title: "Awaiting review", status: "in_review", updatedAt: new Date("2026-12-08") }),
+      createIssue({ id: "cancelled", title: "Recently cancelled", status: "cancelled", updatedAt: new Date("2026-12-10") }),
+    ];
+    const { root } = renderWithQueryClient(
+      <IssuesList issues={issues} projectId="project-1" agents={[]} projects={[]}
+        viewStateKey="paperclip:test-project-order" onUpdateIssue={() => undefined} />,
+      container,
+    );
+    await waitForAssertion(() => {
+      const titles = Array.from(container.querySelectorAll('[data-testid="issue-row"]'))
+        .map((node) => node.textContent)
+        .filter((title) => issues.some((issue) => title?.includes(issue.title)));
+      expect(titles).toHaveLength(4);
+      expect(titles[0]).toContain("Awaiting review");
+      expect(titles[1]).toContain("Still running");
+      expect(titles[2]).toContain("Recently cancelled");
+      expect(titles[3]).toContain("Recently completed");
+      expect(container.querySelectorAll("[data-issues-date-separator]")).toHaveLength(0);
+    });
+    act(() => { root.unmount(); });
+  });
+
   it("draws local-calendar separators between date-sorted rows", async () => {
     const now = new Date();
     const hourAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);

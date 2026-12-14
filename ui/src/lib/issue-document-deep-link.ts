@@ -11,8 +11,12 @@ export type IssueDocumentDeepLinkRoute =
  *
  * The continuation summary remains in the activity/handoff surface, the plan
  * keeps its dedicated pane tab, and every other document opens in its own tab.
- * `viewer=full` (LOOA-2181) additionally requests the maximized pane so
- * external links (Slack approval cards) land on a full-size reading surface.
+ *
+ * Document links request the maximized pane by default (PEN-2181): clicking a
+ * report in the thread lands straight on the full-size reading surface instead
+ * of a docked drawer that needs a second "maximize" click. `viewer=full`
+ * (LOOA-2181) keeps meaning the same thing for external links; `viewer=panel`
+ * is the opt-out for future in-pane links that must not resize the pane.
  */
 export function resolveIssueDocumentDeepLink(hash: string): IssueDocumentDeepLinkRoute | null {
   const target = parseDocumentAnnotationHash(hash);
@@ -21,7 +25,7 @@ export function resolveIssueDocumentDeepLink(hash: string): IssueDocumentDeepLin
   if (target.documentKey === ISSUE_CONTINUATION_SUMMARY_DOCUMENT_KEY) {
     return { kind: "continuation-summary" };
   }
-  const maximize = target.viewer === "full";
+  const maximize = target.viewer !== "panel";
   if (target.documentKey === "plan") {
     return { kind: "properties-pane", tab: "plans", documentKey: "plan", maximize };
   }

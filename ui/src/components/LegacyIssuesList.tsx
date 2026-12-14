@@ -272,7 +272,7 @@ function loadIssueColumns(key: string): InboxIssueColumn[] {
   }
 }
 
-function sortIssues(issues: Issue[], state: IssueViewState): Issue[] {
+function sortIssues(issues: Issue[], state: IssueViewState, projectId?: string): Issue[] {
   if (state.sortField === "workflow") {
     const ordered = workflowSort(issues);
     return state.sortDir === "desc" ? [...ordered].reverse() : ordered;
@@ -280,6 +280,13 @@ function sortIssues(issues: Issue[], state: IssueViewState): Issue[] {
   const sorted = [...issues];
   const dir = state.sortDir === "asc" ? 1 : -1;
   sorted.sort((a, b) => {
+    // Project recency views keep ongoing work ahead of closed tasks, even
+    // when a completed task was updated more recently (or dates ascend).
+    if (projectId && (state.sortField === "updated" || state.sortField === "created")) {
+      const closed = (issue: Issue) => issue.status === "done" || issue.status === "cancelled";
+      const completionOrder = Number(closed(a)) - Number(closed(b));
+      if (completionOrder !== 0) return completionOrder;
+    }
     switch (state.sortField) {
       case "status":
         return dir * (issueStatusOrder.indexOf(a.status) - issueStatusOrder.indexOf(b.status));
@@ -1155,9 +1162,10 @@ export function IssuesList({
       liveIssueIds,
       issueFilterContext,
     );
-    return sortIssues(filteredByControls, viewState);
+    return sortIssues(filteredByControls, viewState, projectId);
   }, [
     searchScopedIssues,
+    projectId,
     viewState,
     currentUserId,
     enableAgentCreatedVisibilityFilter,
@@ -2365,7 +2373,7 @@ export function IssuesList({
                   );
                 };
 
-                const separatorField = issueDateSeparatorField(viewState);
+                const separatorField = (projectId ? null : issueDateSeparatorField(viewState));
                 const separatorNow = Date.now();
                 const nodes: ReactNode[] = [];
                 let prevBucket: 0 | 1 | 2 | null = null;

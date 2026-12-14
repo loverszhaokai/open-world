@@ -183,14 +183,14 @@ describe("getServerInfoSnapshot", () => {
 
     // Within the TTL window the cached commit is reused.
     const cached = getServerInfoSnapshot({
-      now: 1000,
+      now: 59_999,
       gitCommand: gitCommandFor("bbbbbbb", "After restart"),
     });
     expect(cached.git).toMatchObject({ shortSha: "aaaaaaa", subject: "First boot" });
 
     // Past the TTL the new HEAD is picked up without a process restart.
     const refreshed = getServerInfoSnapshot({
-      now: 3000,
+      now: 60_000,
       gitCommand: gitCommandFor("bbbbbbb", "After restart"),
     });
     expect(refreshed.git).toMatchObject({ shortSha: "bbbbbbb", subject: "After restart" });
@@ -198,7 +198,7 @@ describe("getServerInfoSnapshot", () => {
 
   it("keeps processStartedAt stable across refreshes", () => {
     const first = getServerInfoSnapshot({ now: 0, gitCommand: gitCommandFor("aaaaaaa", "a") });
-    const second = getServerInfoSnapshot({ now: 5000, gitCommand: gitCommandFor("bbbbbbb", "b") });
+    const second = getServerInfoSnapshot({ now: 60_001, gitCommand: gitCommandFor("bbbbbbb", "b") });
     expect(second.processStartedAt).toBe(first.processStartedAt);
   });
 });
@@ -219,7 +219,7 @@ describe("getBootCommit", () => {
       .toMatchObject({ fullSha: bootSha });
 
     // The checkout moves; the process does not restart.
-    const after = getServerInfoSnapshot({ now: 5000, gitCommand: gitCommandFor("bbbbbbb", "FF") });
+    const after = getServerInfoSnapshot({ now: 60_001, gitCommand: gitCommandFor("bbbbbbb", "FF") });
     expect(after.git).toMatchObject({ fullSha: ffSha });
     expect(getBootCommit({ gitCommand: gitCommandFor("bbbbbbb", "FF") })).toBe(bootSha);
   });

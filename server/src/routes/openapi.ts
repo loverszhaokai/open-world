@@ -204,6 +204,7 @@ import {
   updateInboxAgentPolicySchema,
   // Issue tree
   createIssueTreeHoldSchema,
+  mergeIssueIntoSchema,
   previewIssueTreeControlSchema,
   releaseIssueTreeHoldSchema,
   // Issue interactions
@@ -8291,6 +8292,28 @@ registry.registerPath({
   summary: "Get issue tree control state",
   request: { params: z.object({ id: z.string() }) },
   responses: { 200: r.ok(), 401: r.unauthorized },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/issues/{id}/merge-into",
+  tags: ["issues"],
+  summary: "Merge this task into another task",
+  description:
+    "Reparents this task under the target, cancels it unless `cancelSource` is false, and comments on both tasks with a link to the other. Rejects the task itself, one of its own descendants, a task in another company, and a conversation on either side.",
+  request: {
+    params: z.object({ id: z.string() }),
+    body: jsonBody(mergeIssueIntoSchema),
+  },
+  responses: {
+    200: r.ok(),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
+    409: r.conflict,
+    422: r.unprocessable,
+  },
 });
 
 registry.registerPath({

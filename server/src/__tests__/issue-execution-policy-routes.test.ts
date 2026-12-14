@@ -15,11 +15,13 @@ const mockIssueService = vi.hoisted(() => ({
   getRelationSummaries: vi.fn(),
   listWakeableBlockedDependents: vi.fn(),
   getWakeableParentAfterChildCompletion: vi.fn(),
+  getCurrentScheduledRetry: vi.fn(async () => null),
 }));
 
 const mockHeartbeatService = vi.hoisted(() => ({
   wakeup: vi.fn(async () => undefined),
   triggerIssueMonitor: vi.fn(async () => ({ outcome: "triggered" as const })),
+  retryScheduledRetryNow: vi.fn(async () => ({ outcome: "promoted", message: "Scheduled retry promoted", scheduledRetry: null })),
   reportRunActivity: vi.fn(async () => undefined),
   getRun: vi.fn(async () => null),
   getActiveRunForAgent: vi.fn(async () => null),
@@ -163,7 +165,7 @@ type TestActor =
       type: "board";
       userId: string;
       companyIds: string[];
-      source: "local_implicit";
+      source: "local_implicit" | "session";
       isInstanceAdmin: boolean;
     }
   | {
@@ -1192,6 +1194,94 @@ describe("issue execution policy routes", () => {
         agentId: null,
       }),
     );
+  });
+
+  describe("Check now on a waiting scheduled retry with no monitor (PEN-1260)", () => {
+    const issue = {
+      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      companyId: "company-1",
+      status: "in_progress",
+      assigneeAgentId: "33333333-3333-4333-8333-333333333333",
+      assigneeUserId: null,
+      createdByUserId: "local-board",
+      identifier: "PAP-1001",
+      title: "Quota wait",
+      executionPolicy: null,
+      executionState: null,
+      monitorNextCheckAt: null,
+    };
+    const waitingRetry = {
+      runId: "66666666-6666-4666-8666-666666666666", status: "scheduled_retry", agentId: issue.assigneeAgentId,
+      agentName: "Agent", retryOfRunId: null, scheduledRetryAt: new Date("2026-12-08T08:00:00Z"),
+      scheduledRetryAttempt: 2, scheduledRetryReason: "transient_failure", errorFamily: "provider_quota",
+    };
+    const path = `/api/issues/${issue.id}/monitor/check-now`;
+
+    beforeEach(() => {
+      mockIssueService.getById.mockResolvedValue(issue);
+      mockIssueService.getCurrentScheduledRetry.mockResolvedValue(waitingRetry);
+    });
+
+    it("starts the retry for a board user and does not call the monitor path", async () => {
+      const res = await request(await createApp()).post(path).send({});
+
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ ok: true, outcome: "promoted" });
+      expect(mockHeartbeatService.retryScheduledRetryNow).toHaveBeenCalledWith({
+        issueId: issue.id, actor: { actorType: "user", actorId: "local-board" },
+      });
+      expect(mockHeartbeatService.triggerIssueMonitor).not.toHaveBeenCalled();
+      expect(mockLogActivity).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+        action: "issue.scheduled_retry_retry_now",
+        details: expect.objectContaining({ source: "monitor_check_now", outcome: "promoted" }),
+      }));
+    });
+
+    it("returns 403 to a non-board caller, even the assignee agent allowed to manage monitors", async () => {
+      const res = await request(await createApp({
+        type: "agent", agentId: issue.assigneeAgentId, companyId: "company-1",
+        runId: "55555555-5555-4555-8555-555555555555",
+      })).post(path).send({});
+
+      expect(res.status).toBe(403);
+      expect(mockHeartbeatService.retryScheduledRetryNow).not.toHaveBeenCalled();
+      expect(mockHeartbeatService.triggerIssueMonitor).not.toHaveBeenCalled();
+    });
+
+    it("returns 403 to a board user who can read the task but not change it", async () => {
+      mockAccessService.decide.mockImplementation(async (input: { action?: string }) => {
+        const allowed = input.action !== "issue:mutate";
+        return {
+          allowed, action: input.action, reason: allowed ? "allow_explicit_grant" : "deny_missing_grant",
+          explanation: allowed ? "Allowed by test grant." : "Missing permission: issue:mutate",
+        };
+      });
+      const res = await request(await createApp({
+        type: "board", userId: "reader", companyIds: ["company-1"], source: "session", isInstanceAdmin: false,
+      })).post(path).send({});
+
+      expect(res.status).toBe(403);
+      expect(mockHeartbeatService.retryScheduledRetryNow).not.toHaveBeenCalled();
+    });
+
+    it("answers 409 with a plain reason when nothing is waiting anymore", async () => {
+      mockHeartbeatService.retryScheduledRetryNow.mockResolvedValueOnce({
+        outcome: "no_scheduled_retry", message: "No live scheduled retry exists for this issue", scheduledRetry: null,
+      });
+      const res = await request(await createApp()).post(path).send({});
+
+      expect(res.status).toBe(409);
+      expect(res.body.error).toContain("Nothing is waiting to be checked");
+    });
+
+    it("keeps the monitor path when the task has a monitor", async () => {
+      mockIssueService.getById.mockResolvedValue({ ...issue, monitorNextCheckAt: new Date("2026-12-08T08:00:00Z") });
+      const res = await request(await createApp()).post(path).send({});
+
+      expect(res.status).toBe(200);
+      expect(mockHeartbeatService.triggerIssueMonitor).toHaveBeenCalled();
+      expect(mockHeartbeatService.retryScheduledRetryNow).not.toHaveBeenCalled();
+    });
   });
 
   it("lets a board user create a child issue with a scheduled monitor", async () => {

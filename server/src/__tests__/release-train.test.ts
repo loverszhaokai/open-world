@@ -18,6 +18,8 @@ import {
   parseQueue,
   parseReleasesTable,
   releaseTrainService,
+  TRAIN_HOURS,
+  versionDepartsAt,
   versionFor,
   type RollCallEntry,
 } from "../services/release-train.ts";
@@ -141,6 +143,68 @@ describe("release train files", () => {
   });
 });
 
+// PEN-473 的按需加开班。这五班是 2026-12-09 ～ 12-11 真跑过的（releases/pc-2026.12.*），
+// train.sh:87 的 ver 正则收任意整点，所以它们和固定班一样是真的发车（PEN-1881）。
+const EXTRA_TRAINS = ["pc-2026.12.09-21", "pc-2026.12.10-01", "pc-2026.12.10-03", "pc-2026.12.10-09", "pc-2026.12.11-20"];
+const EXTRA_ROW = "| pc-2026.12.11-20 | PEN-1689 | PEN-1689@b6c2842131 | typecheck ✅ smoke ✅；回滚 rollback.sh pc-2026.12.11-20 | 2026-12-11 20:23 UTC | 72ba4810cb | 无红线 |\n";
+
+describe("加开班（PEN-473 extra trains）", () => {
+  it("reads any whole hour the way train.sh does, and the four fixed hours unchanged", () => {
+    expect(versionDepartsAt("pc-2026.12.11-20")).toEqual(new Date("2026-12-11T20:00:00.000Z"));
+    expect(EXTRA_TRAINS.filter((version) => versionDepartsAt(version) === null)).toEqual([]);
+    // 旧路径：00 / 08 / 16 普通班 + 17 红线专班一个不少、一字不变。
+    expect(TRAIN_HOURS.map((hour) => versionDepartsAt(`pc-2026.12.11-${String(hour).padStart(2, "0")}`))).toEqual([
+      new Date("2026-12-11T00:00:00.000Z"),
+      new Date("2026-12-11T08:00:00.000Z"),
+      new Date("2026-12-11T16:00:00.000Z"),
+      new Date("2026-12-11T17:00:00.000Z"),
+    ]);
+    // 和 train.sh 一样挡住越界 / 不是两位整点的，以及车外上线那种行。
+    expect(versionDepartsAt("pc-2026.12.11-24")).toBeNull();
+    expect(versionDepartsAt("pc-2026.12.11-7")).toBeNull();
+    expect(versionDepartsAt("hotfix-2026.11.26-2243（车外）")).toBeNull();
+  });
+
+  it("keeps the extra train's RELEASES.md row, so what it shipped stops showing as waiting", () => {
+    const runs = parseReleasesTable(`${RELEASES}${EXTRA_ROW}`);
+    expect(runs.map((run) => run.version)).toEqual([
+      "pc-2026.11.23-08", "pc-2026.11.24-00", "pc-2026.11.24-08", "pc-2026.11.28-08",
+      "pc-2026.11.28-16", "pc-2026.11.29-16", "pc-2026.11.30-00", "pc-2026.12.11-20",
+    ]);
+    expect(runs.at(-1)).toMatchObject({
+      version: "pc-2026.12.11-20", outcome: "shipped", tickets: ["PEN-1689"], commit: "72ba4810cb",
+      departsAt: "2026-12-11T20:00:00.000Z", deployedAt: "2026-12-11T20:23:00.000Z", deferred: [],
+    });
+
+    // 卡片把加开班读丢的后果：PEN-1689 明明上线了，还挂在「已审未上线」里，运力看着比实际紧。
+    const queue = parseQueue(`${QUEUE}PEN-1689  @pc-2026.12.11-16\n`);
+    expect(byId(forecast("2026-12-11T21:00:00Z", { runs, queue })).has("PEN-1689")).toBe(false);
+  });
+
+  it("slots a running extra train in by departure, taking the fixed train it brings forward", () => {
+    const queue = parseQueue(`${QUEUE}PEN-1689  @pc-2026.12.12-00\n`);
+    const result = forecast("2026-12-11T20:10:00Z", { queue, trainDirs: new Set(["pc-2026.12.11-20"]) });
+    // 17 班是「发了车、还没写 RELEASES.md 行」的那种，20:00 的加开班排在它后面、12-12 00 前面。
+    expect(result.upcoming.slice(0, 3).map((slot) => [slot.version, slot.running, slot.redline])).toEqual([
+      ["pc-2026.12.11-17", false, true],
+      ["pc-2026.12.11-20", true, false],
+      ["pc-2026.12.12-00", false, false],
+    ]);
+    // 加开班提前发的是 12-12 00 班，所以 @pc-2026.12.12-00 的单跟着它走
+    // （train_lib.extra_gate 的 TRAIN_SLOT_CAP = next_fixed(now, (0, 8, 16))）。
+    expect(result.upcoming[1]!.tickets).toContain("PEN-1689");
+    expect(byId(result).get("PEN-1689")).toMatchObject({ state: "scheduled", version: "pc-2026.12.11-20" });
+    // 加开班不带红线：PEN-183 还是只上 17:00 专班。
+    expect(result.upcoming[1]!.tickets).not.toContain("PEN-183");
+    expect(byId(result).get("PEN-183")).toMatchObject({ state: "scheduled", version: "pc-2026.12.11-17" });
+
+    // 没有 train dir（= 这班压根没起）就不该凭空多出一班，PEN-1689 顺延回固定班。
+    const noDir = forecast("2026-12-11T20:10:00Z", { queue });
+    expect(noDir.upcoming.map((slot) => slot.version)).not.toContain("pc-2026.12.11-20");
+    expect(byId(noDir).get("PEN-1689")).toMatchObject({ state: "scheduled", version: "pc-2026.12.12-00" });
+  });
+});
+
 describe("forecastTrains", () => {
   it("reproduces QUEUE after PEN-462: 08 plain, red line on the 17:00 train, then 452, then 224 after 183", () => {
     const result = forecast("2026-11-30T00:40:00Z");
@@ -193,6 +257,127 @@ describe("forecastTrains", () => {
     const held = byId(forecast("2026-11-30T00:40:00Z", { allowRedline: new Map() }));
     expect(held.get("PEN-183")).toMatchObject({ state: "blocked", version: null });
     expect(held.get("PEN-224")).toMatchObject({ state: "waiting", note: "等 PEN-183 先上线" });
+  });
+
+  // PEN-1857: @slot is the earliest train a ticket may board, so a red-line train with nothing it
+  // can carry pulls the next cleared red-line ticket forward (train_lib.pull_up) instead of running
+  // empty. One per train, cleared only, parking spots excluded, and nobody lands later than before.
+  describe("pulls a cleared red line forward onto an empty red-line train", () => {
+    // PEN-183 already rides 11-30-17, so 12-01-17 is the first red-line train that would run empty.
+    const redline = (ident: string, head: string, slot: string, extra = "") => ({
+      queue: `${QUEUE}${ident}  @${slot}${extra ? `  ${extra}` : ""}\n`,
+      roll: { issue: ident, head, eligible: true, source: "queue", inBase: false, declaredRedlineHits: ["deps"] } as RollCallEntry,
+    });
+    const run = (
+      parts: { queue: string; roll: RollCallEntry }[],
+      allow: [string, string[]][],
+      queueText?: string,
+    ) => forecast("2026-11-30T00:40:00Z", {
+      queue: parseQueue(queueText ?? `${QUEUE}${parts.map((p) => p.queue.slice(QUEUE.length)).join("")}`),
+      rollCall: [...ROLL_CALL, ...parts.map((p) => p.roll)],
+      allowRedline: new Map([...parseAllowRedline(ALLOW), ...allow]),
+    });
+
+    it("takes the next cleared ticket, leaves everyone else on their own train", () => {
+      const a = redline("PEN-701", "aaaaaaaaaa", "pc-2026.12.03-17");
+      const b = redline("PEN-702", "bbbbbbbbbb", "pc-2026.12.02-17");
+      const result = run([a, b], [["PEN-701", ["aaaaaaaaaa"]], ["PEN-702", ["bbbbbbbbbb"]]]);
+      // 12-01-17 was empty: the earliest-slotted cleared ticket (PEN-702 @12-02-17) comes forward,
+      // PEN-701 keeps its own 12-03-17 — nothing is pushed back.
+      expect(result.upcoming.filter((slot) => slot.redline).map((slot) => [slot.version, slot.tickets]))
+        .toEqual([
+          ["pc-2026.11.30-17", ["PEN-183"]],
+          ["pc-2026.12.01-17", ["PEN-702"]],
+          ["pc-2026.12.02-17", ["PEN-701"]],
+        ]);
+      expect(byId(result).get("PEN-702")).toMatchObject({
+        state: "scheduled",
+        version: "pc-2026.12.01-17",
+        note: "QUEUE 写的是 pc-2026.12.02-17，这班之前的 17 红线专班空车，提前到 pc-2026.12.01-17（一班仍一张）",
+      });
+      // Baseline: no pull-up means 12-01-17 runs empty and both keep their QUEUE slot.
+      const plain = run([a, b], []);
+      expect(plain.upcoming.filter((slot) => slot.redline).map((slot) => slot.tickets))
+        .toEqual([["PEN-183"], [], []]);
+    });
+
+    // The train breaks a same-slot tie by PEN-1880 wait time (train_lib.pullup_rank, which
+    // explicitly refuses 行序即优先级). The forecast can't read a clearance time, so it approximates
+    // with QUEUE line order — this pins the mirror's approximation, not the train's rule, and the
+    // two can name different tickets once one slot holds two cleared candidates.
+    it("breaks a same-slot tie by QUEUE line order (mirror approximation, not the train's rule)", () => {
+      const first = redline("PEN-703", "cccccccccc", "pc-2026.12.04-17");
+      const second = redline("PEN-704", "dddddddddd", "pc-2026.12.04-17");
+      const result = run([first, second], [["PEN-703", ["cccccccccc"]], ["PEN-704", ["dddddddddd"]]]);
+      expect(result.upcoming.find((slot) => slot.version === "pc-2026.12.01-17")?.tickets).toEqual(["PEN-703"]);
+      expect(result.upcoming.find((slot) => slot.version === "pc-2026.12.02-17")?.tickets).toEqual(["PEN-704"]);
+    });
+
+    it("leaves an uncleared one, a parked one and a plain one where they are", () => {
+      const uncleared = redline("PEN-705", "eeeeeeeeee", "pc-2026.12.03-17");
+      expect(run([uncleared], []).upcoming.find((slot) => slot.version === "pc-2026.12.01-17")?.tickets).toEqual([]);
+      expect(byId(run([uncleared], [])).get("PEN-705")).toMatchObject({ state: "blocked", version: null });
+
+      const parked = redline("PEN-706", "ffffffffff", "pc-2099.12.31-00");
+      const parkedResult = run([parked], [["PEN-706", ["ffffffffff"]]]);
+      expect(parkedResult.upcoming.find((slot) => slot.version === "pc-2026.12.01-17")?.tickets).toEqual([]);
+      expect(byId(parkedResult).get("PEN-706")?.version).toBeNull();
+
+      // PEN-224 is a plain ticket queued for 12-01-08; the red-line train must not take it.
+      expect(run([], []).upcoming.find((slot) => slot.version === "pc-2026.12.01-17")?.tickets).toEqual([]);
+    });
+
+    it("does not pull up a ticket still waiting on needs=, or one another ticket folded into", () => {
+      const needs = redline("PEN-707", "7777777777", "pc-2026.12.03-17", "needs=PEN-452");
+      const waiting = run([needs], [["PEN-707", ["7777777777"]]]);
+      // PEN-452 rides 12-01-00, before 12-01-17, so the pull-up is only blocked on the empty 11-30-17... which
+      // PEN-183 already has. The first red-line train after PEN-452 lands may take it.
+      expect(waiting.upcoming.find((slot) => slot.version === "pc-2026.12.01-17")?.tickets).toEqual(["PEN-707"]);
+      const early = redline("PEN-708", "8888888888", "pc-2026.12.03-17", "needs=PEN-247");
+      // PEN-247 has no APPROVED, so it never ships inside the horizon: PEN-708 stays put.
+      const held = run([early], [["PEN-708", ["8888888888"]]]);
+      expect(held.upcoming.filter((slot) => slot.redline).map((slot) => slot.tickets)).toEqual([["PEN-183"], [], []]);
+      expect(byId(held).get("PEN-708")).toMatchObject({ state: "waiting", note: "等 PEN-247 先上线" });
+
+      // PEN-710 folded into PEN-709, so PEN-709 keeps its own 12-02-17 instead of being pulled up to 12-01-17.
+      const host = redline("PEN-709", "9999999999", "pc-2026.12.02-17");
+      const folded = run([host], [["PEN-709", ["9999999999"]]],
+        `${QUEUE}PEN-709  @pc-2026.12.02-17\n# PEN-710 已并入 PEN-709（PEN-831）。原行：PEN-710  @pc-2026.12.02-17\n`);
+      expect(folded.upcoming.find((slot) => slot.version === "pc-2026.12.01-17")?.tickets).toEqual([]);
+      expect(byId(folded).get("PEN-709")).toMatchObject({ state: "scheduled", version: "pc-2026.12.02-17", note: null });
+      expect(byId(folded).get("PEN-710")).toMatchObject({ state: "merged", version: "pc-2026.12.02-17" });
+      // Without the fold it would have come forward to the empty 12-01-17.
+      expect(run([host], [["PEN-709", ["9999999999"]]]).upcoming
+        .find((slot) => slot.version === "pc-2026.12.01-17")?.tickets).toEqual(["PEN-709"]);
+    });
+
+    // A 已并入 comment stays in QUEUE forever, so a host whose folded ticket has already shipped is
+    // no longer carrying anything — train_lib recomputes the fold every run and pulls the host up.
+    // The forecast has to agree, or it understates the train (r1, review ③-4).
+    it("pulls up a host whose folded ticket already shipped", () => {
+      const host = redline("PEN-711", "1111111111", "pc-2026.12.02-17");
+      const shippedFold = run([host], [["PEN-711", ["1111111111"]]],
+        `${QUEUE}PEN-711  @pc-2026.12.02-17\n# PEN-182 已并入 PEN-711（PEN-182 随 pc-2026.11.24-00 上线）\n`);
+      expect(shippedFold.upcoming.find((slot) => slot.version === "pc-2026.12.01-17")?.tickets).toEqual(["PEN-711"]);
+    });
+
+    // PEN-1857 opt-out: some clearance cards name the train itself (PEN-1102's card 900d9274 ③
+    // 「只排 pc-2026.12.13-17 单独一班」). `pin` on the QUEUE line says `@slot` is exact, not an
+    // earliest, so the pull-up has to leave it where the card put it.
+    it("does not pull up a ticket whose QUEUE line says pin", () => {
+      const pinned = redline("PEN-712", "1212121212", "pc-2026.12.02-17", "pin");
+      const held = run([pinned], [["PEN-712", ["1212121212"]]]);
+      expect(held.upcoming.filter((slot) => slot.redline).map((slot) => [slot.version, slot.tickets])).toEqual([
+        ["pc-2026.11.30-17", ["PEN-183"]],
+        ["pc-2026.12.01-17", []],
+        ["pc-2026.12.02-17", ["PEN-712"]],
+      ]);
+      expect(byId(held).get("PEN-712")).toMatchObject({ state: "scheduled", version: "pc-2026.12.02-17", note: null });
+      // The same ticket without `pin` comes forward — the token is the only thing holding it.
+      const free = redline("PEN-712", "1212121212", "pc-2026.12.02-17");
+      expect(run([free], [["PEN-712", ["1212121212"]]]).upcoming
+        .find((slot) => slot.version === "pc-2026.12.01-17")?.tickets).toEqual(["PEN-712"]);
+    });
   });
 
   it("shows the current train as running until its row is written", () => {

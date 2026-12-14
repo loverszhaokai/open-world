@@ -512,6 +512,58 @@ describe("execution workspace routes", () => {
     );
   });
 
+  it("allows manual archive for a non-git workspace with a successful filesystem inspection", async () => {
+    // The archive wins the lifecycle race. The fence runs the destroy callback,
+    // so the reusable sandbox lease teardown runs with the worktree teardown.
+    const archivedWorkspace = {
+      id: "workspace-1",
+      companyId: "company-1",
+      sourceIssueId: "issue-1",
+      status: "archived",
+      mode: "isolated_workspace",
+      projectWorkspaceId: null,
+      projectId: null,
+      cwd: "/tmp/non-git-directory",
+      providerType: "local_fs",
+    };
+    mockExecutionWorkspaceService.getById.mockResolvedValue({
+      ...archivedWorkspace,
+      status: "active",
+    });
+    mockExecutionWorkspaceService.getCloseReadiness.mockResolvedValue({
+      state: "ready_with_warnings",
+      git: null,
+      warnings: ["not inside a git repository"],
+      blockingReasons: [],
+    });
+    mockExecutionWorkspaceService.archiveWorkspaceUnderLifecycleLock.mockResolvedValue({
+      outcome: "archived",
+      workspace: archivedWorkspace,
+      capturedGeneration: 3,
+    });
+    mockExecutionWorkspaceService.fenceClosedWorkspaceDestruction.mockImplementation(
+      async ({ destroy }: { destroy: () => Promise<unknown> }) => ({
+        skippedReopened: false,
+        result: await destroy(),
+      }),
+    );
+
+    const res = await request(createApp())
+      .patch("/api/execution-workspaces/workspace-1")
+      .send({ status: "archived" });
+
+    expect(res.status).toBe(200);
+    // The lease teardown runs inside the fence, so it uses the closed-workspace
+    // failure reason and targets the archived row.
+    expect(mockEnvironmentRuntimeService.destroyReusableSandboxLeases).toHaveBeenCalledWith(
+      expect.objectContaining({
+        companyId: "company-1",
+        executionWorkspaceId: "workspace-1",
+        failureReason: "execution_workspace_closed",
+      }),
+    );
+  });
+
   it("keeps the reusable sandbox leases when a reopen makes the fence skip the archive teardown", async () => {
     // A reopen raised the lifecycle generation after the archive captured its
     // own generation. The fence skips the destroy callback and keeps the

@@ -1,3 +1,37 @@
+import { readWorkspaceReaperHealth } from "../services/workspace-reaper-health.js";
+import { getMemoryHygieneSnapshot, memoryOverhead, readProcessMemory } from "../services/memory-hygiene.js";
+
+/** Bytes as reported by process.memoryUsage(), plus the hygiene task's last action. */
+function readMemoryHealth() {
+  const usage = readProcessMemory();
+  const hygiene = getMemoryHygieneSnapshot();
+  return {
+    rssBytes: usage.rss,
+    heapTotalBytes: usage.heapTotal,
+    heapUsedBytes: usage.heapUsed,
+    externalBytes: usage.external,
+    arrayBuffersBytes: usage.arrayBuffers,
+    overheadBytes: memoryOverhead(usage),
+    hygiene: hygiene
+      ? {
+          enabled: hygiene.enabled,
+          checks: hygiene.checks,
+          collections: hygiene.collections,
+          lastCheckAt: hygiene.lastCheckAt,
+          lastSkipReason: hygiene.lastSkipReason,
+          lastCollection: hygiene.lastCollection
+            ? {
+                at: hygiene.lastCollection.at,
+                pauseMs: hygiene.lastCollection.pauseMs,
+                rssBeforeBytes: hygiene.lastCollection.before.rss,
+                rssAfterBytes: hygiene.lastCollection.after.rss,
+                releasedBytes: hygiene.lastCollection.releasedBytes,
+              }
+            : null,
+        }
+      : null,
+  };
+}
 import { supportsLocalAiLogin } from "../services/local-ai-login-policy.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { Router } from "express";
@@ -413,6 +447,12 @@ export function healthRoutes(
       ? inspectDatabaseBackupHealth(opts.databaseBackupHealth)
       : undefined;
     const warnings = databaseBackup?.warnings.length ? databaseBackup.warnings : undefined;
+    // Opt-in operator read: keep normal liveness cheap and do not expose instance
+    // totals to company-scoped agents or anonymous authenticated-mode callers.
+    const workspaceReaper = db && req.query.workspaceMetrics === "1"
+      && (opts.deploymentMode !== "authenticated" || req.actor?.type === "board")
+      ? await readWorkspaceReaperHealth(db) : undefined;
+
     const nativeRecovery = exposeFullDetails
       ? await nativeRestartRecoverySummary(db).catch((error) => {
           logger.warn({ err: error }, "native recovery health summary failed");
@@ -465,6 +505,10 @@ export function healthRoutes(
       serverInfo,
       startupRecovery,
       nativeRecovery,
+      // Process memory for operators (PEN-2004): RSS vs what V8 accounts for, and
+      // what the hygiene task last did about the gap. Full-details responses only.
+      memory: readMemoryHealth(),
+      ...(workspaceReaper ? { workspaceReaper } : {}),
       ...(databaseBackup ? { databaseBackup } : {}),
       ...(warnings ? { warnings } : {}),
       ...(devServer ? { devServer } : {}),

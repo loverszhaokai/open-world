@@ -51,14 +51,15 @@ function callbacks(db: Db) {
     handleRunLivenessContinuation: vi.fn<Dependencies["handleRunLivenessContinuation"]>(),
     handleSuccessfulRunHandoff: vi.fn<Dependencies["handleSuccessfulRunHandoff"]>(),
     updateRuntimeState: vi.fn<Dependencies["updateRuntimeState"]>(),
-    scheduleBoundedRetryForRun: vi.fn<Dependencies["scheduleBoundedRetryForRun"]>(),
+    scheduleBoundedRetryForRun: vi.fn<Dependencies["scheduleBoundedRetryForRun"]>(async () => ({ outcome: "scheduled" }) as never),
     scheduleInteractionContinuationInfrastructureRetryIfEligible: vi.fn<Dependencies["scheduleInteractionContinuationInfrastructureRetryIfEligible"]>(async () => null),
     timerClaimWasFirstHeartbeat: vi.fn<Dependencies["timerClaimWasFirstHeartbeat"]>(() => undefined),
     releaseIssueExecutionAndPromote: vi.fn<Dependencies["releaseIssueExecutionAndPromote"]>(async () => undefined),
     finalizeAgentStatus: vi.fn<Dependencies["finalizeAgentStatus"]>(async () => undefined),
     enqueueWakeup: vi.fn<Dependencies["enqueueWakeup"]>(),
     issuesSvc: { addComment: vi.fn<Dependencies["issuesSvc"]["addComment"]>() },
-    recovery: { reconcileLegacyContinuation: vi.fn<Dependencies["recovery"]["reconcileLegacyContinuation"]>(), reconcileResolvedDependencyWakeBackstop: vi.fn<Dependencies["recovery"]["reconcileResolvedDependencyWakeBackstop"]>() },
+    recovery: { reconcileLegacyContinuation: vi.fn<Dependencies["recovery"]["reconcileLegacyContinuation"]>(), reconcileResolvedDependencyWakeBackstop: vi.fn<Dependencies["recovery"]["reconcileResolvedDependencyWakeBackstop"]>(),
+      armProviderQuotaMonitorForUnretriedRun: vi.fn<Dependencies["recovery"]["armProviderQuotaMonitorForUnretriedRun"]>(async () => null) },
     getCurrentUserRedactionOptions: lifecycleDeps.getCurrentUserRedactionOptions,
     budgetHooks: {},
     runLogStore: { finalize: vi.fn<Dependencies["runLogStore"]["finalize"]>(async () => ({ bytes: 123, sha256: "log-hash", compressed: true })) },
@@ -164,6 +165,20 @@ describe.skipIf(!support.supported)("heartbeat run completion boundary", () => {
     await f.completion.completeRun(f.input);
     expect(await read(f.run.id)).toMatchObject({ status: expected, errorCode: result.errorCode });
     expect(f.deps.finalizeAgentStatus).toHaveBeenCalledWith(f.agent.id, expected, expect.any(String), expect.objectContaining({ keepIdleOnFailure: result.errorCode === "provider_quota" }));
+  });
+
+  it.each([
+    { outcome: "not_scheduled", arms: true },
+    { outcome: "retry_exhausted", arms: true },
+    { outcome: "scheduled", arms: false },
+  ])("arms the quota monitor for a provider quota failure only when no retry was scheduled ($outcome)", async ({ outcome, arms }) => {
+    const f = await fixture();
+    Object.assign(f.input.adapterResult, { exitCode: 1, errorMessage: "provider quota", errorCode: "provider_quota", errorFamily: "provider_quota" });
+    f.deps.scheduleBoundedRetryForRun.mockResolvedValue({ outcome } as never);
+    await f.completion.completeRun(f.input);
+    expect(f.deps.scheduleBoundedRetryForRun).toHaveBeenCalledOnce();
+    if (arms) expect(f.deps.recovery.armProviderQuotaMonitorForUnretriedRun).toHaveBeenCalledWith(f.run.id);
+    else expect(f.deps.recovery.armProviderQuotaMonitorForUnretriedRun).not.toHaveBeenCalled();
   });
 
   it.each(["completeRun", "failRun"] as const)("waits for an owned Stop before %s can write a competing outcome", async operation => {

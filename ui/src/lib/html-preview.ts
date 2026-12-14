@@ -23,7 +23,7 @@ export const HTML_PREVIEW_CSP = [
 
 /** Hosts the trusted page opens in a new tab when an artifact link is clicked (PEN-1601).
  * Keep in sync with LINK_HOSTS in skills/paperclip/scripts/deliver-report.mjs (authoring lint). */
-export const HTML_PREVIEW_LINK_HOSTS: readonly string[] = ["growth.nb-internal.com"];
+export const HTML_PREVIEW_LINK_HOSTS: readonly string[] = ["growth.nb-internal.com", "static.particlenews.com"];
 export const HTML_PREVIEW_OPEN_LINK = "paperclip:html-preview-open-link";
 
 /** Exact HTTPS allowlist check for a link an artifact asked the host to open.
