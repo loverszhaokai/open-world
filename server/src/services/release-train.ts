@@ -45,6 +45,8 @@ export const REDLINE_HOUR = REDLINE_TRAIN_HOUR;
 export const TRAIN_MAX_PER_SLOT = 5;
 /** Three days of trains. */
 export const TRAIN_HORIZON_SLOTS = 12;
+/** train_lib PARKED: a QUEUE slot at or past this is a parking spot (@pc-2099.12.31-00), not a schedule. */
+const PARKED_FROM = "pc-2090";
 /** pc-train.service TimeoutStartSec: a train without a row this long after departure didn't run. */
 const TRAIN_RUNNING_GRACE_MS = 4 * 60 * 60 * 1000;
 const RECENT_TRAINS = 3;
@@ -73,12 +75,13 @@ export function versionFor(date: Date): string {
   return trainVersionAt(new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), hour)));
 }
 
-export type QueueEntry = { slot: string | null; needs: string[]; line: number };
+export type QueueEntry = { slot: string | null; needs: string[]; line: number; pin: boolean };
 export type QueueFile = { entries: Map<string, QueueEntry>; mergedInto: Map<string, string> };
 
 /**
- * Same grammar as train_lib.read_queue: `PEN-N [@pc-…] [needs=PEN-M,…] # note`.
+ * Same grammar as train_lib.read_queue: `PEN-N [@pc-…] [needs=PEN-M,…] [pin] # note`.
  * Comment lines `# PEN-N 已并入 PEN-M …` record a ticket folded into another one.
+ * `pin` = the clearance card names this train, so `@slot` is exact, not an earliest (PEN-1857).
  */
 export function parseQueue(text: string): QueueFile {
   const entries = new Map<string, QueueEntry>();
@@ -91,13 +94,14 @@ export function parseQueue(text: string): QueueFile {
     }
     const tokens = line.split("#", 1)[0]!.split(/\s+/).filter(Boolean);
     if (tokens.length === 0 || !/^[A-Z]+-\d+$/.test(tokens[0]!)) return;
-    const entry = entries.get(tokens[0]!) ?? { slot: null, needs: [], line: index };
+    const entry = entries.get(tokens[0]!) ?? { slot: null, needs: [], line: index, pin: false };
     for (const token of tokens.slice(1)) {
       // train_lib.QUEUE_SLOT 和这里一样只收固定班：`@班次` 是「最早上哪个固定班」，
       // 加开班不写进 QUEUE，它按 TRAIN_SLOT_CAP 去筛 `@`（见 trainSlotCap）。
       const slot = token.match(/^@(pc-\d{4}\.\d{2}\.\d{2}-(?:00|08|16|17))$/);
       if (slot) entry.slot = slot[1]!;
       else if (token.startsWith("needs=")) entry.needs.push(...token.slice(6).split(",").filter(Boolean));
+      else if (token === "pin") entry.pin = true;
     }
     entries.set(tokens[0]!, entry);
   });
@@ -306,6 +310,8 @@ export { isExtraTrain, isRedlineTrain };
  * take up to `maxPerSlot` plain tickets, in roll-call order (PEN-462).
  * 加开班（PEN-473）= 把下一个普通固定班提前发：同样的上限、不带红线，但按那班的
  * `@班次` 筛（slot.cap），所以写着 `@` 下一班的单也能跟着提前走。
+ * PEN-1857: a red-line train with nothing it can carry pulls the next cleared
+ * red-line ticket forward instead of running empty (still one per train).
  */
 export function forecastTrains(input: ForecastInput): Forecast {
   const recovery = input.recovery ?? new Map<string, RecoveryRegistration[]>();
@@ -387,10 +393,22 @@ export function forecastTrains(input: ForecastInput): Forecast {
   }
 
   const placedAt = new Map<string, number>();
+  const pulledUpFrom = new Map<string, string>();
+  // A ticket folded into another one rides with its host, so the host isn't pulled up on its own
+  // (train_lib.pullup_block: 带叠单不提前). train_lib recomputes the fold every run and only counts a
+  // folded ticket that hasn't shipped yet, so skip the hosts whose folded ticket is already on the main
+  // line — a 已并入 comment stays in QUEUE forever. A fold train.sh only detects at departure is still
+  // invisible here, so the forecast can predict a pull-up the train won't make (see delivery.md §4).
+  const foldHosts = new Set(
+    [...input.queue.mergedInto].filter(([merged]) => !shipped.has(merged)).map(([, host]) => host),
+  );
+  const queueLine = (ident: string) => input.queue.entries.get(ident)?.line ?? Number.MAX_SAFE_INTEGER;
   const slots = upcomingVersions(input.now, input.runs, input.trainDirs, horizon, recovery);
   const upcoming: ReleaseTrainSlot[] = slots.map((slot, index) => {
     const regs = recovery.get(slot.version);
     const registration = regs?.length === 1 ? regs[0] : undefined;
+    const needsMet = (ident: string) =>
+      tickets.get(ident)!.needs.every((need) => shipped.has(need) || (placedAt.get(need) ?? Infinity) < index);
     const pool = boardable.filter((ident) => {
       if (placedAt.has(ident)) return false;
       const ticket = tickets.get(ident)!;
@@ -401,12 +419,47 @@ export function forecastTrains(input: ForecastInput): Forecast {
         if (!input.queue.entries.has(ident) && rollCall.get(ident)?.source !== "in_review") return false;
         if (ticket.queueSlot && ticket.queueSlot > slot.cap) return false;
       }
-      return ticket.needs.every((need) => shipped.has(need) || (placedAt.get(need) ?? Infinity) < index);
+      return needsMet(ident);
     });
     const redTrain = isRedlineTrain(slot.version);
-    const board = pool
+    let board = pool
       .filter((ident) => regs || (tickets.get(ident)!.redline.length > 0) === redTrain)
       .slice(0, regs || redTrain ? 1 : maxPerSlot);
+    // PEN-1857: `@slot` is the earliest train a ticket may board, not the one it waits for. When a
+    // red-line train has nothing it can carry (everything ahead is shipped, waiting, or held — a
+    // `HOLD:` line never clears), train_lib.pull_up takes the next cleared red-line ticket instead
+    // of running empty. Still one ticket per train, still only cleared red lines, and nothing moves
+    // to a later train: the pulled-up ticket vacates its own slot. A recovery train (PEN-1886) only
+    // ever carries the ticket it was registered for, so it never pulls one up.
+    // *Which* ticket it takes is not the same rule on both sides. train_lib.pull_up takes the
+    // earliest `@slot`, then orders the tickets inside that slot by PEN-1880 wait time (when the sha
+    // was cleared, read off ALLOW_REDLINE / RELEASES.md), falling back to issue number with a WARN
+    // (train_lib.pullup_rank: 不按 QUEUE / candidates 的行序). The forecast cannot recompute that —
+    // parseAllowRedline keeps only ident + sha, and the clearance time lives in the line's `at=`,
+    // the clearance card, or the RELEASES.md ledger — so it approximates with `@slot` → QUEUE line
+    // order and may name the wrong ticket once a single slot holds two or more cleared candidates
+    // (delivery.md §4 「已知镜像误差」).
+    if (!regs && redTrain && board.length === 0) {
+      const next = boardable
+        .filter((ident) => {
+          if (placedAt.has(ident) || foldHosts.has(ident)) return false;
+          const ticket = tickets.get(ident)!;
+          if (ticket.redline.length === 0 || !ticket.queueSlot) return false;
+          if (ticket.queueSlot <= slot.cap) return false; // already in the pool above
+          if (ticket.queueSlot >= PARKED_FROM) return false; // a parking spot is "deliberately unscheduled"
+          if (input.queue.entries.get(ident)?.pin) return false; // the card named this train, not an earliest
+          return needsMet(ident);
+        })
+        .sort((a, b) => {
+          const bySlot = tickets.get(a)!.queueSlot!.localeCompare(tickets.get(b)!.queueSlot!);
+          // Same `@slot`: the train uses PEN-1880 wait time, which isn't readable here — approximate.
+          return bySlot !== 0 ? bySlot : queueLine(a) - queueLine(b);
+        })[0];
+      if (next) {
+        board = [next];
+        pulledUpFrom.set(next, tickets.get(next)!.queueSlot!);
+      }
+    }
     for (const ident of board) placedAt.set(ident, index);
     return {
       kind: regs ? "recovery" : trainKind(slot.version)!,
@@ -436,7 +489,10 @@ export function forecastTrains(input: ForecastInput): Forecast {
     ticket.kind = slot.kind;
     if (slot.kind === "recovery") ticket.note = "RECOVERY 登记恢复班，一班一张；发车条件以实际检查为准";
     ticket.departsAt = slot.departsAt;
-    if (slot.kind !== "recovery" && !ticket.unverified && ticket.queueSlot && ticket.queueSlot < slot.version) {
+    const from = pulledUpFrom.get(ident);
+    if (from) {
+      ticket.note = `QUEUE 写的是 ${from}，这班之前的 17 红线专班空车，提前到 ${slot.version}（一班仍一张）`;
+    } else if (slot.kind !== "recovery" && !ticket.unverified && ticket.queueSlot && ticket.queueSlot < slot.version) {
       ticket.note = `QUEUE 写的是 ${ticket.queueSlot}，那班已过或排满，顺延`;
     }
   }
