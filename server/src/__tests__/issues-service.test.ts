@@ -2588,6 +2588,29 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
       expect(await unreadIds(companyId)).toEqual([issueId]);
     });
 
+    it("⑤b lights a task you created when a native row (flat fromStatus/toStatus) completes it", async () => {
+      const companyId = randomUUID();
+      const agentId = randomUUID();
+      const issueId = randomUUID();
+      await seedIssueCompany(db, companyId);
+      await seedCodexCoder(db, companyId, agentId);
+      const start = Date.now() - 60 * 60_000;
+      await db.insert(issues).values({
+        id: issueId, companyId, title: "Native done", status: "done", priority: "medium",
+        createdByUserId: userId, assigneeAgentId: agentId, createdAt: new Date(start),
+      });
+      const native = (fromStatus: string, toStatus: string, createdAt: Date) => db.insert(activityLog).values({
+        companyId, actorType: "agent", actorId: agentId, action: "issue.updated", entityType: "issue",
+        entityId: issueId, details: { fromStatus, toStatus }, createdAt,
+      });
+      await native("in_progress", "done", new Date(start + 60_000));
+      expect(await unreadIds(companyId)).toEqual([issueId]);
+      await svc.markRead(companyId, issueId, userId, new Date(start + 2 * 60_000));
+      // A native row with no real "from" (or from == to) is not a transition.
+      await native("done", "done", new Date(start + 5 * 60_000));
+      expect(await unreadIds(companyId)).toEqual([]);
+    });
+
     it("⑥ pins tasks with a card for me ahead of the list limit and flags them", async () => {
       const companyId = randomUUID();
       const agentId = randomUUID();
@@ -2944,6 +2967,46 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
       archivedIssueId,
       resurfacedIssueId,
     ]));
+  });
+
+  it("resurfaces archived issues on native-shaped transitions, not on repeated PATCHes (PEN-2092)", async () => {
+    const companyId = randomUUID();
+    const userId = "user-1";
+    const agentId = randomUUID();
+    await seedIssueCompany(db, companyId);
+    await seedCodexCoder(db, companyId, agentId);
+    const ids = {
+      nativeReview: randomUUID(),
+      nativeDone: randomUUID(),
+      nativeNoop: randomUUID(),
+      resend: randomUUID(),
+      resendNoPrevious: randomUUID(),
+      recoveryBlocked: randomUUID(),
+    };
+    await db.insert(issues).values(Object.entries(ids).map(([title, id]) => ({
+      id, companyId, title, status: "todo", priority: "medium" as const, createdByUserId: userId,
+      createdAt: new Date("2026-03-26T10:00:00.000Z"), updatedAt: new Date("2026-03-26T10:00:00.000Z"),
+    })));
+    for (const id of Object.values(ids)) {
+      await svc.archiveInbox(companyId, id, userId, new Date("2026-03-26T12:00:00.000Z"));
+    }
+    const log = (entityId: string, details: Record<string, unknown>) => ({
+      companyId, actorType: "agent" as const, actorId: agentId, agentId, action: "issue.updated",
+      entityType: "issue", entityId, details, createdAt: new Date("2026-03-26T13:00:00.000Z"),
+    });
+    await db.insert(activityLog).values([
+      log(ids.nativeReview, { fromStatus: "in_progress", toStatus: "in_review" }),
+      log(ids.nativeDone, { fromStatus: "in_progress", toStatus: "done" }),
+      log(ids.nativeNoop, { fromStatus: "in_review", toStatus: "in_review" }),
+      log(ids.resend, { status: "in_review", _previous: { executionRunId: null } }),
+      log(ids.resendNoPrevious, { status: "blocked" }),
+      log(ids.recoveryBlocked, { status: "blocked", previousStatus: "in_progress" }),
+    ]);
+    const visible = new Set((await svc.list(companyId, {
+      touchedByUserId: userId,
+      inboxArchivedByUserId: userId,
+    })).map((issue) => issue.id));
+    expect(visible).toEqual(new Set([ids.nativeReview, ids.nativeDone, ids.recoveryBlocked]));
   });
 
   it("resurfaces archived issues only for user-attention events", async () => {
