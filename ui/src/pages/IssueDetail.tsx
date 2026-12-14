@@ -4032,8 +4032,12 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     if (!issue?.id) return;
     setOpenAttachment({ issueId: issue.id, id, title, requestId: Date.now() });
     openTaskSidePanel();
+    // "Open in tab" on a report file lands maximized (PEN-2181), same as a
+    // document link: no second click on the pane's maximize button. Mobile
+    // uses the full-screen sheet, so the request is desktop-only.
     if (isMobile) setMobilePropsOpen(true);
-  }, [issue?.id, openTaskSidePanel, isMobile]);
+    else requestPanelMaximize();
+  }, [issue?.id, openTaskSidePanel, isMobile, requestPanelMaximize]);
   const browserQuery = useTaskBrowsers(issue?.id);
   const { openBrowserId, openBrowser: setOpenBrowserId, acknowledgeBrowserOpened: handleBrowserOpened } =
     useBrowserArrivals(currentUserId ?? "anonymous", issue?.id, browserQuery.data);
@@ -6496,9 +6500,14 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       setDocumentDeepLink(null);
       // The deep link ended (hash cleared or issue changed): drop any
       // maximize request the panel never consumed so it cannot maximize a
-      // later, unrelated panel, and re-arm for the next viewer=full hash.
-      lastMaximizeRequestKeyRef.current = null;
-      clearPanelMaximizeRequest();
+      // later, unrelated panel, and re-arm for the next document hash. Only
+      // a request this deep link made is dropped; an attachment "Open in
+      // tab" request (PEN-2181) raised while no document hash is active
+      // must survive this effect re-running on a dependency change.
+      if (lastMaximizeRequestKeyRef.current !== null) {
+        lastMaximizeRequestKeyRef.current = null;
+        clearPanelMaximizeRequest();
+      }
     }
   }, [
     issueId,
