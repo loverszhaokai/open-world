@@ -8916,14 +8916,13 @@ export function issueRoutes(
       req,
       companyId,
       requestKey,
-      // The compact view keeps its existing two-second TTL cache for every
-      // actor. The full view — the 2.4 MB response that was recomputed for
-      // every repeat of a board invalidation storm (PEN-2072) — now shares it,
-      // but only for board readers, who are rendering a view and already live
-      // with that staleness on the compact list. An agent reads the list
-      // sequentially and may be reading back its own write, so it keeps going
-      // to the database; in-flight coalescing still protects that path.
-      allowTtlCache: compactView || req.actor.type !== "agent",
+      // Only the compact view is TTL-cached. The full view is a live read:
+      // nothing invalidates this cache on a write, and the UI refetches this
+      // list right after a realtime issue event, so a cached full view would
+      // hand back the pre-write list and leave the page stale (PEN-2072
+      // review). Full-view repeats still get in-flight coalescing and the
+      // single serialization.
+      allowTtlCache: compactView,
       diagnostics: opts.issueListDiagnostics,
       compute: async () => {
         const rawResult = await svc.list(companyId, listFilters);

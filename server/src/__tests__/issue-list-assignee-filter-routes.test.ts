@@ -617,7 +617,7 @@ describeEmbeddedPostgres("issue list routes assigneeAgentId filter", () => {
     expect(second.headers["x-paperclip-request-cache"]).toBe("hit");
   });
 
-  it("serves repeated full issue-list requests from the short server cache and revalidates with an ETag", async () => {
+  it("never serves the full issue list from the TTL cache, so a write is visible on the next read, and still revalidates with an ETag", async () => {
     const companyId = randomUUID();
     const issueId = randomUUID();
     let computeCount = 0;
@@ -648,29 +648,29 @@ describeEmbeddedPostgres("issue list routes assigneeAgentId filter", () => {
     const first = await request(app)
       .get(`/api/companies/${companyId}/issues`)
       .query({ limit: "20" });
+    await db.update(issues).set({ title: "Edited full issue" }).where(eq(issues.id, issueId));
     const second = await request(app)
       .get(`/api/companies/${companyId}/issues`)
       .query({ limit: "20" });
     const revalidated = await request(app)
       .get(`/api/companies/${companyId}/issues`)
-      .set("If-None-Match", first.headers.etag as string)
+      .set("If-None-Match", second.headers.etag as string)
       .query({ limit: "20" });
 
     expect(first.status, JSON.stringify(first.body)).toBe(200);
     expect(first.headers.etag).toMatch(/^"issues:/);
     expect(first.headers["cache-control"]).toBe("private, must-revalidate");
-    expect(first.body).toHaveLength(1);
     expect(first.body[0]).toMatchObject({ id: issueId, title: "Cached full issue" });
 
+    // The write is visible on the very next read: no 2s stale window.
     expect(second.status).toBe(200);
-    expect(second.body).toEqual(first.body);
-    expect(first.headers["x-paperclip-request-cache"]).toBe("miss");
-    expect(second.headers["x-paperclip-request-cache"]).toBe("hit");
-    expect(computeCount).toBe(1);
+    expect(second.body[0]).toMatchObject({ id: issueId, title: "Edited full issue" });
+    expect(first.headers["x-paperclip-request-cache"]).not.toBe("hit");
+    expect(second.headers["x-paperclip-request-cache"]).not.toBe("hit");
+    expect(computeCount).toBe(3); // every full-view request, including the 304 revalidation, reads live
 
     expect(revalidated.status).toBe(304);
-    expect(revalidated.headers.etag).toBe(first.headers.etag);
-    expect(computeCount).toBe(1);
+    expect(revalidated.headers.etag).toBe(second.headers.etag);
   });
 
   it("bounds the issue-list server cache by total response bytes", async () => {
@@ -700,7 +700,7 @@ describeEmbeddedPostgres("issue list routes assigneeAgentId filter", () => {
       // returning the one issue, and its description, in full.
       const first = await request(app)
         .get(`/api/companies/${companyId}/issues`)
-        .query({ limit: "20" });
+        .query({ view: "compact", limit: "20" });
       expect(first.status, JSON.stringify(first.body)).toBe(200);
       expect(first.body).toHaveLength(1);
       const oneEntryBytes = __getIssueListResponseCacheBytesForTests();
@@ -711,7 +711,7 @@ describeEmbeddedPostgres("issue list routes assigneeAgentId filter", () => {
       for (let index = 1; index <= 3; index += 1) {
         const res = await request(app)
           .get(`/api/companies/${companyId}/issues`)
-          .query({ limit: String(20 + index) });
+          .query({ view: "compact", limit: String(20 + index) });
         expect(res.status, JSON.stringify(res.body)).toBe(200);
         expect(res.body).toHaveLength(1);
       }
