@@ -268,36 +268,68 @@ export function isProcessGroupAlive(processGroupId: number | null | undefined) {
   return true;
 }
 
-function readLinuxProcessGroupActivity(processGroupId: number): boolean | null {
+/** `/proc/<pid>/stat` reduced to the two fields liveness needs; null when the pid is gone. */
+function readLinuxProcessState(pid: number): { state: string; processGroupId: number } | null {
+  try {
+    const stat = fsSync.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const commandEnd = stat.lastIndexOf(")");
+    if (commandEnd < 0) return null;
+    const fields = stat.slice(commandEnd + 1).trim().split(/\s+/);
+    return { state: fields[0] ?? "", processGroupId: Number.parseInt(fields[2] ?? "", 10) };
+  } catch {
+    return null;
+  }
+}
+
+// PEN-2004: the full /proc walk below is called once per tracked run by the heartbeat,
+// recovery and watchdog sweeps. On a host with 20k processes that was 20k synchronous
+// file reads per call on the event loop (and the same number of short-lived native
+// buffers). One walk now answers every group asked about within a short window.
+export const PROCESS_GROUP_SCAN_TTL_MS = 2_000;
+let processGroupScanCache: { at: number; liveByGroup: Map<number, boolean> } | null = null;
+
+/** Every process group on the host and whether it has a member that is not a zombie. */
+function scanLinuxProcessGroups(): Map<number, boolean> | null {
   let entries: fsSync.Dirent[];
   try {
     entries = fsSync.readdirSync("/proc", { withFileTypes: true });
   } catch {
     return null;
   }
-
-  let foundMember = false;
+  const liveByGroup = new Map<number, boolean>();
   for (const entry of entries) {
     if (!entry.isDirectory() || !/^\d+$/.test(entry.name)) continue;
-    try {
-      const stat = fsSync.readFileSync(`/proc/${entry.name}/stat`, "utf8");
-      const commandEnd = stat.lastIndexOf(")");
-      if (commandEnd < 0) continue;
-      const fields = stat.slice(commandEnd + 1).trim().split(/\s+/);
-      const state = fields[0];
-      const memberProcessGroupId = Number.parseInt(fields[2] ?? "", 10);
-      if (memberProcessGroupId !== processGroupId) continue;
-      foundMember = true;
-      if (state !== "Z" && state !== "X") return true;
-    } catch {
-      // The process can exit while /proc is scanned.
-    }
+    // The process can exit while /proc is scanned; readLinuxProcessState returns null then.
+    const member = readLinuxProcessState(Number(entry.name));
+    if (!member || !Number.isInteger(member.processGroupId)) continue;
+    const live = member.state !== "Z" && member.state !== "X";
+    if (live || !liveByGroup.has(member.processGroupId)) liveByGroup.set(member.processGroupId, live);
   }
+  return liveByGroup;
+}
+
+export function __resetProcessGroupScanCacheForTests() {
+  processGroupScanCache = null;
+}
+
+function readLinuxProcessGroupActivity(processGroupId: number, now = Date.now()): boolean | null {
+  // Fast path: a live group almost always still has its leader. The leader's own
+  // /proc entry answers in one read instead of a walk over every pid on the host.
+  const leader = readLinuxProcessState(processGroupId);
+  if (leader && leader.processGroupId === processGroupId && leader.state !== "Z" && leader.state !== "X") return true;
+
+  // Slow path (leader gone or a zombie): one shared walk per TTL window.
+  if (!processGroupScanCache || now - processGroupScanCache.at > PROCESS_GROUP_SCAN_TTL_MS) {
+    const liveByGroup = scanLinuxProcessGroups();
+    if (!liveByGroup) return null;
+    processGroupScanCache = { at: now, liveByGroup };
+  }
+  const live = processGroupScanCache.liveByGroup.get(processGroupId);
 
   // kill(-pgid, 0) also succeeds for a group that contains only zombies. Such
   // processes cannot run or own a listener and are waiting only for their
   // parent to reap them, so termination is complete for service-control use.
-  return foundMember ? false : null;
+  return live === undefined ? null : live;
 }
 
 function tokenizeCommandLine(value: string) {
