@@ -4,7 +4,7 @@ import { resolve, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 
 /** Link hosts the Paperclip UI opens in a new tab (ui/src/lib/html-preview.ts HTML_PREVIEW_LINK_HOSTS). */
-export const LINK_HOSTS = ["growth.nb-internal.com"];
+export const LINK_HOSTS = ["growth.nb-internal.com", "static.particlenews.com"];
 const ANCHOR_TAG = /<a(?=[\s/>])((?:"[^"]*"|'[^']*'|[^'">])*)>/gi;
 const ATTRIBUTE = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
 

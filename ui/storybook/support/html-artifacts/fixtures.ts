@@ -33,7 +33,11 @@ export const growthLinksHtml = `<!doctype html><html><head><meta name="viewport"
 <img src="https://html-preview-attacker.invalid/link-page-image" alt="">
 </head><body><div class="card"><h1>Growth links</h1>
 <a href="https://growth.nb-internal.com/labs/adjust?days=7&amp;appid=newsbreak" target="_blank" rel="noopener noreferrer">Open Growth</a>
+<a href="https://static.particlenews.com/nova/assets/1/abc.mp4" target="_blank" rel="noopener noreferrer">Open Static CDN</a>
 <a href="#chart">Jump to chart</a>
+<a href="https://static.particlenews.com.html-preview-attacker.invalid/" target="_blank" rel="noopener noreferrer">Static look-alike suffix</a>
+<a href="https://xstatic.particlenews.com/" target="_blank" rel="noopener noreferrer">Static look-alike prefix</a>
+<a href="http://static.particlenews.com/nova/assets/1/abc.mp4" target="_blank" rel="noopener noreferrer">HTTP Static</a>
 <a href="http://growth.nb-internal.com/labs/adjust" target="_blank" rel="noopener noreferrer">HTTP Growth</a>
 <a href="javascript:document.title='javascript ran'" target="_blank" rel="noopener noreferrer">JavaScript link</a>
 <a href="data:text/html,<b>data</b>" target="_blank" rel="noopener noreferrer">Data link</a>

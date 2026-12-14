@@ -71,12 +71,17 @@ test("visual lint allows only explicit HTTPS Growth links on <a href> (PEN-1601)
     `<a ${rel} href=https://growth.nb-internal.com:443/>x</a>`,
     `<svg><a href="https://growth.nb-internal.com/" ${rel}><text>x</text></a></svg>`,
     `<a href="https://growth.nb-internal.com/" ${rel} title="a > b">x</a><a href="#top">top</a>`,
+    `<a href="https://static.particlenews.com/nova/assets/1/abc.mp4" ${rel}>video</a>`,
+    `<a href='https://STATIC.particlenews.com/a.png?x=1&amp;y=2' TARGET=_blank REL="noopener noreferrer">img</a>`,
   ]) assert.doesNotThrow(() => validateVisual(html), html);
   for (const href of [
     "http://growth.nb-internal.com/", "javascript:alert(1)", "data:text/html,<b>x</b>", "//growth.nb-internal.com/", "/labs/adjust",
     "https://growth.nb-internal.com.evil.invalid/", "https://evilgrowth.nb-internal.com/", "https://x.growth.nb-internal.com/",
     "https://growth.nb-internal.com./", "https://evil.invalid/?u=https://growth.nb-internal.com/", "https://growth.nb-internal.com@evil.invalid/",
     "https://user:pw@growth.nb-internal.com/", "https://growth.nb-internal.com:8443/", "https://growth.nb-internal.com&#64;evil.invalid/",
+    "https://static.particlenews.com.evil/", "https://xstatic.particlenews.com/", "https://x.static.particlenews.com/", "http://static.particlenews.com/a.mp4",
+    "https://static.particlenews.com./", "https://static.particlenews.com@evil.invalid/", "https://user:pw@static.particlenews.com/", "https://static.particlenews.com:8443/",
+    "https://particlenews.com/", "https://evil.invalid/?u=https://static.particlenews.com/",
     "https&#58;//growth.nb-internal.com/", "http://172.31.26.17:5101/", "https://172.31.26.17/", "",
   ]) assert.throws(() => validateVisual(`<a href="${href}" ${rel}>x</a>`), /Visual links|character references/, href);
   for (const html of [
@@ -86,7 +91,7 @@ test("visual lint allows only explicit HTTPS Growth links on <a href> (PEN-1601)
   assert.throws(() => validateVisual(`<a href="#a" href="https://evil.invalid/" ${rel}>x</a>`), /more than one href/);
   // Only <a href> is widened: resources, CSS and other link-bearing tags stay data:/# only.
   for (const html of [
-    '<img src="https://growth.nb-internal.com/x.png">', '<script src="https://growth.nb-internal.com/x.js"></script>',
+    '<img src="https://static.particlenews.com/x.png">', '<video src="https://static.particlenews.com/x.mp4"></video>', '<img src="https://growth.nb-internal.com/x.png">', '<script src="https://growth.nb-internal.com/x.js"></script>',
     '<link rel="stylesheet" href="https://growth.nb-internal.com/x.css">', '<style>p{background:url(https://growth.nb-internal.com/x.png)}</style>',
     '<style>@import "https://growth.nb-internal.com/x.css";</style>', '<img srcset="https://growth.nb-internal.com/x.png 2x">',
     '<video poster="https://growth.nb-internal.com/x.png"></video>', '<area href="https://growth.nb-internal.com/">',
