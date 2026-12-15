@@ -2,6 +2,7 @@ import type {
   IssueCommentAuthorType,
   IssueCommentDerivedAuthorSource,
   IssueCommentMetadata,
+  IssueCommentNotifyKind,
   IssueCommentPresentation,
   SourceTrustMetadata,
 } from "@paperclipai/shared";
@@ -34,6 +35,9 @@ export const issueComments = pgTable(
     conversationSessionGeneration: integer("conversation_session_generation"),
     origin: text("origin").$type<"comment" | "fast_response">().notNull().default("comment"),
     fastResponseRequestId: uuid("fast_response_request_id"),
+    // Agent-declared notify intent (result / progress / routine). Null keeps
+    // the pre-existing behavior, i.e. it lights the inbox like `result`.
+    notifyKind: text("notify_kind").$type<IssueCommentNotifyKind>(),
     body: text("body").notNull(),
     presentation: jsonb("presentation").$type<IssueCommentPresentation | null>(),
     metadata: jsonb("metadata").$type<IssueCommentMetadata | null>(),

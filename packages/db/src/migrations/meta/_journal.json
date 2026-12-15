@@ -2661,6 +2661,13 @@
       "when": 1796193468682,
       "tag": "0381_inbox_read_items",
       "breakpoints": true
+    },
+    {
+      "idx": 382,
+      "version": "7",
+      "when": 1796522356223,
+      "tag": "0382_issue_comment_notify_kind",
+      "breakpoints": true
     }
   ]
 }
