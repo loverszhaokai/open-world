@@ -1,0 +1,172 @@
+{
+ "schema_version": "1.0",
+ "report": {
+  "id": "formula-tree-template",
+  "title": "【模板】指标下降归因：公式树",
+  "type": "root_cause_analysis",
+  "updated_at": "2026-12-14",
+  "language": "zh-CN",
+  "owner": "ppm2",
+  "scope": "归因 / 下降类报告第一屏骨架；数字待填，不用于业务判断",
+  "synthetic": true
+ },
+ "summary": "【待填】<指标> 本期 X，去年同期 Y，YoY Z；主要掉在 <因子>。",
+ "findings": [
+  {
+   "text": "【待填】先答：share send 跌了吗？CVR 跌了吗？",
+   "status": "hypothesis",
+   "source_ids": [
+    "S1"
+   ]
+  }
+ ],
+ "metrics": [],
+ "sections": [
+  {
+   "id": "formula-tree",
+   "title": "公式树（第一屏）",
+   "summary": "指标 = A × B 逐层拆，每节点三个数：本期 / 去年同期 / YoY。",
+   "blocks": [
+    {
+     "type": "dataset",
+     "dataset_id": "tree",
+     "core": true
+    },
+    {
+     "type": "text",
+     "text": "YoY = (本期 − 去年同期) / 去年同期；去年同期 = 去年同日历 −364 天，同星期对齐。",
+     "status": "observed",
+     "source_ids": [
+      "S1"
+     ]
+    }
+   ]
+  }
+ ],
+ "datasets": [
+  {
+   "id": "tree",
+   "title": "公式树",
+   "unit": "见各行",
+   "window": "待填",
+   "baseline_window": "待填（去年同日历 −364 天）",
+   "timezone": "UTC",
+   "definition": "每个节点 = 其子节点之积；null 表示尚未填",
+   "filters": "待填",
+   "source_ids": [
+    "S1"
+   ],
+   "columns": [
+    {
+     "key": "node",
+     "label": "节点（公式）",
+     "type": "text"
+    },
+    {
+     "key": "cur",
+     "label": "本期",
+     "type": "number",
+     "precision": 0,
+     "baseline_column": "prev",
+     "direction": "higher_is_better"
+    },
+    {
+     "key": "prev",
+     "label": "去年同期",
+     "type": "number",
+     "precision": 0
+    },
+    {
+     "key": "yoy",
+     "label": "YoY",
+     "type": "number",
+     "precision": 1
+    },
+    {
+     "key": "def",
+     "label": "口径（窗口 / 分母）",
+     "type": "text"
+    }
+   ],
+   "rows": [
+    [
+     "share 拉新 = share send × CVR",
+     null,
+     null,
+     null,
+     "窗口 / 去重 待填"
+    ],
+    [
+     "└ share send = share button × 转化率(button→send)",
+     null,
+     null,
+     null,
+     ""
+    ],
+    [
+     "　└ share button",
+     null,
+     null,
+     null,
+     ""
+    ],
+    [
+     "　　└ share button ÷ DAU",
+     null,
+     null,
+     null,
+     "分母 DAU"
+    ],
+    [
+     "　　└ news share button ÷ pv",
+     null,
+     null,
+     null,
+     "分母 pv"
+    ],
+    [
+     "　　└ video share button ÷ vv",
+     null,
+     null,
+     null,
+     "分母 vv"
+    ],
+    [
+     "　└ 转化率 button→send",
+     null,
+     null,
+     null,
+     ""
+    ],
+    [
+     "└ CVR（send→new user）",
+     null,
+     null,
+     null,
+     ""
+    ]
+   ],
+   "chart": "table",
+   "limitations": "骨架模板，无真实数据"
+  }
+ ],
+ "sources": [
+  {
+   "id": "S1",
+   "title": "本模板",
+   "locator": "report-generator/references/formula-tree.md",
+   "excerpt": "每个节点三个数（本期 / 去年同期 / YoY）"
+  }
+ ],
+ "actions": [],
+ "history": [],
+ "original_markdown": "# 公式树模板\n\n见 references/formula-tree.md",
+ "coverage": [
+  {
+   "locator": "references/formula-tree.md",
+   "disposition": "retained",
+   "target": "sections / datasets"
+  }
+ ],
+ "theme": "professional_light"
+}

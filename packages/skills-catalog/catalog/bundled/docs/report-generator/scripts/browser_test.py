@@ -27,6 +27,19 @@ def run(path):
             for button in page.locator('[data-table]').all():
                 target='#'+button.get_attribute('data-table');button.click();assert not page.locator(target).is_visible();button.click();assert page.locator(target).is_visible()
             for button in page.locator('[data-full]').all():button.click();assert button.get_attribute('aria-expanded')=='true'
+            # 固定首列默认宽度既有上限也有下限（列数多的表以前会被挤成一字一行），并且可以手动调整
+            # （键盘路径，和拖动共用同一段逻辑）。每张表都量：--col1 是统一的，各表首列宽度应当一致。
+            col=lambda:page.evaluate("()=>Math.round(document.querySelector('table th').getBoundingClientRect().width)")
+            widths=page.evaluate("()=>[...document.querySelectorAll('table')].map(t=>Math.round(t.querySelector('th').getBoundingClientRect().width))")
+            assert widths,'report has no table to measure'
+            assert max(widths)<=360,f'first column {max(widths)}px too wide at {width}'
+            assert min(widths)>=80,f'first column squeezed to {min(widths)}px at {width}'
+            assert len(set(widths))==1,f'first columns disagree at {width}: {widths}'
+            base=col()
+            page.evaluate("()=>document.querySelector('.col-grip').focus()")
+            page.keyboard.press('ArrowLeft');page.wait_for_timeout(60);narrow=col();assert narrow<base,'ArrowLeft did not narrow the first column'
+            page.keyboard.press('Shift+ArrowRight');page.wait_for_timeout(60);assert col()>narrow,'Shift+ArrowRight did not widen the first column'
+            page.keyboard.press('Home');page.wait_for_timeout(60);assert col()==base,'Home did not restore the default width'
             page.locator('#nav-toggle').click();assert page.locator('#toc').is_visible()==(width==390)
             page.locator('#nav-toggle').click()
             first=page.locator('section[id]').first.get_attribute('id');page.evaluate('(id)=>location.hash=id',first);page.wait_for_timeout(100)

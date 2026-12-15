@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "packageName": "@paperclipai/skills-catalog",
   "packageVersion": "0.3.1",
-  "generatedAt": "2026-12-13T21:39:09.810Z",
+  "generatedAt": "2026-12-15T01:58:01.422Z",
   "skills": [
     {
       "id": "paperclipai:bundled:docs:doc-maintenance",
@@ -69,8 +69,14 @@
         {
           "path": "SKILL.md",
           "kind": "skill",
-          "sizeBytes": 11775,
-          "sha256": "9d89d27cc54fbc46a3182df2dfb14d89d19ccbc3bb6ac4d68fcd5a48ac5dc93c"
+          "sizeBytes": 19155,
+          "sha256": "707341f714cc74bb105601e29557d8d26ea1b9d01f72336c01267092a925c3b7"
+        },
+        {
+          "path": "examples/daily-queue.json",
+          "kind": "other",
+          "sizeBytes": 11214,
+          "sha256": "ea3e9d23171be55da9e27b0d568619ae2b9dcd492781504d65e964d6d09afe65"
         },
         {
           "path": "examples/demo.json",
@@ -83,6 +89,12 @@
           "kind": "markdown",
           "sizeBytes": 6884,
           "sha256": "f0318a2ab38ad3886eaaad28b9b74deec95e07dfb167f91ae65ab2ea274a5209"
+        },
+        {
+          "path": "examples/formula-tree.json",
+          "kind": "other",
+          "sizeBytes": 3442,
+          "sha256": "d06a24fd6f9d1b4fff8145e96482c0003c0d659d1ae911610c49772448fe5275"
         },
         {
           "path": "examples/markdown-to-report.md",
@@ -121,6 +133,12 @@
           "sha256": "93ce4a6b970243642a5f7a2f0d3fa64e9d9b9664396b27f43d8db64f5325a78d"
         },
         {
+          "path": "references/formula-tree.md",
+          "kind": "reference",
+          "sizeBytes": 3314,
+          "sha256": "3bedfa445410406fa35e5947f66fef796e4d79c436ffe31f6da5f8379ad250f5"
+        },
+        {
           "path": "references/scenarios.md",
           "kind": "reference",
           "sizeBytes": 883,
@@ -135,26 +153,26 @@
         {
           "path": "scripts/browser_test.py",
           "kind": "script",
-          "sizeBytes": 7347,
-          "sha256": "bb2b9fa8b5f7ca03402dbd61f9fe1a5e0243a0afc0208e39f52a4fa405959c20"
+          "sizeBytes": 8747,
+          "sha256": "1d004765ff7bfe65ce6b90c63ff9a18f9d4001aa0b3724b35656ddcbdc80788b"
         },
         {
           "path": "scripts/render.py",
           "kind": "script",
-          "sizeBytes": 11986,
-          "sha256": "ff8007faf4e3d91af3506b98d9cdf064ed2eedd96ab4ed06ca9a4460a8fa024d"
+          "sizeBytes": 15414,
+          "sha256": "b8315fcaca52379d45123e855afe63a2aa3c75f9a4d4ae35359624a1b3d218a2"
         },
         {
           "path": "scripts/test_invariants.py",
           "kind": "script",
-          "sizeBytes": 4475,
-          "sha256": "c4572030425ce4917884974fb163650710efbc82b84328bf7d6cfdf083976f3e"
+          "sizeBytes": 11914,
+          "sha256": "dd544932e12adad5107118504dc4cb3e551ebbddc96b1d2b99350f3169a9b516"
         },
         {
           "path": "scripts/validate.py",
           "kind": "script",
-          "sizeBytes": 5410,
-          "sha256": "984a20dffd5882bb5b30041f20db53893f0dba092953a8b5457d53830e54d3fe"
+          "sizeBytes": 12018,
+          "sha256": "4429c30d7e88a68b13f06d8332211276c5bc1c09424c2cd3d4554fd5f4b80e21"
         },
         {
           "path": "templates/report.html",
@@ -165,17 +183,17 @@
         {
           "path": "templates/report.js",
           "kind": "other",
-          "sizeBytes": 4253,
-          "sha256": "01bf645dd9e18e4369da7b18beffc17f82648c6aa18728689752f12f2e5fc477"
+          "sizeBytes": 5642,
+          "sha256": "38808faaa715d7b91c5c62d737c7d1681b7867452bd6e0c1252b42f50b730af0"
         },
         {
           "path": "themes/professional.css",
           "kind": "other",
-          "sizeBytes": 4812,
-          "sha256": "ee033842a19cf668dd88708e663f8890e5793714a9d2966eb40acb9ac8bdda11"
+          "sizeBytes": 5253,
+          "sha256": "dcedb50f86aeb3f0ac5a34975786d3e9f0d8d8b400a9159ecdc8ce8a29689a05"
         }
       ],
-      "contentHash": "sha256:8fb7f3fdc140f158db00b83c7f4bb5d8f67ab93a7bf2b72190d989c3b6d88b3d"
+      "contentHash": "sha256:5b92f14443d3e4a8e30abab620fedb4a6d2546ee7bb73f8905acbba29b663d76"
     },
     {
       "id": "paperclipai:bundled:paperclip-operations:issue-triage",

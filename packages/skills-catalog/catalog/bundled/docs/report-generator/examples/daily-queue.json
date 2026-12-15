@@ -1,0 +1,247 @@
+{
+  "schema_version": "1.0",
+  "report": {
+    "id": "daily-queue-template",
+    "title": "每日待办日报 · 图解层模板（合成示例）",
+    "type": "daily_queue",
+    "updated_at": "2026-12-15",
+    "language": "zh-CN",
+    "owner": "值班秘书",
+    "scope": "队列型日报的图解层固定模板：只讲「今天必须做什么」和「队列在涨还是在降」，明细一律留在 Markdown 正文",
+    "synthetic": true
+  },
+  "summary": "今天必须处理 4 件、合计约 25 分钟；不处理的代价是每天继续烧 1400 美元在等你拍板的投放上。队列总数 75 件看着多，但其中 41 件是昨天刚进来的，今天可以不看。",
+  "findings": [
+    {
+      "text": "今天真正到期的只有 4 件，占待答总数的 5%；其余 71 件都有明确的到期日在今天之后，今天不看不会出事。",
+      "status": "observed",
+      "source_ids": ["S1"]
+    },
+    {
+      "text": "队列净减 3 件，但不是因为清得动：你本人一天处理 3~4 件，入口是每天约 41 件，中间的差额是 3 小时代定和自动结单吸收掉的。真要让队列下降，得减少进入的件数，不是提高你的处理速度。",
+      "status": "supported",
+      "source_ids": ["S1", "S2"]
+    },
+    {
+      "text": "有 4 件已经等了 7 天以上，最老的一件 8.9 天。这 4 件每天都在清单里重复出现、每天都没被处理，说明它们卡的不是你的时间，是缺一个能回的选项。",
+      "status": "observed",
+      "source_ids": ["S1"]
+    }
+  ],
+  "metrics": [
+    {
+      "id": "must_today",
+      "label": "今天必须（件）",
+      "point": { "dataset_id": "queue_counts", "row": 0, "column": "today" },
+      "baseline": { "dataset_id": "queue_counts", "row": 0, "column": "yesterday" },
+      "direction": "lower_is_better"
+    },
+    {
+      "id": "must_minutes",
+      "label": "今天必须合计（分钟）",
+      "point": { "dataset_id": "queue_minutes", "row": 0, "column": "today" },
+      "baseline": { "dataset_id": "queue_minutes", "row": 0, "column": "yesterday" },
+      "direction": "lower_is_better"
+    },
+    {
+      "id": "pending_total",
+      "label": "待答总数（件）",
+      "point": { "dataset_id": "queue_counts", "row": 1, "column": "today" },
+      "baseline": { "dataset_id": "queue_counts", "row": 1, "column": "yesterday" },
+      "direction": "lower_is_better"
+    },
+    {
+      "id": "net_change",
+      "label": "净减 = 完成 − 新建（件）",
+      "point": { "dataset_id": "queue_counts", "row": 2, "column": "today" },
+      "baseline": { "dataset_id": "queue_counts", "row": 2, "column": "yesterday" },
+      "direction": "higher_is_better"
+    },
+    {
+      "id": "blocked_spend",
+      "label": "等你拍板的在投金额（美元/天）",
+      "point": { "dataset_id": "blocked_spend", "row": 0, "column": "today" },
+      "baseline": { "dataset_id": "blocked_spend", "row": 0, "column": "yesterday" },
+      "direction": "lower_is_better"
+    }
+  ],
+  "sections": [
+    {
+      "id": "must",
+      "title": "今天必须的 4 件：各要回什么",
+      "summary": "四件都有一个可查的硬判据（到期日或金额），每件给出推荐回复；照抄下面的回复串即可一次答完。",
+      "blocks": [
+        { "type": "dataset", "dataset_id": "must_list", "core": true },
+        {
+          "type": "text",
+          "text": "可直接复制的一整串回复：3A 5close_e1 6all 31done。认可就整串发回；要改只改其中一两个字母，不用重打。",
+          "status": "observed",
+          "source_ids": ["S1"]
+        },
+        {
+          "type": "text",
+          "text": "判据口径：只有满足「硬到期日」「外部已承诺」「每天在烧钱」三者之一才算今天必须。上一期标过必须又没处理的，这期标「已逾期 N 天」，不重标「今天必须」。",
+          "status": "observed",
+          "source_ids": ["S2"]
+        }
+      ]
+    },
+    {
+      "id": "throughput",
+      "title": "队列在涨还是在降",
+      "summary": "七天待答总数从 92 件降到 75 件，但每天净减只有个位数；按这个斜率清空还要 11 天，而每天还在新进约 41 件。",
+      "blocks": [
+        { "type": "dataset", "dataset_id": "backlog_trend", "core": true },
+        {
+          "type": "text",
+          "text": "这条线要对「积压在涨还是在降」负责：连续 3 天净减小于等于 0 时标红，并点名建单最多的三条线，由各线负责人解释为什么这些事必须进你的队列。",
+          "status": "observed",
+          "source_ids": ["S2"]
+        }
+      ]
+    }
+  ],
+  "datasets": [
+    {
+      "id": "queue_counts",
+      "title": "队列件数（合成）",
+      "unit": "件",
+      "window": "2026-12-15 当日",
+      "baseline_window": "2026-12-14 当日",
+      "timezone": "UTC",
+      "definition": "待答总数 = 状态为等待本人答复的任务数；净减 = 24 小时内完成数 − 新建数",
+      "filters": "指派给本人或等待本人答复",
+      "source_ids": ["S1"],
+      "columns": [
+        { "key": "name", "label": "指标", "type": "text" },
+        { "key": "today", "label": "今天", "type": "number", "precision": 0, "baseline_column": "yesterday", "direction": "lower_is_better" },
+        { "key": "yesterday", "label": "昨天", "type": "number", "precision": 0 }
+      ],
+      "rows": [
+        ["今天必须", 4, 5],
+        ["待答总数", 75, 78],
+        ["净减（完成 − 新建）", 3, 11]
+      ]
+    },
+    {
+      "id": "queue_minutes",
+      "title": "今天必须的耗时（合成）",
+      "unit": "分钟",
+      "window": "2026-12-15 当日",
+      "baseline_window": "2026-12-14 当日",
+      "timezone": "UTC",
+      "definition": "今天必须的各件「预计分钟」求和",
+      "filters": "仅计入判定为今天必须的件",
+      "source_ids": ["S1"],
+      "columns": [
+        { "key": "name", "label": "指标", "type": "text" },
+        { "key": "today", "label": "今天", "type": "number", "precision": 0, "baseline_column": "yesterday", "direction": "lower_is_better" },
+        { "key": "yesterday", "label": "昨天", "type": "number", "precision": 0 }
+      ],
+      "rows": [["今天必须合计", 25, 31]]
+    },
+    {
+      "id": "blocked_spend",
+      "title": "因等待拍板而继续投放的金额（合成）",
+      "unit": "美元/天",
+      "window": "2026-12-15 当日",
+      "baseline_window": "2026-12-14 当日",
+      "timezone": "UTC",
+      "definition": "待答项里涉及在投实体的昨日花费合计",
+      "filters": "仅计入状态仍为投放中的 campaign / adset",
+      "source_ids": ["S1"],
+      "columns": [
+        { "key": "name", "label": "指标", "type": "text" },
+        { "key": "today", "label": "今天", "type": "number", "precision": 0, "baseline_column": "yesterday", "direction": "lower_is_better" },
+        { "key": "yesterday", "label": "昨天", "type": "number", "precision": 0 }
+      ],
+      "rows": [["等拍板的在投金额", 1400, 1400]]
+    },
+    {
+      "id": "must_list",
+      "title": "今天必须的 4 件（合成）",
+      "unit": "件",
+      "window": "2026-12-15 当日",
+      "baseline_window": "不适用",
+      "timezone": "UTC",
+      "definition": "满足硬到期日 / 外部已承诺 / 每天在烧钱三者之一的待答项",
+      "filters": "等待本人答复",
+      "source_ids": ["S1"],
+      "columns": [
+        { "key": "no", "label": "编号", "type": "text" },
+        { "key": "question", "label": "在问什么", "type": "text" },
+        { "key": "reply", "label": "推荐回复", "type": "text" },
+        { "key": "why", "label": "为什么是今天", "type": "text" },
+        { "key": "minutes", "label": "分钟", "type": "number", "precision": 0 }
+      ],
+      "rows": [
+        ["3", "单次获客成本上限定 120 还是 160 美元", "3A", "不答则今天交不出投放卡", 2],
+        ["5", "某渠道余量只剩 0.26M、还有 18 天，关掉还是续投", "5close_e1", "每天继续烧钱", 8],
+        ["6", "品牌安全词还在投，是否全量下线", "6all", "10-23 提的，已逾期 7.2 天", 10],
+        ["31", "本周交付物是否按现稿发出", "31done", "今天下班前已承诺对方", 5]
+      ]
+    },
+    {
+      "id": "backlog_trend",
+      "title": "待答总数七日趋势（合成）",
+      "unit": "件",
+      "window": "2026-12-09 至 2026-12-15",
+      "baseline_window": "不适用",
+      "timezone": "UTC",
+      "definition": "每日 02:30 UTC 快照的待答总数",
+      "filters": "等待本人答复",
+      "source_ids": ["S2"],
+      "interval_days": 1,
+      "chart": "line",
+      "columns": [
+        { "key": "day", "label": "日期", "type": "date" },
+        { "key": "pending", "label": "待答总数", "type": "number", "precision": 0 }
+      ],
+      "rows": [
+        ["2026-12-09", 92],
+        ["2026-12-10", 88],
+        ["2026-12-11", 85],
+        ["2026-12-12", 83],
+        ["2026-12-13", 80],
+        ["2026-12-14", 78],
+        ["2026-12-15", 75]
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "id": "S1",
+      "title": "当期日报 Markdown 正文",
+      "locator": "DOC-0000#document-daily",
+      "excerpt": "合成示例：今天必须 4 件（3、5、6、31），待答总数 75 件。"
+    },
+    {
+      "id": "S2",
+      "title": "七日队列快照",
+      "locator": "DOC-0000#document-queue-snapshots",
+      "excerpt": "合成示例：12-09 至 12-15 待答总数 92 / 88 / 85 / 83 / 80 / 78 / 75。"
+    }
+  ],
+  "actions": [
+    {
+      "text": "照抄回复串 3A 5close_e1 6all 31done，一次答完今天必须的 4 件",
+      "owner": "决策人",
+      "due": "2026-12-15",
+      "acceptance": "4 件全部离开待答状态"
+    },
+    {
+      "text": "把等了 7 天以上的 4 件各补一个可回的选项，补不出来的改成由本线负责人代定",
+      "owner": "值班秘书",
+      "due": "2026-12-16",
+      "acceptance": "下一期没有「已等 7 天以上且无推荐选项」的件"
+    }
+  ],
+  "history": [],
+  "original_markdown": "# 每日待办日报（合成示例）\n\n合成数据，不代表任何真实业务。今天必须 4 件：编号 3（获客成本上限 120 还是 160 美元）、5（某渠道余量 0.26M、剩 18 天）、6（品牌安全词仍在投，已逾期 7.2 天）、31（本周交付物按现稿发出）。合计约 25 分钟。待答总数 75 件，其中 41 件是昨天新进的，4 件已等 7 天以上，最老 8.9 天。过去 24 小时完成 224 件、新建 213 件，净减 11 件。等拍板的在投金额约 1400 美元/天。七日待答总数：92、88、85、83、80、78、75。",
+  "coverage": [
+    { "locator": "正文「今天必须」段", "disposition": "retained", "target": "sections/must" },
+    { "locator": "正文「队列趋势」段", "disposition": "retained", "target": "sections/throughput" },
+    { "locator": "正文六类清单明细（111 行）", "disposition": "appendix", "target": "Markdown 正文层，图解层不复制" }
+  ],
+  "theme": "professional_light"
+}

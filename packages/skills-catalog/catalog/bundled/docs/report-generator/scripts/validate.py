@@ -2,6 +2,7 @@
 import argparse
 import json
 import math
+import re
 from datetime import date
 from pathlib import Path
 from jsonschema import Draft202012Validator, FormatChecker
@@ -10,6 +11,103 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def load(path):
     return json.loads(Path(path).read_text(encoding='utf-8'), parse_constant=lambda x: (_ for _ in ()).throw(ValueError('Non-finite JSON: '+x)))
+
+# 反机械转译门禁（PEN-1889，2026-12-15）。起因：有人写脚本把 Markdown 逐节搬进 report.json
+# （metrics 写死 []、findings 写死一句套话、每个 H2 变一节、章节摘要和它下面第一个 block 同一句话），
+# 页面完全合规、也确实是本渲染器渲的，但 Kai 打开看到的是空壳。门禁只验「谁渲的」验不出这个，
+# 所以把「有没有提炼」变成可判定的条件。CEO / COO / CSO 三份评审（PEN-2428/2429/2430）逐条核过。
+BOILERPLATE = ('以 markdown 正文为准', '以正文为准', '详见正文', '见正文', '内容见下方', '清单与处理结果以',
+               '见下方完整报告', '详见下文', '如下所示', '略')
+# 章节内部速记：Markdown 的 H2 直接抄过来就会出现这种名字，读者看不懂。
+SHORTHAND = ('开头', '计数头', '正文', '正文内容', '摘要', '内容', '前言', '头部', '尾部', '其他', '其它',
+             '未命名', '章节', '表格', '附录', '小结', '说明')
+# 这些标记渲染后原样显示成字面量，不会变成格式。Markdown 标记写在 Markdown 正文层，JSON 字段写纯文本。
+MARKUP = (('<span', '原始 HTML 标签'), ('<div', '原始 HTML 标签'), ('<br', '原始 HTML 标签'),
+          ('<p>', '原始 HTML 标签'), ('|---', 'Markdown 表格分隔符'), ('](http', 'Markdown 链接语法'),
+          ('](/PEN', 'Markdown 链接语法'), ('![', 'Markdown 图片语法'))
+# 只排除拉丁字母 / 数字 / 点号的邻接，不用 \w：Python 的 \w 认中日韩文字，
+# 「基准100，当前75」里的数就一个都数不到（中文正文几乎不留空格）。
+NUM_RE = re.compile(r'(?<![\dA-Za-z.])\d[\d,]*(?:\.\d+)?(?![\dA-Za-z.])')
+
+def norm(s):
+    """比较两段话是不是同一句：去掉空白、Markdown 强调标记和末尾标点。"""
+    s = re.sub(r'[\s`*_~]+', '', str(s))
+    return s.rstrip('。.，,；;：:')
+
+def substance(data):
+    """提炼度检查。每条都是确定性的、能指出具体该改哪个字段。"""
+    out = []
+    title = str(data['report'].get('title', ''))
+    summary = str(data['summary']).strip()
+
+    # S1 summary 必须是一句结论，不能是 Markdown 的标题行、不能就是报告标题。
+    if summary.startswith('#'):
+        out.append('summary: 是 Markdown 标题行（以 # 开头），要写一句话结论：先结果、再原因，带数字和单位')
+    elif norm(summary) == norm(title):
+        out.append('summary: 和报告标题是同一句话，没有信息；要写一句话结论而不是重复标题')
+    elif len(summary) < 12:
+        out.append(f'summary: 只有 {len(summary)} 个字，写不出「是什么 / 为什么 / 要我干嘛」')
+
+    # S2 findings 不能是套话。首页 3–5 条真发现是 30 秒判据的全部内容。
+    for i, f in enumerate(data['findings']):
+        t = str(f.get('text', ''))
+        low = norm(t).lower()
+        hit = next((b for b in BOILERPLATE if norm(b).lower() in low), None)
+        if hit:
+            out.append(f'findings[{i}]: 「{hit}」是套话不是发现；写当期真实判断（是什么变了、变了多少、所以要怎样）')
+        elif len(t.strip()) < 10:
+            out.append(f'findings[{i}]: 只有 {len(t.strip())} 个字，不构成一条发现')
+    if not data['findings']:
+        out.append('findings: 一条都没有；首页要 3–5 条当期真发现')
+
+    # S3 章节标题不能是从 H2 抄来的内部速记，也不能和报告标题/彼此重名。
+    seen = {}
+    for s in data['sections']:
+        st = str(s['title']).strip()
+        if st.startswith('#'):
+            out.append(f'sections[{s["id"]}].title: 是 Markdown 标题行，去掉 # 并写成读者看得懂的标题')
+        if norm(st) in [norm(x) for x in SHORTHAND]:
+            out.append(f'sections[{s["id"]}].title: 「{st}」是内部速记，读者看不懂它在讲什么；写成一句能读的标题')
+        if norm(st) == norm(title):
+            out.append(f'sections[{s["id"]}].title: 和报告标题同名；章节标题要说明这一节讲什么')
+        if norm(st) in seen:
+            out.append(f'sections[{s["id"]}].title: 和 sections[{seen[norm(st)]}] 同名，同一份报告里重复出现')
+        seen.setdefault(norm(st), s['id'])
+
+        # S4 章节摘要不能被它自己下面的 block 原样重说一遍。
+        # 默认「完整分析」视图里两者同屏并列，一样的话就是同一句显示两遍。
+        ss = norm(s['summary'])
+        if len(ss) >= 8:
+            for j, b in enumerate(s['blocks']):
+                if b['type'] == 'text' and norm(b['text']).startswith(ss):
+                    out.append(f'sections[{s["id"]}]: summary 和 blocks[{j}] 是同一句话，页面上会并列显示两遍；'
+                               'summary 写本节结论，block 写展开的证据')
+                    break
+
+    # S5 显示用字段里不许有 Markdown / HTML 标记：渲染后原样显示成字面量。
+    fields = [('summary', summary)] + \
+             [(f'findings[{i}].text', str(f.get('text', ''))) for i, f in enumerate(data['findings'])] + \
+             [(f'actions[{i}].{k}', str(a.get(k, ''))) for i, a in enumerate(data['actions']) for k in ('text', 'acceptance')]
+    for s in data['sections']:
+        fields.append((f'sections[{s["id"]}].title', str(s['title'])))
+        fields.append((f'sections[{s["id"]}].summary', str(s['summary'])))
+        fields += [(f'sections[{s["id"]}].blocks[{j}].text', str(b['text']))
+                   for j, b in enumerate(s['blocks']) if b['type'] == 'text']
+    for where, text in fields:
+        for marker, label in MARKUP:
+            if marker.lower() in text.lower():
+                out.append(f'{where}: 含 {label} `{marker}`，会原样显示成字面量；'
+                           'JSON 字段写纯文本，格式交给渲染器，Markdown 标记留在 Markdown 正文层')
+                break
+
+    # S6 正文里一堆数、指标卡一张没有 = 读者第一屏看不到任何数。
+    digits = len(NUM_RE.findall(data['original_markdown']))
+    if not data['metrics'] and digits >= 12:
+        out.append(f'metrics: 一张指标卡都没有，而原文里有 {digits} 个数；'
+                   '挑 3–5 个读者最该先看到的数做成指标卡（绑 datasets 的行列，见 examples/daily-queue.json）。'
+                   '空 metrics 只允许出现在正文确实没有数的文档里，没有别的豁免口')
+
+    return out
 
 def validate(data):
     def finite(x):
@@ -87,6 +185,7 @@ def validate(data):
             if b['type']=='dataset': check(b['dataset_id'] in datasets,'unknown block dataset')
             else: links(b['source_ids'],sec['id'])
     check(bool(data['coverage']),'source coverage required')
+    errors.extend(substance(data))
     return errors
 
 if __name__=='__main__':

@@ -11,30 +11,60 @@ E=lambda v:html.escape(str(v),quote=True)
 STATUS={'observed':'观测事实','supported':'证据支持','hypothesis':'待验证假设','excluded':'已排除因素','risk':'风险'}
 # Hosts a Paperclip/OpenWorld HTML preview may open as a link. Keep in sync with
 # ui/src/lib/html-preview.ts HTML_PREVIEW_LINK_HOSTS and skills/paperclip/scripts/deliver-report.mjs LINK_HOSTS.
+# In-app paths (/PEN/issues/PEN-123[#document-key], PEN-2413) are also linkable: the host opens them for the sandbox.
+# Keep in_app_path() in sync with IN_APP_PATH in html-preview.ts / deliver-report.mjs (three places).
 # Any other source URL is rendered as plain text so the report stays self-contained and passes report delivery lint.
-LINK_HOSTS=('growth.nb-internal.com',)
+# IN_APP_LINKS stays False until PEN-2413 is deployed on 3201: the live deliver-report.mjs validateVisual()
+# only accepts the two https hosts below, so emitting an in-app href today makes it reject the whole report.
+# Flip to True once `node -e "import('…/skills/paperclip/scripts/deliver-report.mjs')"` exports isInAppPath.
+IN_APP_LINKS=False
+LINK_HOSTS=('growth.nb-internal.com','static.particlenews.com')
 def linkable(url):
     p=urlsplit(url)
     return p.scheme=='https' and p.hostname in LINK_HOSTS and p.port is None and not p.username and not p.password
+IN_APP_RE=re.compile(r'/PEN/(?:issues|projects|skills)/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*(?:#[A-Za-z0-9._~-]+)?')
+def in_app_path(path):
+    return bool(IN_APP_RE.fullmatch(path)) and not any(seg in('.','..') for seg in path.split('#')[0].split('/'))
 def source_link(url):
     if not url:return ''
     if linkable(url):
         return f'<a href="{E(url)}" target="_blank" rel="noopener noreferrer">打开来源</a>'
     return f'<code class="source-url">{E(url)}</code>'
-# 「名字 (link)」规则：正文里的实体名后面跟它的链接。渲染时允许清单内的主机变成可点的
+# 「名字 (link)」规则（PEN-1889，Kai 2026-12-13）：正文里的实体名后面跟它的链接。渲染时白名单主机变成可点的
 # 「链接↗」，其它主机只显示短地址文字（预览沙箱不放行，完整地址留在 Markdown 正文）。URL 不含空格、引号、括号。
-URL_RE=re.compile(r'https?://[^\s<>"\'()（）\[\]]+')
+URL_RE=re.compile(r'https?://[^\s<>"\'()（）\[\]]+|(?<![\w/:.~-])'+IN_APP_RE.pattern)
 TRAIL='.,;:!?。，；：、'
 def linkify(escaped):
     def rep(m):
         tok=m.group(0);suffix=''
         while tok and tok[-1] in TRAIL:suffix=tok[-1]+suffix;tok=tok[:-1]
         raw=html.unescape(tok)
+        if raw.startswith('/'):
+            if IN_APP_LINKS and in_app_path(raw):return f'<a href="{tok}">{tok}</a>{suffix}'
+            return m.group(0)
         if linkable(raw):return f'<a href="{tok}" target="_blank" rel="noopener noreferrer" title="{tok}">链接↗</a>{suffix}'
         p=urlsplit(raw);short=(p.hostname or '')+(p.path if len(p.path)<=24 else p.path[:21]+'…')
         return f'<span class="source-url" title="{tok}">{E(short)}</span>{suffix}'
     return URL_RE.sub(rep,escaped)
-def L(v):return linkify(E(v))
+# 行内 Markdown 的最小子集（PEN-1889，2026-12-15）。起因：机械转译把带 `**粗体**` / 反引号的
+# Markdown 原句塞进 JSON 字段，渲染后这些标记原样显示成字面量（12-14 日报里 259 处粗体、174 对反引号）。
+# validate.py 的 S5 已经拦住 HTML 标签、表格分隔符那类渲染器救不了的标记；强调和行内代码救得了，就渲染掉。
+# 只认成对、不跨标签、内容非空的标记；在**已转义**的文本上做，所以不可能注入标签。顺序在 linkify 之前：
+# URL 里不会出现尖括号，linkify 的 URL_RE 也排除了尖括号，两者互不吞噬。
+INLINE=((re.compile(r'(?<!\*)\*\*(?!\s)([^*<>]+?)(?<!\s)\*\*(?!\*)'),r'<strong>\1</strong>'),
+        (re.compile(r'`([^`<>]+?)`'),r'<code>\1</code>'))
+def inline_md(escaped):
+    for pattern,repl in INLINE:escaped=pattern.sub(repl,escaped)
+    return escaped
+def L(v):return linkify(inline_md(E(v)))
+# 原文快照只留开头一段（PEN-1889，2026-12-15）。图解层和 Markdown 正文绑在同一个文档上，
+# 附录再内嵌一份完整原文就是同一份内容在同一页出现两遍 —— 12-14 日报里这一块 36.5KB，
+# 占整份 HTML 的 32%，是 Kai 说「内容重复」的最大一块。原文的权威副本就在下方 Markdown 正文层，
+# 这里只留可辨认的开头，用来确认图解层对应的是哪一版。
+SNAPSHOT_CHARS=2000
+def snapshot(text):
+    if len(text)<=SNAPSHOT_CHARS:return text
+    return text[:SNAPSHOT_CHARS]+f'\n\n……（原文共 {len(text)} 字，此处只留开头 {SNAPSHOT_CHARS} 字用于核对版本；完整原文见本文档下方的 Markdown 正文）'
 def fmt(v,c):
     if v is None:return '—'
     return f"{v:,.{c.get('precision',2)}f}" if c['type']=='number' else L(v)
@@ -90,7 +120,14 @@ def render(data):
     def dataset(d,core=False):
         nonlocal counter
         counter+=1;tid='table-'+str(counter)
-        table='<div class="table-wrap" id="'+tid+'"><table><caption>'+E(d['title'])+'</caption><thead><tr>'+''.join('<th scope="col" class="'+('num' if c['type']=='number' else '')+'">'+E(c['label'])+'</th>' for c in d['columns'])+'</tr></thead><tbody>'
+        # 首列固定（sticky）又很宽时会盖住后面几列（Kai 2026-12-14 在 PEN-1572）。首列宽度由 CSS 变量 --col1 定住并允许折行
+        # （表格 auto 布局会忽略单元格的 max-width，也会把富余宽度全塞给首列，所以必须定宽），表头第一格再放一个把手：
+        # 拖动或方向键改宽度，双击 / Home 复原。无 JS 时把手隐藏（.js-only），默认宽度照样生效。
+        grip='<button type="button" class="col-grip js-only" aria-label="调整首列宽度：拖动，或聚焦后按左右方向键；双击或按 Home 恢复默认"></button>'
+        head=''
+        for i,c in enumerate(d['columns']):
+            head+='<th scope="col" class="'+('num' if c['type']=='number' else '')+'">'+E(c['label'])+(grip if i==0 else '')+'</th>'
+        table='<div class="table-wrap" id="'+tid+'"><table><caption>'+E(d['title'])+'</caption><thead><tr>'+head+'</tr></thead><tbody>'
         for row in d['rows']:
             table+='<tr>'
             for c,v in zip(d['columns'],row):
@@ -136,7 +173,7 @@ def render(data):
     for s in data['sources']:
         url=source_link(s.get('url'))
         body+=f'<article id="source-{E(s["id"])}"><h3>{E(s["id"])} · {E(s["title"])}</h3><p>{E(s["locator"])} {url}</p><pre>{E(s["excerpt"])}</pre></article>'
-    body+='<details><summary>完整原始 Markdown</summary><pre>'+E(data['original_markdown'])+'</pre></details><details><summary>原文覆盖对照</summary><ul>'+''.join(f'<li>{E(c["locator"])} → {E(c["disposition"])} → {E(c["target"])}</li>' for c in data['coverage'])+'</ul></details></section>'
+    body+='<details><summary>原始 Markdown 摘要</summary><pre>'+E(snapshot(data['original_markdown']))+'</pre></details><details><summary>原文覆盖对照</summary><ul>'+''.join(f'<li>{E(c["locator"])} → {E(c["disposition"])} → {E(c["target"])}</li>' for c in data['coverage'])+'</ul></details></section>'
     if data['history']:body+='<section id="history" data-mode="analysis">'+heading('history','历史记录')+'<details><summary>查看更新历史</summary>'+''.join(f'<p>{E(h["date"])} · {E(h["text"])}</p>' for h in data['history'])+'</details></section>'
     body+='<footer class="muted">Analytics Report Design System 1.1 ·相对变化幅度不代表统计显著性。</footer>'
     values={'LANG':E(r['language']),'TITLE':E(r['title']),'CSS':(ROOT/'themes/professional.css').read_text(),'JS':(ROOT/'templates/report.js').read_text(),'BODY':body,'TOC':''.join(f'<a href="#{E(i)}">{E(t)}</a>' for i,t in toc)}
