@@ -188,6 +188,32 @@ describe("paperclip issue update helper", () => {
     expect(empty.stderr).toContain("needs a comment");
   });
 
+  it("--notify-kind adds notifyKind to the comment POST and to the PATCH body", async () => {
+    const { baseUrl, requests } = await startServer((request, _attempt, res) => {
+      const payload = JSON.parse(request.body) as { body?: string; status?: string };
+      res.writeHead(request.method === "POST" ? 201 : 200, { "content-type": "application/json" });
+      res.end(JSON.stringify(request.method === "POST" ? { id: "comment-1", body: payload.body } : { id: "issue-1", status: payload.status }));
+    });
+
+    const posted = await runHelper(baseUrl, ["--issue-id", "issue-1", "--comment-only", "--notify-kind", "routine"], { input: "No change." });
+    const patched = await runHelper(baseUrl, [...doneArgs, "--notify-kind", "result"]);
+
+    expect(posted.code).toBe(0);
+    expect(patched.code).toBe(0);
+    expect(JSON.parse(requests[0]?.body ?? "{}")).toEqual({ body: "No change.", notifyKind: "routine" });
+    expect(JSON.parse(requests[1]?.body ?? "{}")).toEqual({ status: "done", comment: "closing note", notifyKind: "result" });
+  });
+
+  it("--notify-kind rejects unknown kinds and a missing comment before sending anything", async () => {
+    const unknown = await runHelper("", ["--issue-id", "issue-1", "--comment-only", "--notify-kind", "quiet", "--comment", "x"]);
+    expect(unknown.code).toBe(1);
+    expect(unknown.stderr).toContain("must be result, progress or routine");
+
+    const noComment = await runHelper("", ["--issue-id", "issue-1", "--status", "done", "--notify-kind", "result"], { input: "" });
+    expect(noComment.code).toBe(1);
+    expect(noComment.stderr).toContain("--notify-kind needs a comment");
+  });
+
   it("keeps the repository entrypoint working outside the repository", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-helper-wrapper-"));
     cleanupFns.push(() => fs.rm(root, { recursive: true, force: true }));
