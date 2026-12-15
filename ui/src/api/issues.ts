@@ -209,6 +209,8 @@ function issueListSearchParams(filters?: IssueListFilters) {
   return params;
 }
 
+export const ISSUE_RECENT_LIMIT = 100;
+
 export const issuesApi = {
   summaries: async (companyId: string, issueIds: readonly string[], options?: RequestOptions): Promise<IssueSummary[]> => {
     if (issueIds.length > ISSUE_SUMMARIES_MAX_IDS) throw new Error("Too many issue summary IDs");
@@ -243,6 +245,10 @@ export const issuesApi = {
     const path = `/companies/${companyId}/issues${qs ? `?${qs}` : ""}`;
     return options ? api.get<Issue[]>(path, options) : api.get<Issue[]>(path);
   },
+  // Latest-N compact rows for name resolution / pickers that have no filter.
+  // Replaces the unfiltered list() (500 rows x 82 fields, ~2.4 MB) -- PEN-2072.
+  listRecent: (companyId: string, options?: RequestOptions) =>
+    issuesApi.listCompact(companyId, { limit: ISSUE_RECENT_LIMIT }, options),
   listCompact: (
     companyId: string,
     filters?: IssueListFilters,

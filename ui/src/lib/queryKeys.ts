@@ -303,6 +303,8 @@ export const queryKeys = {
     recoveryActions: (id: string, actionId: string | null, runId: string | null) =>
       ["issues", id, "recovery-actions", actionId, runId] as const,
     list: (companyId: string) => ["issues", companyId] as const,
+    // Unfiltered "latest N" lookup (PEN-2072): compact rows, capped, so it never pulls the 500-row full view.
+    recent: (companyId: string) => ["issues", companyId, "recent"] as const,
     listDescendantsOf: (companyId: string, issueId: string) =>
       ["issues", companyId, "descendants-of", issueId] as const,
     mentionPool: (companyId: string) =>

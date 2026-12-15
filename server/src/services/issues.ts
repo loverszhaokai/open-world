@@ -23,6 +23,7 @@ import { assertLegacyRunTaskOwnership } from "../legacy-run-task-ownership.js";
 import { retryIdempotentDatabaseOperation } from "../database-retry.js";
 import { externalConversationStateSql, nonIdleSlackIssueCondition, resumeSlackConversation } from "./slack-conversation-state.js";
 import { documentService } from "./documents.js";
+import { resolveChecklistAttachment } from "./issue-checklist.js";
 import { parseTaskSearch, taskSearchCtes, taskSearchScore } from "./task-search.js";
 import { createdFromIssueCondition } from "./issue-creation-origin.js";
 import { executionProjectionsForRuns } from "./execution-projection.js";
@@ -106,6 +107,7 @@ import type {
   AcceptedPlanDecomposition,
   IssueComment,
   IssueCommentAuthorType,
+  IssueCommentNotifyKind,
   IssueCommentDerivedAuthorSource,
   IssueCommentMetadata,
   IssueCommentPresentation,
@@ -3035,6 +3037,13 @@ function commentHeldByLiveRunCondition(companyId: string) {
   )`;
 }
 
+// Agents mark in-flight updates `progress` and no-change check-ins `routine`;
+// neither lights the inbox. An unset kind behaves like `result`, so comments
+// from callers that do not mark anything keep the previous behavior.
+function quietNotifyKindCondition() {
+  return sql<boolean>`COALESCE(${issueComments.notifyKind}, 'result') IN ('progress', 'routine')`;
+}
+
 function commentMentionsUserCondition(userId: string) {
   return sql<boolean>`POSITION(${`](user://${userId})`} IN ${issueComments.body}) > 0`;
 }
@@ -3131,6 +3140,8 @@ function explicitlyMarkedUnreadCondition(companyId: string, userId: string) {
  * - comments from others light the task; agent comments posted since a live
  *   run on the task started wait for it to end, human comments and @mentions
  *   of you light immediately; fast-response receipts never light;
+ * - agent comments marked `progress` or `routine` never light (③); unmarked
+ *   and `result` comments light as above;
  * - system notices never light (②④);
  * - entering in_review lights only when the review waits on you (①);
  * - a task you created lights once per real completion by someone else (⑤);
@@ -3162,7 +3173,10 @@ function unreadForUserCondition(companyId: string, userId: string) {
           AND (
             ${otherHumanCommentCondition(userId)}
             OR ${commentMentionsUserCondition(userId)}
-            OR NOT ${commentHeldByLiveRunCondition(companyId)}
+            OR (
+              NOT ${commentHeldByLiveRunCondition(companyId)}
+              AND NOT ${quietNotifyKindCondition()}
+            )
           )
       )
       OR (
@@ -11199,7 +11213,23 @@ export function issueService(db: Db) {
             : values.parentId ? `issue:${values.parentId}` : undefined);
         }
         if (values.monitorNextCheckAt) await notifyDeliveryWork(tx, DELIVERY_QUEUES.issueMonitors);
+        // PEN-2334: default acceptance checklist (PEN-227 plan B). Read on `db`, not `tx`, so a failed read cannot abort the create.
+        const checklistAttachment = await resolveChecklistAttachment(db, companyId, { title: values.title, description: values.description });
+        if (checklistAttachment) values.description = checklistAttachment.description;
         const [issue] = await tx.insert(issues).values(values).returning();
+        if (checklistAttachment) {
+          await logActivity(tx as unknown as Db, {
+            companyId,
+            actorType: issueData.createdByAgentId ? "agent" : issueData.createdByUserId ? "user" : "system",
+            actorId: issueData.createdByAgentId ?? issueData.createdByUserId ?? "issue_service",
+            agentId: issueData.createdByAgentId ?? null,
+            runId: actorRunId ?? null,
+            action: "checklist_attached",
+            entityType: "issue",
+            entityId: issue.id,
+            details: { identifier: issue.identifier, checklist: checklistAttachment.kind, trigger: checklistAttachment.trigger, version: "v1", parentId: issue.parentId ?? null },
+          });
+        }
         await attachOwnedDraftImages(tx, issue, issue.description, { userId: issueData.createdByUserId, agentId: issueData.createdByAgentId });
         if (issue.visibility === "private" && !inheritedPrivateSubtree && issueData.createdByAgentId) {
           await tx.insert(issueAccessGrants).values({
@@ -13326,6 +13356,8 @@ export function issueService(db: Db) {
         authorType?: IssueCommentAuthorType | null;
         presentation?: IssueCommentPresentation | null;
         metadata?: IssueCommentMetadata | null;
+        /** Agent-declared notify intent; only agent comments honor it for unread. */
+        notifyKind?: IssueCommentNotifyKind | null;
         attachmentIds?: string[];
         authorizationReason?: string | null;
         /** Server-only final assistant response, never a tool/progress comment. */
@@ -13623,6 +13655,7 @@ export function issueService(db: Db) {
           clientRequestId: options?.clientRequestId ?? null,
           presentation,
           metadata,
+          notifyKind: options?.notifyKind ?? null,
           sourceTrust: options?.sourceTrust ?? null,
           createdAt: validCreatedAt ?? currentInsertTimestamp!,
           ...(currentInsertTimestamp

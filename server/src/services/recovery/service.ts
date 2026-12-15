@@ -3,6 +3,15 @@ import { isAgentAwaitingSetup } from "../../modules/agent-lifecycle/index.js";
 import { onboardingFirstTaskAwaitingUserSql } from "./onboarding-first-task-wait.js";
 import { isAiAuthenticationBlocked } from "../ai-auth-failure.js";
 import { RESTRICTED_WORKSPACE_SOURCE_REASON } from "../workspace-source-restriction.js";
+import {
+  AUTOMATIC_FRESH_WORKSPACE_RETRY_CONTEXT_KEY,
+  AUTOMATIC_FRESH_WORKSPACE_RETRY_SOURCE,
+  automaticFreshWorkspaceRetryContext,
+  describeAutomaticFreshWorkspaceRetry,
+  readAutomaticFreshWorkspaceRetry,
+  readExecutionWorkspaceReuseFailure,
+  type ExecutionWorkspaceReuseFailureEvidence,
+} from "../execution-workspace-reuse-recovery.js";
 import { hasCommittedNativePlanWait } from "../native-runtime/native-plan-wait.js";
 import { isNativeWorkspaceExportRepairCause } from "@paperclipai/shared";
 import { settleSlackConversation } from "../slack-conversation-lifecycle.js";
@@ -308,6 +317,18 @@ function compactRecoveryPresentation(title: string): IssueCommentPresentation {
     detailsDefaultOpen: false,
     density: "compact",
   };
+}
+
+function automaticFreshWorkspaceEscalationBody(
+  failure: ExecutionWorkspaceReuseFailureEvidence,
+) {
+  const workspace = failure.executionWorkspaceId ?? "unknown workspace";
+  const cause = failure.cause ? ` because ${failure.cause}` : "";
+  return (
+    "Paperclip could not restore this issue's bound `reuse_existing` execution workspace " +
+    `\`${workspace}\`${cause}, and its one automatic fresh-workspace retry did not produce a live run either. ` +
+    "Moving it to `blocked`: repair or unarchive that workspace, or clear the issue's workspace binding, then retry."
+  );
 }
 
 function recoveryCauseTitle(cause: StrandedRecoveryCause) {
@@ -2207,6 +2228,197 @@ export function recoveryService(
     }
 
     return queued;
+  }
+
+  /** One automatic fresh-workspace attempt per issue, reset by a successful
+   * run. The wake receipt is the durable record, so a replayed sweep — or a
+   * restart between the enqueue and its run — cannot admit a second one. */
+  async function hasAutomaticFreshWorkspaceAttempt(
+    companyId: string,
+    issueId: string,
+    agentId: string,
+  ) {
+    const [attempt] = await db
+      .select({ requestedAt: agentWakeupRequests.requestedAt })
+      .from(agentWakeupRequests)
+      .where(
+        and(
+          eq(agentWakeupRequests.companyId, companyId),
+          eq(agentWakeupRequests.agentId, agentId),
+          sql`${agentWakeupRequests.payload} ->> 'issueId' = ${issueId}`,
+          sql`${agentWakeupRequests.payload} -> ${AUTOMATIC_FRESH_WORKSPACE_RETRY_CONTEXT_KEY}::text ->> 'sourceRunId' is not null`,
+        ),
+      )
+      .orderBy(desc(agentWakeupRequests.requestedAt))
+      .limit(1);
+    if (!attempt) return false;
+    return !(await hasSuccessfulIssueRunSince(
+      companyId,
+      issueId,
+      agentId,
+      attempt.requestedAt,
+    ));
+  }
+
+  /** Queues the same fresh-workspace replacement a person gets from Retry.
+   * Preparation still verifies the source run's persisted reuse failure
+   * before it may abandon the issue's workspace binding for one run. */
+  async function enqueueAutomaticFreshWorkspaceRetry(input: {
+    issue: typeof issues.$inferSelect;
+    agentId: string;
+    sourceRunId: string;
+    failure: ExecutionWorkspaceReuseFailureEvidence;
+  }) {
+    const queued = await enqueueStrandedIssueRecovery({
+      issueId: input.issue.id,
+      agentId: input.agentId,
+      reason: "issue_continuation_needed",
+      retryReason: "issue_continuation_needed",
+      source: AUTOMATIC_FRESH_WORKSPACE_RETRY_SOURCE,
+      // The source run is referenced through the fresh-workspace receipt, not
+      // `retryOfRunId`: its bounded transient budget would re-run the same
+      // unrestorable binding instead of replacing the workspace.
+      retryOfRunId: null,
+      extraContext: {
+        ...automaticFreshWorkspaceRetryContext({
+          sourceRunId: input.sourceRunId,
+          failure: input.failure,
+        }),
+        previousRunId: input.sourceRunId,
+        // The prior session was bound to the workspace that is now gone.
+        forceFreshSession: true,
+      },
+    });
+    if (!queued) return null;
+    await db
+      .update(heartbeatRuns)
+      .set({ retryOfRunId: input.sourceRunId, updatedAt: new Date() })
+      .where(eq(heartbeatRuns.id, queued.id));
+    await logActivity(db, {
+      companyId: input.issue.companyId,
+      actorType: "system",
+      actorId: "task-recovery",
+      agentId: input.agentId,
+      runId: queued.id,
+      action: "issue.fresh_workspace_retry_requested",
+      entityType: "issue",
+      entityId: input.issue.id,
+      details: {
+        identifier: input.issue.identifier,
+        source: AUTOMATIC_FRESH_WORKSPACE_RETRY_SOURCE,
+        sourceRunId: input.sourceRunId,
+        previousExecutionWorkspaceId: input.failure.executionWorkspaceId,
+        failureReason: input.failure.reason,
+        failureCause: input.failure.cause,
+        note: "Automatically retrying in a fresh execution workspace (自动换新工作区重试).",
+      },
+    });
+    return queued;
+  }
+
+  /** Decides the single automatic fresh-workspace replacement for a terminal
+   * run that could not restore the issue's bound `reuse_existing` execution
+   * workspace.
+   *
+   * Both entry points route through this: the stranded sweep below, and the
+   * immediate release-time escalation in `heartbeat.ts`. The release path
+   * matters most — it runs within a few hundred milliseconds of the failing
+   * run and parks the issue in `blocked`, after which the sweep can no longer
+   * see it at all (it only scans `todo` / `in_progress` / `in_review`). Before
+   * this, the automatic attempt therefore never fired for a real failure.
+   *
+   * `not_applicable` means this is not a reuse failure and the caller keeps
+   * its existing behavior; `skip` means the attempt cannot be admitted right
+   * now (another wake owns the issue, the budget blocks it, or the agent is
+   * not invokable) and the caller also keeps its existing behavior. */
+  async function decideAutomaticFreshWorkspaceRetry(input: {
+    issue: typeof issues.$inferSelect;
+    agentId: string;
+    latestRun: LatestIssueRun;
+  }): Promise<
+    | { kind: "not_applicable" }
+    | { kind: "skip" }
+    | { kind: "queued" }
+    | {
+        kind: "escalate";
+        failure: ExecutionWorkspaceReuseFailureEvidence;
+        notice: StrandedRecoveryNoticeSeed;
+      }
+  > {
+    const { issue, agentId, latestRun } = input;
+    const failure =
+      issue.status !== "in_review" &&
+      latestRun?.agentId === agentId &&
+      isUnsuccessfulTerminalIssueRun(latestRun)
+        ? readExecutionWorkspaceReuseFailure(latestRun)
+        : null;
+    if (!latestRun || !failure) return { kind: "not_applicable" };
+
+    if (await hasQueuedIssueWake(issue.companyId, issue.id, agentId)) {
+      return { kind: "skip" };
+    }
+    if (await isInvocationBudgetBlocked(issue, agentId)) {
+      return { kind: "skip" };
+    }
+    // Parity with the sweep, which only reaches its reuse branch for an
+    // invokable assignee. Queueing a replacement run for an agent that cannot
+    // be invoked would leave the issue `in_progress` with nothing to run it.
+    const agent = await getAgent(agentId);
+    if (
+      !agent ||
+      agent.companyId !== issue.companyId ||
+      isAgentAwaitingSetup(agent) ||
+      !(await isAgentInvokable(agent))
+    ) {
+      return { kind: "skip" };
+    }
+
+    if (
+      !(await hasAutomaticFreshWorkspaceAttempt(
+        issue.companyId,
+        issue.id,
+        agentId,
+      ))
+    ) {
+      const queued = await enqueueAutomaticFreshWorkspaceRetry({
+        issue,
+        agentId,
+        sourceRunId: latestRun.id,
+        failure,
+      });
+      return queued ? { kind: "queued" } : { kind: "skip" };
+    }
+
+    // The automatic attempt is spent: either it never reached dispatch or it
+    // hit the same unrestorable binding again. The caller parks the issue with
+    // the original workspace id and failure reason on the thread.
+    return {
+      kind: "escalate",
+      failure,
+      notice: {
+        body: automaticFreshWorkspaceEscalationBody(failure),
+        title: "Execution workspace could not be restored",
+        tone: "danger",
+      },
+    };
+  }
+
+  /** Release-time entry point for {@link decideAutomaticFreshWorkspaceRetry}:
+   * the escalation adapter holds the full issue and run rows but not the
+   * sweep's resolved recovery agent, so the assignee is resolved here. The
+   * reuse branch never applies to `in_review`, where the owner is the review
+   * participant rather than the assignee. */
+  async function admitAutomaticFreshWorkspaceRetry(input: {
+    issue: typeof issues.$inferSelect;
+    latestRun: LatestIssueRun;
+  }) {
+    const agentId = input.issue.assigneeAgentId;
+    if (!agentId) return { kind: "not_applicable" as const };
+    return decideAutomaticFreshWorkspaceRetry({
+      issue: input.issue,
+      agentId,
+      latestRun: input.latestRun,
+    });
   }
 
   async function enqueueInitialAssignedTodoDispatch(
@@ -4243,7 +4455,13 @@ export function recoveryService(
           input.successfulRunHandoffEvidence.missingDisposition,
       });
     }
-    const escalationNotice = buildStrandedRecoveryEscalationNotice({
+    // A failed automatic fresh-workspace attempt is the reason this issue has
+    // no workspace to continue in. Name the workspace it replaced and why,
+    // whatever terminal failure the replacement itself reported.
+    const freshWorkspaceAttempt = readAutomaticFreshWorkspaceRetry(
+      input.latestRun?.contextSnapshot,
+    );
+    const baseEscalationNotice = buildStrandedRecoveryEscalationNotice({
       seed: input.notice,
       fallbackBody: input.comment,
       recoveryCause,
@@ -4264,6 +4482,43 @@ export function recoveryService(
           }
         : null,
     });
+    const escalationNotice = freshWorkspaceAttempt
+      ? {
+          ...baseEscalationNotice,
+          body: `${baseEscalationNotice.body}\n\n${describeAutomaticFreshWorkspaceRetry(freshWorkspaceAttempt)}`,
+          metadata: {
+            ...baseEscalationNotice.metadata,
+            sections: [
+              ...baseEscalationNotice.metadata.sections,
+              {
+                title: "Execution workspace",
+                rows: [
+                  {
+                    type: "key_value" as const,
+                    label: "Unrestorable workspace",
+                    value:
+                      freshWorkspaceAttempt.executionWorkspaceId ??
+                      "unknown workspace",
+                  },
+                  {
+                    type: "key_value" as const,
+                    label: "Reuse failure",
+                    value:
+                      freshWorkspaceAttempt.failureCause ??
+                      freshWorkspaceAttempt.failureReason,
+                  },
+                  {
+                    type: "run_link" as const,
+                    label: "Reuse failure run",
+                    runId: freshWorkspaceAttempt.sourceRunId,
+                    title: "failed",
+                  },
+                ],
+              },
+            ],
+          },
+        }
+      : baseEscalationNotice;
 
     const shouldPostEscalationComment =
       recoveryAction.attemptCount === 1 ||
@@ -4358,6 +4613,9 @@ export function recoveryService(
                   ? "recovery.reconcile_execution_review_participant"
                   : "recovery.reconcile_stranded_assigned_issue",
         recoveryCause: input.recoveryCause ?? "stranded_assigned_issue",
+        ...(freshWorkspaceAttempt
+          ? { automaticFreshWorkspaceAttempt: freshWorkspaceAttempt }
+          : {}),
         latestRunId: input.latestRun?.id ?? null,
         latestRunStatus: input.latestRun?.status ?? null,
         latestRunErrorCode: input.latestRun?.errorCode ?? null,
@@ -4657,6 +4915,7 @@ export function recoveryService(
       successfulRunHandoffEscalated: 0,
       successfulRunHandoffRetried: 0,
       reviewParticipantRequeued: 0,
+      freshWorkspaceRetried: 0,
       escalated: 0,
       waitingOnReviewResolved: 0,
       providerQuotaMonitored: 0,
@@ -5099,6 +5358,41 @@ export function recoveryService(
           }
           continue;
         }
+      }
+
+      // A bound `reuse_existing` execution workspace that cannot be restored
+      // fails every attempt the same way, so no retry of the same binding can
+      // help. Admit one fresh-workspace attempt — the same replacement a
+      // person gets from Retry — before the issue is parked in `blocked`.
+      const executionWorkspaceReuseDecision =
+        await decideAutomaticFreshWorkspaceRetry({
+          issue,
+          agentId,
+          latestRun,
+        });
+      if (latestRun && executionWorkspaceReuseDecision.kind !== "not_applicable") {
+        if (executionWorkspaceReuseDecision.kind === "queued") {
+          result.freshWorkspaceRetried += 1;
+          result.issueIds.push(issue.id);
+          continue;
+        }
+        if (executionWorkspaceReuseDecision.kind === "skip") {
+          result.skipped += 1;
+          continue;
+        }
+        const updated = await escalateStrandedAssignedIssue({
+          issue,
+          previousStatus: issue.status as StrandedPreviousStatus,
+          latestRun,
+          notice: executionWorkspaceReuseDecision.notice,
+        });
+        if (updated) {
+          result.escalated += 1;
+          result.issueIds.push(issue.id);
+        } else {
+          result.skipped += 1;
+        }
+        continue;
       }
 
       const acceptedContinuationInteraction =
@@ -6671,6 +6965,7 @@ export function recoveryService(
     buildRunOutputSilence,
     escalateStrandedRecoveryIssueInPlace,
     escalateStrandedAssignedIssue,
+    admitAutomaticFreshWorkspaceRetry,
     recordWatchdogDecision,
     scanSilentActiveRuns,
     reconcileStrandedAssignedIssues,

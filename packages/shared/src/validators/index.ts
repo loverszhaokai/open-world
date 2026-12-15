@@ -453,6 +453,7 @@ export {
   checkoutIssueSchema,
   mergeIssueIntoSchema,
   issueCommentAuthorTypeSchema,
+  issueCommentNotifyKindSchema,
   issueCommentPresentationSchema,
   issueCommentMetadataRowSchema,
   issueCommentMetadataSectionSchema,

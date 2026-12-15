@@ -42,6 +42,7 @@ import { deliverReconciledExecutions } from "../services/execution-recovery-reso
 import { workspaceOperationService, isNativeWorkspaceFinalizationOperationActive } from "../services/workspace-operations.js";
 import { issueRecoveryActionService } from "../services/issue-recovery-actions.js";
 import { recoveryService } from "../services/recovery/service.js";
+import { readFreshWorkspaceReadiness } from "../services/fresh-workspace-continuation.js";
 import { issueService } from "../services/issues.js";
 import { caseHandoffService } from "../services/case-handoffs.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
@@ -1145,6 +1146,281 @@ describeEmbeddedPostgres("issue recovery actions", () => {
     const secondResult = await recovery.reconcileStrandedAssignedIssues();
     expect(secondResult).toMatchObject({ providerQuotaMonitored: 0, skipped: 1 });
     expect(await db.select().from(issueRecoveryActions)).toHaveLength(0);
+  });
+
+  async function seedExecutionWorkspaceReuseFailure(cause: string | null = null) {
+    const fixture = await seedCompany();
+    const runId = randomUUID();
+    const executionWorkspaceId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId: fixture.companyId,
+      agentId: fixture.coderId,
+      invocationSource: "manual",
+      status: "failed",
+      error:
+        `Issue ${fixture.prefix}-1 requested inherited execution workspace reuse for ${executionWorkspaceId}, ` +
+        "but the workspace could not be restored.",
+      errorCode: "setup_failed",
+      resultJson: {
+        executionRecovery: { kind: "bootstrap", providerWorkStarted: false },
+        executionWorkspaceReuse: {
+          reason: "inherited_workspace_reuse_unavailable",
+          executionWorkspaceId,
+          cause,
+        },
+      },
+      startedAt: new Date("2026-12-14T21:10:00.000Z"),
+      finishedAt: new Date("2026-12-14T21:10:08.000Z"),
+      contextSnapshot: { issueId: fixture.sourceIssueId },
+    });
+    return { ...fixture, runId, executionWorkspaceId };
+  }
+
+  // Stands in for the wake queue: materializes the run and the receipt that
+  // fresh-workspace preparation later verifies.
+  function dispatchingEnqueueWakeup(companyId: string) {
+    const runIds: string[] = [];
+    const enqueueWakeup = vi.fn(async (agentId: string, opts: any) => {
+      const runId = randomUUID();
+      const wakeId = randomUUID();
+      await db.insert(agentWakeupRequests).values({
+        id: wakeId,
+        companyId,
+        agentId,
+        source: opts?.source ?? "automation",
+        triggerDetail: opts?.triggerDetail ?? null,
+        reason: opts?.reason ?? null,
+        payload: opts?.payload,
+        status: "claimed",
+        requestedByActorType: opts?.requestedByActorType ?? "system",
+        requestedByActorId: opts?.requestedByActorId ?? null,
+      });
+      await db.insert(heartbeatRuns).values({
+        id: runId,
+        companyId,
+        agentId,
+        invocationSource: "manual",
+        status: "queued",
+        wakeupRequestId: wakeId,
+        contextSnapshot: opts?.contextSnapshot,
+      });
+      await db
+        .update(agentWakeupRequests)
+        .set({ runId })
+        .where(eq(agentWakeupRequests.id, wakeId));
+      runIds.push(runId);
+      const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+      return run!;
+    });
+    return { enqueueWakeup, runIds };
+  }
+
+  it("retries an unrestorable reuse workspace in a fresh workspace instead of blocking the issue", async () => {
+    const fixture = await seedExecutionWorkspaceReuseFailure();
+    const { enqueueWakeup, runIds } = dispatchingEnqueueWakeup(fixture.companyId);
+    const recovery = recoveryService(db, { enqueueWakeup });
+
+    const result = await recovery.reconcileStrandedAssignedIssues();
+
+    expect(result).toMatchObject({ freshWorkspaceRetried: 1, escalated: 0 });
+    const [issue] = await db.select().from(issues).where(eq(issues.id, fixture.sourceIssueId));
+    expect(issue).toMatchObject({ status: "in_progress", assigneeAgentId: fixture.coderId });
+    expect(await db.select().from(issueRecoveryActions)).toHaveLength(0);
+    expect(runIds).toHaveLength(1);
+
+    const [retryRun] = await db
+      .select()
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.id, runIds[0]!));
+    expect(retryRun?.retryOfRunId).toBe(fixture.runId);
+    expect(await readFreshWorkspaceReadiness(db, retryRun!)).toMatchObject({
+      mode: "fresh_isolated_workspace",
+      sourceRunId: fixture.runId,
+      retainedSourceIds: [],
+    });
+
+    const activity = await db
+      .select()
+      .from(activityLog)
+      .where(eq(activityLog.entityId, fixture.sourceIssueId));
+    const requested = activity.find(
+      (row) => row.action === "issue.fresh_workspace_retry_requested",
+    );
+    expect(requested?.details).toMatchObject({
+      source: "issue.execution_workspace_reuse_recovery",
+      sourceRunId: fixture.runId,
+      previousExecutionWorkspaceId: fixture.executionWorkspaceId,
+      failureReason: "inherited_workspace_reuse_unavailable",
+    });
+    const selected = activity.find(
+      (row) => row.action === "issue.fresh_workspace_selected",
+    );
+    expect(selected?.details).toMatchObject({
+      mode: "fresh_isolated_workspace",
+      automatic: true,
+      trigger: "execution_workspace_reuse_failed",
+      previousExecutionWorkspaceId: fixture.executionWorkspaceId,
+    });
+    // Preparation can run twice for one run; the audit trail stays single.
+    await readFreshWorkspaceReadiness(db, retryRun!);
+    const afterSecondRead = await db
+      .select()
+      .from(activityLog)
+      .where(
+        and(
+          eq(activityLog.entityId, fixture.sourceIssueId),
+          eq(activityLog.action, "issue.fresh_workspace_selected"),
+        ),
+      );
+    expect(afterSecondRead).toHaveLength(1);
+  });
+
+  // The release path (heartbeat.ts's escalation adapter) asks the same
+  // decision directly, because it parks the issue in `blocked` long before the
+  // sweep can see it. These cover the two answers that must keep the caller's
+  // existing escalation rather than silently leaving the issue `in_progress`.
+  it("admits the release-time fresh-workspace retry only for a reuse failure", async () => {
+    const fixture = await seedExecutionWorkspaceReuseFailure();
+    const { enqueueWakeup } = dispatchingEnqueueWakeup(fixture.companyId);
+    const recovery = recoveryService(db, { enqueueWakeup });
+    const [latestRun] = await db
+      .select()
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.id, fixture.runId));
+
+    expect(
+      await recovery.admitAutomaticFreshWorkspaceRetry({
+        issue: fixture.sourceIssue,
+        latestRun: latestRun!,
+      }),
+    ).toMatchObject({ kind: "queued" });
+
+    // Spent budget: the caller still escalates, but with the workspace named.
+    const spent = await recovery.admitAutomaticFreshWorkspaceRetry({
+      issue: fixture.sourceIssue,
+      latestRun: latestRun!,
+    });
+    expect(spent.kind).toBe("escalate");
+    expect(spent.kind === "escalate" && spent.notice.body).toContain(
+      fixture.executionWorkspaceId,
+    );
+    expect(enqueueWakeup).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the release-time escalation alone for an unrelated setup failure or a non-invokable assignee", async () => {
+    const unrelated = await seedCompany();
+    const unrelatedRunId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: unrelatedRunId,
+      companyId: unrelated.companyId,
+      agentId: unrelated.coderId,
+      invocationSource: "manual",
+      status: "failed",
+      error: "Unknown setup failure",
+      errorCode: "setup_failed",
+      resultJson: { executionRecovery: { kind: "bootstrap", providerWorkStarted: false } },
+      startedAt: new Date("2026-12-14T21:10:00.000Z"),
+      finishedAt: new Date("2026-12-14T21:10:08.000Z"),
+      contextSnapshot: { issueId: unrelated.sourceIssueId },
+    });
+    const enqueueWakeup = vi.fn(async () => null);
+    const [unrelatedRun] = await db
+      .select()
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.id, unrelatedRunId));
+    expect(
+      await recoveryService(db, { enqueueWakeup }).admitAutomaticFreshWorkspaceRetry({
+        issue: unrelated.sourceIssue,
+        latestRun: unrelatedRun!,
+      }),
+    ).toMatchObject({ kind: "not_applicable" });
+
+    const paused = await seedExecutionWorkspaceReuseFailure();
+    await db
+      .update(agents)
+      .set({ status: "paused" })
+      .where(eq(agents.id, paused.coderId));
+    const [pausedRun] = await db
+      .select()
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.id, paused.runId));
+    expect(
+      await recoveryService(db, { enqueueWakeup }).admitAutomaticFreshWorkspaceRetry({
+        issue: paused.sourceIssue,
+        latestRun: pausedRun!,
+      }),
+    ).toMatchObject({ kind: "skip" });
+    expect(enqueueWakeup).not.toHaveBeenCalled();
+  });
+
+  it("blocks with the unrestorable workspace named after the automatic fresh-workspace retry also fails", async () => {
+    const fixture = await seedExecutionWorkspaceReuseFailure(
+      "the saved workspace commit is missing",
+    );
+    const { enqueueWakeup, runIds } = dispatchingEnqueueWakeup(fixture.companyId);
+    const recovery = recoveryService(db, { enqueueWakeup });
+    expect(await recovery.reconcileStrandedAssignedIssues()).toMatchObject({
+      freshWorkspaceRetried: 1,
+    });
+
+    await db
+      .update(heartbeatRuns)
+      .set({
+        status: "failed",
+        errorCode: "setup_failed",
+        error: "The fresh workspace could not be prepared either",
+        resultJson: {
+          executionRecovery: { kind: "bootstrap", providerWorkStarted: false },
+        },
+        startedAt: new Date("2026-12-14T21:12:00.000Z"),
+        finishedAt: new Date("2026-12-14T21:12:30.000Z"),
+      })
+      .where(eq(heartbeatRuns.id, runIds[0]!));
+
+    const result = await recovery.reconcileStrandedAssignedIssues();
+
+    expect(result).toMatchObject({ escalated: 1, freshWorkspaceRetried: 0 });
+    expect(enqueueWakeup).toHaveBeenCalledTimes(1);
+    const [issue] = await db.select().from(issues).where(eq(issues.id, fixture.sourceIssueId));
+    expect(issue).toMatchObject({ status: "blocked", assigneeAgentId: fixture.coderId });
+    const comments = await db
+      .select()
+      .from(issueComments)
+      .where(eq(issueComments.issueId, fixture.sourceIssueId));
+    const escalation = comments.find((comment) =>
+      (comment.body ?? "").includes(fixture.executionWorkspaceId),
+    );
+    expect(escalation?.body).toContain("fresh execution workspace");
+    expect(escalation?.body).toContain("the saved workspace commit is missing");
+  });
+
+  it("leaves an unrelated setup failure on its existing blocked path", async () => {
+    const fixture = await seedCompany();
+    await db.insert(heartbeatRuns).values({
+      id: randomUUID(),
+      companyId: fixture.companyId,
+      agentId: fixture.coderId,
+      invocationSource: "manual",
+      status: "failed",
+      error: "Unknown setup failure",
+      errorCode: "setup_failed",
+      resultJson: {
+        executionRecovery: { kind: "bootstrap", providerWorkStarted: false },
+      },
+      startedAt: new Date("2026-12-14T21:10:00.000Z"),
+      finishedAt: new Date("2026-12-14T21:10:08.000Z"),
+      contextSnapshot: { issueId: fixture.sourceIssueId },
+    });
+    const { enqueueWakeup } = dispatchingEnqueueWakeup(fixture.companyId);
+    const recovery = recoveryService(db, { enqueueWakeup });
+
+    const result = await recovery.reconcileStrandedAssignedIssues();
+
+    expect(result).toMatchObject({ escalated: 1, freshWorkspaceRetried: 0 });
+    expect(enqueueWakeup).not.toHaveBeenCalled();
+    const [issue] = await db.select().from(issues).where(eq(issues.id, fixture.sourceIssueId));
+    expect(issue?.status).toBe("blocked");
   });
 
   it("schedules another provider-quota monitor after a prior quota monitor fired", async () => {

@@ -1202,6 +1202,30 @@ export function heartbeatService(
       escalateStrandedAssignedIssue: async (input) => {
         const rows = await loadStrandedEscalationRows(input);
         if (!rows) return;
+        // A bound `reuse_existing` execution workspace that cannot be restored
+        // reaches the generic "no live execution path" arm here, a few hundred
+        // milliseconds after the failing run — before the stranded sweep can
+        // offer its automatic fresh-workspace attempt, and the `blocked` status
+        // this would write then hides the issue from that sweep for good. So
+        // the same single attempt is admitted here, on the path real reuse
+        // failures actually take. `skip` and `not_applicable` keep the existing
+        // escalation; only a queued replacement run suppresses it.
+        if (input.noticeKind === "immediate_execution_path") {
+          const freshWorkspace = await recovery.admitAutomaticFreshWorkspaceRetry({
+            issue: rows.issueRow,
+            latestRun: rows.runRow,
+          });
+          if (freshWorkspace.kind === "queued") return;
+          if (freshWorkspace.kind === "escalate") {
+            await recovery.escalateStrandedAssignedIssue({
+              issue: rows.issueRow,
+              previousStatus: input.previousStatus,
+              latestRun: rows.runRow,
+              notice: freshWorkspace.notice,
+            });
+            return;
+          }
+        }
         const { notice, recoveryCause } = buildStrandedRecoveryNoticeForKind(input.noticeKind, {
           issueStatus: input.issue.status === "todo" ? "todo" : "in_progress",
           runRow: rows.runRow,

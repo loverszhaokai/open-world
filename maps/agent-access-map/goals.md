@@ -25,8 +25,9 @@ API: `present` — representative operation IDs:
 
 Agent access: `available` — REST / native call_api / CLI goal / MCP read helpers.
 
-Policy: Same-company access; related project/task assignments have their own resource
-permissions.
+Policy: Same-company access. Goal status, owner changes and deletion are limited to
+the board, the current owner and the owner's active chain of command; ownerless goals
+are board-only.
 
 Evidence: `source-only` — [implementation](../../server/src/routes/goals.ts#L14) at the
 reviewed commit above.

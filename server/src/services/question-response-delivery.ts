@@ -509,6 +509,7 @@ export function questionResponseDeliveryService(
     targetTurnId?: string | null;
     adapter: string;
     errorCode?: string | null;
+    wakeTarget?: { agentId: string; fallbackReason: string | null } | null;
   }): Promise<QuestionResponseDeliveryOutcome> {
     const at = now();
     const updated = await db.transaction(async (tx) => {
@@ -560,6 +561,12 @@ export function questionResponseDeliveryService(
           deliveryMode: input.mode,
           adapter: input.adapter,
           errorCode: input.errorCode ?? null,
+          ...(input.wakeTarget
+            ? {
+                wakeTargetAgentId: input.wakeTarget.agentId,
+                wakeTargetFallbackReason: input.wakeTarget.fallbackReason,
+              }
+            : {}),
         },
       });
       return row;
@@ -844,9 +851,23 @@ export function questionResponseDeliveryService(
           .then((rows) => rows[0] ?? null),
       ]);
     const adapter = agent?.adapterType ?? "unknown";
+    // PEN-2457 D1: an issue parked on a user (assigneeAgentId null) still has an
+    // agent that asked the question. Fall back to the card creator, then the
+    // source run's agent. An issue owned by another agent keeps waking that agent.
+    const wakeTargetFallbackAgentId = issue?.assigneeAgentId
+      ? null
+      : (interaction.createdByAgentId ?? sourceRun?.agentId ?? null);
+    const wakeTargetFallback = wakeTargetFallbackAgentId
+      ? {
+          reason: interaction.createdByAgentId
+            ? "interaction_creator_fallback"
+            : "source_run_agent_fallback",
+          agentId: wakeTargetFallbackAgentId,
+        }
+      : null;
     if (
       !issue ||
-      !issue.assigneeAgentId ||
+      (!issue.assigneeAgentId && !wakeTargetFallback) ||
       issue.status === "done" ||
       issue.status === "cancelled"
     ) {
@@ -862,7 +883,8 @@ export function questionResponseDeliveryService(
           : "question_response_target_unavailable",
       });
     }
-    const assigneeAgentId = issue.assigneeAgentId;
+    const assigneeAgentId = (issue.assigneeAgentId ??
+      wakeTargetFallback?.agentId) as string;
     const inferredSourceCommentId =
       sourceRun && issueIdFromRun(sourceRun) === interaction.issueId
         ? sourceCommentIdFromRun(sourceRun)
@@ -1180,7 +1202,51 @@ export function questionResponseDeliveryService(
     // agent_wakeup_requests makes the wake transaction itself idempotent, so a
     // reclaimed stale worker cannot create a second continuation run.
     const wakeIdempotencyKey = `question-response:${interaction.id}`;
+    const wakeTarget = {
+      agentId: assigneeAgentId,
+      fallbackReason: wakeTargetFallback?.reason ?? null,
+    };
     try {
+      if (wakeTargetFallback) {
+        // PEN-2457 D3: hand the issue back to the agent being woken. Status is
+        // left alone; checkout already accepts in_review.
+        const reassigned = await db
+          .update(issues)
+          .set({
+            assigneeAgentId,
+            assigneeUserId: null,
+            updatedAt: now(),
+          })
+          .where(
+            and(
+              eq(issues.id, issue.id),
+              eq(issues.companyId, interaction.companyId),
+              isNull(issues.assigneeAgentId),
+            ),
+          )
+          .returning({ id: issues.id })
+          .then((rows) => rows.length > 0);
+        if (reassigned) {
+          await logActivity(db, {
+            companyId: interaction.companyId,
+            actorType: "system",
+            actorId: "question-response-delivery",
+            agentId: null,
+            runId: null,
+            action: "issue.updated",
+            entityType: "issue",
+            entityId: issue.id,
+            details: {
+              source: "question_response_wake_fallback",
+              interactionId: interaction.id,
+              fallbackReason: wakeTargetFallback.reason,
+              assigneeAgentId,
+              previousAssigneeUserId: issue.assigneeUserId ?? null,
+              status: issue.status,
+            },
+          });
+        }
+      }
       const existingWake = await findDurableWakeRequest({
         companyId: interaction.companyId,
         idempotencyKey: wakeIdempotencyKey,
@@ -1266,6 +1332,7 @@ export function questionResponseDeliveryService(
         targetRunId: targetRun?.id ?? null,
         adapter: targetRun?.driverKind ?? adapter,
         errorCode: steeringErrorCode,
+        wakeTarget,
       });
     } catch (error) {
       if (error instanceof DeliveryClaimUnavailableError)
@@ -1297,6 +1364,7 @@ export function questionResponseDeliveryService(
             targetRunId: targetRun?.id ?? null,
             adapter: targetRun?.driverKind ?? adapter,
             errorCode: steeringErrorCode,
+            wakeTarget,
           });
         }
       }

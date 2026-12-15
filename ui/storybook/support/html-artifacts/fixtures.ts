@@ -73,3 +73,14 @@ export const growthSpamHtml = growthLinksHtml.replace("</body>", `<script>
 let spam = 0;
 setInterval(() => parent.parent.postMessage({type: 'paperclip:html-preview-open-link', href: 'https://growth.nb-internal.com/spam/' + ++spam}, '*'), 200);
 </script></body>`);
+
+// PEN-2413: in-app /PEN paths open from the host; hostile relative forms stay inert.
+export const inAppLinksHtml = `<!doctype html><html><head><title>In-app links</title></head><body><h1>In-app links</h1>
+<a href="/PEN/issues/PEN-14#document-revenue-analysis">PEN-14</a>
+<a href="//evil.invalid/PEN/issues/PEN-1">Protocol relative</a>
+<a href="/\\evil.invalid">Backslash</a>
+<a href="/PEN/issues/../../api/agents">Traversal</a>
+<a href="/PEN/issues/PEN-1?x=1">Query</a>
+<a href="/api/agents/me">Other path</a>
+<a href="#top">Jump to top</a>
+</body></html>`;

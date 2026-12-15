@@ -436,8 +436,8 @@ export function IssueProperties({
   });
 
   const { data: allIssues, isFetching: isFetchingIssuePickerIssues } = useQuery({
-    queryKey: queryKeys.issues.list(companyId!),
-    queryFn: () => issuesApi.list(companyId!),
+    queryKey: queryKeys.issues.recent(companyId!),
+    queryFn: () => issuesApi.listRecent(companyId!),
     enabled: !!companyId && (parentOpen || (blockedByOpen && normalizedBlockedBySearch.length === 0)),
   });
 

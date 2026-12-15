@@ -1,5 +1,10 @@
 import { and, eq, sql } from "drizzle-orm";
-import { agentWakeupRequests, environmentLeases, heartbeatRuns, issueRecoveryActions, type Db } from "@paperclipai/db";
+import { activityLog, agentWakeupRequests, environmentLeases, heartbeatRuns, issueRecoveryActions, type Db } from "@paperclipai/db";
+import {
+  AUTOMATIC_FRESH_WORKSPACE_RETRY_CONTEXT_KEY,
+  readAutomaticFreshWorkspaceRetry,
+  readExecutionWorkspaceReuseFailure,
+} from "./execution-workspace-reuse-recovery.js";
 import { verifiedWorkspaceRepairReceipt } from "./workspace-recovery-receipt.js";
 import { persistActivity } from "./activity-log.js";
 import { readSystemRecovery } from "./system-recovery-state.js";
@@ -47,6 +52,51 @@ export async function canSelectFreshWorkspace(input: {
   return ["complete", "exhausted"].includes(system.state) ? wake.id : null;
 }
 
+/** Automatic recovery from a bound `reuse_existing` execution workspace that
+ * could not be restored. Authority is the committed system wake receipt plus
+ * the source run's persisted reuse-failure evidence, never the run context
+ * alone: without a real reuse failure on a prior run of this same issue and
+ * agent, no fresh workspace is admitted. Recovery admits one such attempt per
+ * failed run, so this stays a bounded, single replacement. */
+async function readAutomaticFreshWorkspaceReadiness(
+  db: Db,
+  run: Pick<typeof heartbeatRuns.$inferSelect, "id" | "companyId" | "agentId" | "contextSnapshot">,
+  issueId: string,
+): Promise<ContinuationReadiness | null> {
+  const attempt = readAutomaticFreshWorkspaceRetry(run.contextSnapshot);
+  if (!attempt) return null;
+  const [wake] = await db.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests).where(and(
+    eq(agentWakeupRequests.companyId, run.companyId), eq(agentWakeupRequests.agentId, run.agentId),
+    eq(agentWakeupRequests.runId, run.id), eq(agentWakeupRequests.requestedByActorType, "system"),
+    sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
+    sql`${agentWakeupRequests.payload} -> ${AUTOMATIC_FRESH_WORKSPACE_RETRY_CONTEXT_KEY}::text ->> 'sourceRunId' = ${attempt.sourceRunId}`,
+  )).limit(1);
+  if (!wake) return null;
+  const [source] = await db.select({ id: heartbeatRuns.id, status: heartbeatRuns.status,
+    resultJson: heartbeatRuns.resultJson }).from(heartbeatRuns).where(and(
+    eq(heartbeatRuns.companyId, run.companyId), eq(heartbeatRuns.agentId, run.agentId),
+    eq(heartbeatRuns.id, attempt.sourceRunId), sql`coalesce(${heartbeatRuns.nativeIssueId}::text,
+      ${heartbeatRuns.issueId}::text, ${heartbeatRuns.contextSnapshot}->>'issueId') = ${issueId}`,
+  )).limit(1);
+  if (!source || !readExecutionWorkspaceReuseFailure(source)) return null;
+  const readiness: ContinuationReadiness = { mode: "fresh_isolated_workspace",
+    retryIntentId: wake.id, sourceRunId: source.id, retainedSourceIds: [] };
+  // Preparation can run again for the same run after a restart; the activity
+  // row is the audit trail for one replacement, not one preparation attempt.
+  const [logged] = await db.select({ id: activityLog.id }).from(activityLog).where(and(
+    eq(activityLog.companyId, run.companyId), eq(activityLog.action, "issue.fresh_workspace_selected"),
+    eq(activityLog.entityId, issueId), eq(activityLog.runId, run.id),
+  )).limit(1);
+  if (!logged) await persistActivity(db, { companyId: run.companyId, actorType: "system",
+    actorId: "task-recovery", action: "issue.fresh_workspace_selected", entityType: "issue",
+    entityId: issueId, runId: run.id, agentId: run.agentId,
+    details: { ...readiness, automatic: true, trigger: "execution_workspace_reuse_failed",
+      previousExecutionWorkspaceId: attempt.executionWorkspaceId,
+      failureReason: attempt.failureReason, failureCause: attempt.failureCause },
+  });
+  return readiness;
+}
+
 /** Preparation trusts the committed admission receipt, not a raw wake payload. */
 export async function readFreshWorkspaceReadiness(db: Db, run: Pick<typeof heartbeatRuns.$inferSelect,
   "id" | "companyId" | "agentId" | "issueId" | "nativeIssueId" | "contextSnapshot">): Promise<ContinuationReadiness | null> {
@@ -59,6 +109,8 @@ export async function readFreshWorkspaceReadiness(db: Db, run: Pick<typeof heart
     sql`${issueRecoveryActions.evidence}->>'runId' = ${issueRecoveryActions.evidence}#>>'{explicitUserContinuation,readiness,sourceRunId}'`,
   )).limit(1);
   if (!action) {
+    const automatic = await readAutomaticFreshWorkspaceReadiness(db, run, issueId);
+    if (automatic) return automatic;
     // Normal dispatch can admit a retry after a pre-provider failure without a
     // recovery hold. The committed wake is its authority. It still needs an
     // independent directory: falling back to the agent's configured cwd would

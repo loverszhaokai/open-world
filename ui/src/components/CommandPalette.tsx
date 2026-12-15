@@ -162,8 +162,8 @@ export function CommandPalette() {
   const quickSearchQuery = parsedQuery.query.trim();
 
   const { data: issues = [] } = useQuery({
-    queryKey: queryKeys.issues.list(selectedCompanyId!),
-    queryFn: () => issuesApi.list(selectedCompanyId!),
+    queryKey: queryKeys.issues.recent(selectedCompanyId!),
+    queryFn: () => issuesApi.listRecent(selectedCompanyId!),
     enabled: !!selectedCompanyId && open && searchQuery.length === 0,
   });
 

@@ -3096,23 +3096,61 @@ export function buildHostServices(
         const goal = await goals.getById(params.goalId);
         return (inCompany(goal, companyId) ? goal : null) as Goal | null;
       },
+      // Goal writes from plugins skip the route-level status/owner/delete gate:
+      // plugins are board-installed and must declare `goals.create` /
+      // `goals.update` in their manifest. The goal service still enforces
+      // same-company links, and every write is audited here so an owner or
+      // status change made through a plugin can be traced afterwards. The goal
+      // RPCs carry no initiating agent/run, so only the plugin is recorded.
       async create(params) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
-        return (await goals.create(companyId, {
+        const input = {
           title: params.title,
           description: params.description,
           level: params.level as any,
           status: params.status as any,
           parentId: params.parentId,
           ownerAgentId: params.ownerAgentId,
-        })) as Goal;
+        };
+        const goal = await goals.create(companyId, input);
+        await logPluginActivity({
+          companyId,
+          action: "goal.created",
+          entityType: "goal",
+          entityId: goal.id,
+          details: {
+            title: goal.title,
+            writtenFields: Object.keys(input).filter((key) => input[key as keyof typeof input] !== undefined),
+            status: goal.status,
+            ownerAgentId: goal.ownerAgentId,
+          },
+        });
+        return goal as Goal;
       },
       async update(params) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
-        requireInCompany("Goal", await goals.getById(params.goalId), companyId);
-        return (await goals.update(params.goalId, params.patch as any)) as Goal;
+        const existing = requireInCompany("Goal", await goals.getById(params.goalId), companyId);
+        const goal = await goals.update(params.goalId, params.patch as any);
+        if (!goal) throw new Error("Goal not found");
+        const writtenFields = Object.keys(params.patch ?? {}).filter(
+          (key) => key !== "companyId" && key !== "id" && params.patch[key] !== undefined,
+        );
+        await logPluginActivity({
+          companyId,
+          action: "goal.updated",
+          entityType: "goal",
+          entityId: goal.id,
+          details: {
+            writtenFields,
+            ...(writtenFields.includes("status") ? { status: { from: existing.status, to: goal.status } } : {}),
+            ...(writtenFields.includes("ownerAgentId")
+              ? { ownerAgentId: { from: existing.ownerAgentId, to: goal.ownerAgentId } }
+              : {}),
+          },
+        });
+        return goal as Goal;
       },
     },
 
