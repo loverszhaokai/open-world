@@ -1276,6 +1276,84 @@ describeEmbeddedPostgres("issue recovery actions", () => {
     expect(afterSecondRead).toHaveLength(1);
   });
 
+  // The release path (heartbeat.ts's escalation adapter) asks the same
+  // decision directly, because it parks the issue in `blocked` long before the
+  // sweep can see it. These cover the two answers that must keep the caller's
+  // existing escalation rather than silently leaving the issue `in_progress`.
+  it("admits the release-time fresh-workspace retry only for a reuse failure", async () => {
+    const fixture = await seedExecutionWorkspaceReuseFailure();
+    const { enqueueWakeup } = dispatchingEnqueueWakeup(fixture.companyId);
+    const recovery = recoveryService(db, { enqueueWakeup });
+    const [latestRun] = await db
+      .select()
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.id, fixture.runId));
+
+    expect(
+      await recovery.admitAutomaticFreshWorkspaceRetry({
+        issue: fixture.sourceIssue,
+        latestRun: latestRun!,
+      }),
+    ).toMatchObject({ kind: "queued" });
+
+    // Spent budget: the caller still escalates, but with the workspace named.
+    const spent = await recovery.admitAutomaticFreshWorkspaceRetry({
+      issue: fixture.sourceIssue,
+      latestRun: latestRun!,
+    });
+    expect(spent.kind).toBe("escalate");
+    expect(spent.kind === "escalate" && spent.notice.body).toContain(
+      fixture.executionWorkspaceId,
+    );
+    expect(enqueueWakeup).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the release-time escalation alone for an unrelated setup failure or a non-invokable assignee", async () => {
+    const unrelated = await seedCompany();
+    const unrelatedRunId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: unrelatedRunId,
+      companyId: unrelated.companyId,
+      agentId: unrelated.coderId,
+      invocationSource: "manual",
+      status: "failed",
+      error: "Unknown setup failure",
+      errorCode: "setup_failed",
+      resultJson: { executionRecovery: { kind: "bootstrap", providerWorkStarted: false } },
+      startedAt: new Date("2026-12-14T21:10:00.000Z"),
+      finishedAt: new Date("2026-12-14T21:10:08.000Z"),
+      contextSnapshot: { issueId: unrelated.sourceIssueId },
+    });
+    const enqueueWakeup = vi.fn(async () => null);
+    const [unrelatedRun] = await db
+      .select()
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.id, unrelatedRunId));
+    expect(
+      await recoveryService(db, { enqueueWakeup }).admitAutomaticFreshWorkspaceRetry({
+        issue: unrelated.sourceIssue,
+        latestRun: unrelatedRun!,
+      }),
+    ).toMatchObject({ kind: "not_applicable" });
+
+    const paused = await seedExecutionWorkspaceReuseFailure();
+    await db
+      .update(agents)
+      .set({ status: "paused" })
+      .where(eq(agents.id, paused.coderId));
+    const [pausedRun] = await db
+      .select()
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.id, paused.runId));
+    expect(
+      await recoveryService(db, { enqueueWakeup }).admitAutomaticFreshWorkspaceRetry({
+        issue: paused.sourceIssue,
+        latestRun: pausedRun!,
+      }),
+    ).toMatchObject({ kind: "skip" });
+    expect(enqueueWakeup).not.toHaveBeenCalled();
+  });
+
   it("blocks with the unrestorable workspace named after the automatic fresh-workspace retry also fails", async () => {
     const fixture = await seedExecutionWorkspaceReuseFailure(
       "the saved workspace commit is missing",
