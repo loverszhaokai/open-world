@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { HTML_PREVIEW_CSP, HTML_PREVIEW_OPEN_LINK, htmlPreviewDocument, htmlPreviewLinkTarget, htmlPreviewSandboxDocument, isHtmlPreview } from "./html-preview";
+import { HTML_PREVIEW_CSP, HTML_PREVIEW_OPEN_LINK, htmlPreviewDocument, htmlPreviewInAppTarget, htmlPreviewLinkTarget, htmlPreviewSandboxDocument, isHtmlPreview } from "./html-preview";
 import { isTextAttachment } from "./issue-attachments";
 
 describe("HTML artifact previews", () => {
@@ -61,4 +61,20 @@ describe("HTML artifact previews", () => {
     expect(wrapper).not.toMatch(/allow-popups|allow-top-navigation|allow-same-origin|allow-forms/);
   });
 
+
+  it("hands only in-app /PEN paths to the host, never query, traversal or other origins (PEN-2413)", () => {
+    const o = "http://172.31.26.17:3201";
+    expect(htmlPreviewInAppTarget("/PEN/issues/PEN-14", o)).toBe(`${o}/PEN/issues/PEN-14`);
+    expect(htmlPreviewInAppTarget("/PEN/issues/PEN-14#document-revenue-analysis", o)).toBe(`${o}/PEN/issues/PEN-14#document-revenue-analysis`);
+    expect(htmlPreviewInAppTarget("/PEN/projects/abc/def", o)).toBe(`${o}/PEN/projects/abc/def`);
+    for (const href of [
+      "//evil.com/PEN/issues/PEN-1", "/\\evil.com", "/PEN/issues/../../admin", "/PEN/issues/./x", "/PEN/issues/PEN-1?x=1", "/PEN/issues/a%2Fb",
+      "/PEN/issues/PEN-1#a#b", "/PEN/other/x", "/PEN/issues/", "/api/issues", "PEN/issues/PEN-1", "javascript:alert(1)",
+      "https://evil.com/PEN/issues/PEN-1", `/PEN/issues/${"x".repeat(5000)}`, null, 1, {},
+    ]) expect(htmlPreviewInAppTarget(href, o), String(href)).toBeNull();
+    expect(htmlPreviewLinkTarget("/PEN/issues/PEN-14")).toBeNull();
+    const broker = htmlPreviewDocument("<a href='/PEN/issues/PEN-14'>x</a>");
+    expect(broker).toContain(String.raw`/^\/[^\/\\]/`);
+    expect(htmlPreviewSandboxDocument("x")).toContain('sandbox="allow-scripts"');
+  });
 });
