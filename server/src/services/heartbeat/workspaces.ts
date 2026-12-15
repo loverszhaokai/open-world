@@ -3,6 +3,10 @@ import { canonicalRepositoryRoot } from "../execution-workspace-source-roots.js"
 import { assertTaskWorkspaceExecutionAccess } from "../task-workspace-access.js";
 import { selectRestoredProjectRepositories, type GitWorkspaceContents } from "../git-workspace-contents.js";
 import { GitCacheRestorationFailure } from "../git-workspace-restoration.js";
+import {
+  ExecutionWorkspaceReuseFailure,
+  type ExecutionWorkspaceReuseFailureReason,
+} from "../execution-workspace-reuse-recovery.js";
 import { deriveRepoNameFromRepoUrl, managedProjectCheckoutName, projectRepositoryIdentity } from "../managed-project-checkout-name.js";
 import { forbidden } from "../../errors.js";
 import { readGitConnectionFailure } from "../git-connection-failure.js";
@@ -2275,10 +2279,8 @@ export function resolveExecutionWorkspaceReuseProvisioningPolicy(input: {
   };
 }
 
-function formatInheritedExecutionWorkspaceReuseFailure(input: {
-  reason:
-    | "inherited_workspace_reuse_failed"
-    | "inherited_workspace_reuse_unavailable";
+function inheritedExecutionWorkspaceReuseFailure(input: {
+  reason: ExecutionWorkspaceReuseFailureReason;
   issueRef: WorkspaceReuseIssueRef;
   runId: string;
   executionWorkspaceId: string | null | undefined;
@@ -2302,7 +2304,11 @@ function formatInheritedExecutionWorkspaceReuseFailure(input: {
     ? `Issue ${issueLabel} requested inherited execution workspace reuse for ${workspaceLabel}, but the workspace could not be restored because ${causeMessage}.`
     : `Issue ${issueLabel} requested inherited execution workspace reuse for ${workspaceLabel}, but the workspace could not be restored.`;
 
-  return `${message} ${remediation}`;
+  return new ExecutionWorkspaceReuseFailure(`${message} ${remediation}`, {
+    reason: input.reason,
+    executionWorkspaceId: input.executionWorkspaceId ?? null,
+    cause: causeMessage,
+  });
 }
 
 export async function provisionExecutionWorkspaceForFreshnessDecision<
@@ -2335,14 +2341,14 @@ export async function provisionExecutionWorkspaceForFreshnessDecision<
   }
 
   let restored: T | null = null;
-  let reuseFailure: string | null = null;
+  let reuseFailure: ExecutionWorkspaceReuseFailure | null = null;
   try {
     restored = (await input.restoreExistingWorkspace?.()) ?? null;
   } catch (error) {
     if (isWorkspaceValidationFailure(error)) {
       throw error;
     }
-    reuseFailure = formatInheritedExecutionWorkspaceReuseFailure({
+    reuseFailure = inheritedExecutionWorkspaceReuseFailure({
       reason: "inherited_workspace_reuse_failed",
       issueRef: input.issueRef,
       runId: input.runId,
@@ -2355,7 +2361,7 @@ export async function provisionExecutionWorkspaceForFreshnessDecision<
   if (!restored) {
     reuseFailure =
       reuseFailure ??
-      formatInheritedExecutionWorkspaceReuseFailure({
+      inheritedExecutionWorkspaceReuseFailure({
         reason: "inherited_workspace_reuse_unavailable",
         issueRef: input.issueRef,
         runId: input.runId,
@@ -2364,7 +2370,7 @@ export async function provisionExecutionWorkspaceForFreshnessDecision<
       });
   }
 
-  if (reuseFailure) throw new Error(reuseFailure);
+  if (reuseFailure) throw reuseFailure;
   if (!restored) {
     throw new Error(
       "Expected restored execution workspace after reuse fallback handling",

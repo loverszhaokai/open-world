@@ -25,6 +25,7 @@ import { normalizeMaxTurnStopReason } from "../heartbeat-stop-metadata.js";
 import { CHAT_CONTROL_RECOVERY_UNRESOLVED_CODE } from "../chat-control-recovery-stop.js";
 import { logActivity } from "../activity-log.js";
 import { isUnresolvedWorkspaceBaseRefError, readUnresolvedWorkspaceBaseRefDiagnostic, type UnresolvedWorkspaceBaseRefError } from "../workspace-runtime.js";
+import { isExecutionWorkspaceReuseFailure } from "../execution-workspace-reuse-recovery.js";
 import { runnerGoalService } from "../runner-goals.js";
 import { resolveChatRunPresentationAuthorizationReason } from "../chat-run-publications.js";
 import { hasChatRunOwnedProviderInteraction } from "../chat-interaction-arbitration.js";
@@ -1393,7 +1394,11 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
             run,
             sandboxProviderPluginNotReadySetupFailure,
           )
-        : null);
+        : null) ??
+      // A bound `reuse_existing` workspace that cannot be restored keeps the
+      // generic `setup_failed` code, so recovery needs this evidence to admit
+      // one automatic fresh-workspace attempt before escalating.
+      (isExecutionWorkspaceReuseFailure(outerErr) ? outerErr.resultJson : null);
     const connectionFailure = readGitConnectionFailure(outerErr);
     const setupFailureResultJson = {
       ...setupFailureDetails,
