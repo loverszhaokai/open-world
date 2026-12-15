@@ -41,10 +41,23 @@ export function htmlPreviewLinkTarget(href: unknown): string | null {
   return HTML_PREVIEW_LINK_HOSTS.includes(url.hostname) ? url.href : null;
 }
 
+/** In-app paths an artifact may ask the host to open (PEN-2413). Relative, no query, one optional
+ * #fragment. Keep in sync with IN_APP_PATH in skills/paperclip/scripts/deliver-report.mjs and
+ * in_app_path() in the report-generator skill's scripts/render.py. */
+const IN_APP_PATH = /^\/PEN\/(?:issues|projects|skills)\/[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*(?:#[A-Za-z0-9._~-]+)?$/;
+
+/** Returns the same-origin URL for an in-app path, or null. Rejects `.`/`..` segments, query,
+ * encoded slashes (`%` is outside the charset), `//`, `/\\`, and oversized input. */
+export function htmlPreviewInAppTarget(href: unknown, origin: string = window.location.origin): string | null {
+  if (typeof href !== "string" || href.length > 4096 || !IN_APP_PATH.test(href)) return null;
+  if (href.split("#")[0].split("/").some((segment) => segment === "." || segment === "..")) return null;
+  return origin + href;
+}
+
 // Runs in the artifact frame before its markup. The sandbox has no popup or
-// navigation rights, so clicked absolute https links are handed to the trusted
+// navigation rights, so clicked absolute https links and in-app /PEN/… paths are handed to the trusted
 // host, which re-validates them (artifact scripts can post anything).
-const LINK_BROKER = `<script>addEventListener("click",function(e){var t=e.target,a=t&&t.closest&&t.closest("a[href]");if(!a)return;var h=a.getAttribute("href"),u;try{u=new URL(h)}catch(_){return}if(u.protocol!=="https:")return;e.preventDefault();parent.parent.postMessage({type:"${HTML_PREVIEW_OPEN_LINK}",href:h},"*")},true)</script>`;
+const LINK_BROKER = `<script>addEventListener("click",function(e){var t=e.target,a=t&&t.closest&&t.closest("a[href]");if(!a)return;var h=a.getAttribute("href"),u;try{u=new URL(h)}catch(_){if(!/^\\/[^\\/\\\\]/.test(h))return;u=0}if(u&&u.protocol!=="https:")return;e.preventDefault();parent.parent.postMessage({type:"${HTML_PREVIEW_OPEN_LINK}",href:h},"*")},true)</script>`;
 
 export function htmlPreviewDocument(html: string) {
   // Install the policy before ANY untrusted markup is parsed. Do not parse the

@@ -11,6 +11,7 @@ import {
   deliverReport,
   isRenderedByReportGenerator,
   runCli,
+  isInAppPath,
   validateVisual,
 } from "../../skills/paperclip/scripts/deliver-report.mjs";
 
@@ -94,5 +95,20 @@ describe("deliver-report renderer gate", () => {
     expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({ dryRun: true });
     await expect(runCli([manifest, "--allow-handwritten"])).rejects.toThrow(/Usage/);
     await expect(runCli([manifest, "--force"])).rejects.toThrow(/Usage/);
+  });
+
+  // PEN-2413: in-app /PEN paths are brokered by the host; every other href keeps the old https allowlist.
+  it("lints in-app links: /PEN paths pass, everything else still rejected", () => {
+    const withLink = (href, extra = "") => rendered.replace("<h1>", `<h1><a href="${href}"${extra}>x</a>`);
+    for (const ok of ["/PEN/issues/PEN-14", "/PEN/issues/PEN-14#document-revenue-analysis", "/PEN/projects/p1"]) {
+      expect(isInAppPath(ok), ok).toBe(true);
+      expect(() => validateVisual(withLink(ok)), ok).not.toThrow();
+    }
+    for (const bad of ["//evil.com/PEN/issues/PEN-1", "/\\evil.com", "/PEN/issues/../../x", "/PEN/issues/PEN-1?x=1", "/PEN/issues/a%2Fb", "/x", "javascript:alert(1)",
+      "http://growth.nb-internal.com/x", "https://growth.nb-internal.com:8443/x", "https://u:p@growth.nb-internal.com/x", "https://evil.com/PEN/issues/PEN-1"]) {
+      expect(() => validateVisual(withLink(bad, ' target="_blank" rel="noopener noreferrer"')), bad).toThrow();
+    }
+    // Allowlisted https links still need target/rel.
+    expect(() => validateVisual(withLink("https://growth.nb-internal.com/x"))).toThrow(/target="_blank"/);
   });
 });

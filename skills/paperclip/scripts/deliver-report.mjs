@@ -5,10 +5,16 @@ import { pathToFileURL } from "node:url";
 
 /** Link hosts the Paperclip UI opens in a new tab (ui/src/lib/html-preview.ts HTML_PREVIEW_LINK_HOSTS). */
 export const LINK_HOSTS = ["growth.nb-internal.com", "static.particlenews.com"];
+/** In-app paths the host opens on an artifact's behalf (ui/src/lib/html-preview.ts htmlPreviewInAppTarget, PEN-2413).
+ * Relative only, no query, one optional #fragment, no `.`/`..` segments. */
+const IN_APP_PATH = /^\/PEN\/(?:issues|projects|skills)\/[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*(?:#[A-Za-z0-9._~-]+)?$/;
+export const isInAppPath = (href) => IN_APP_PATH.test(href) && !href.split("#")[0].split("/").some((s) => s === "." || s === "..");
 const ANCHOR_TAG = /<a(?=[\s/>])((?:"[^"]*"|'[^']*'|[^'">])*)>/gi;
 const ATTRIBUTE = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
 
 function checkLink(href, attributes) {
+  // In-app paths are brokered by the host (no target/rel needed); anything else relative is rejected below.
+  if (isInAppPath(href)) return;
   // Character references could hide a different URL from this regex lint; only &amp; is decoded.
   if (/&(?!amp;)/i.test(href)) throw new Error(`Link href must not use character references other than &amp;: ${href}`);
   let url;
