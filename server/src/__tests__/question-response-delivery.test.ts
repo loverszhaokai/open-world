@@ -24,6 +24,7 @@ import {
   issueThreadInteractions,
   issues,
 } from "@paperclipai/db";
+import { materializeLegacyQuestionResponseWakeProjection } from "../services/native-runtime/native-interaction-bridge.js";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -724,6 +725,114 @@ describeEmbeddedPostgres("question response delivery", () => {
       expect.objectContaining({ requestedByActorType: "user" }),
     );
     expect(outcome?.targetRunId).toBe(continuationRunId);
+  });
+
+  it("wakes the card creator and hands the issue back when the issue is parked on a user (PEN-2457)", async () => {
+    const seeded = await seed();
+    await db
+      .update(issues)
+      .set({ assigneeAgentId: null, assigneeUserId: "board-user", status: "in_review" })
+      .where(eq(issues.id, seeded.issueId));
+    const continuationRunId = await insertContinuationRun(seeded);
+    const wakeup = vi.fn().mockResolvedValue({ id: continuationRunId, driverKind: "codex" });
+    const outcome = await questionResponseDeliveryService(db, {
+      heartbeat: { wakeup } as never,
+    }).deliver(seeded.interaction.id);
+
+    expect(wakeup).toHaveBeenCalledTimes(1);
+    expect(wakeup).toHaveBeenCalledWith(
+      seeded.agentId,
+      expect.objectContaining({
+        reason: "issue_commented",
+        contextSnapshot: expect.objectContaining({
+          issueId: seeded.issueId,
+          interactionId: seeded.interaction.id,
+          interactionKind: "ask_user_questions",
+          interactionStatus: "answered",
+        }),
+      }),
+    );
+    expect(outcome?.targetRunId).toBe(continuationRunId);
+
+    // D3: assignee handed back to the creator, status untouched.
+    const [issue] = await db.select().from(issues).where(eq(issues.id, seeded.issueId));
+    expect(issue).toMatchObject({
+      assigneeAgentId: seeded.agentId,
+      assigneeUserId: null,
+      status: "in_review",
+    });
+    // Activity names who was woken and why.
+    const acts = await db.select().from(activityLog);
+    const delivered = acts.find((a) => a.action === "issue.question_response_delivered");
+    expect(delivered?.details).toMatchObject({
+      wakeTargetAgentId: seeded.agentId,
+      wakeTargetFallbackReason: "interaction_creator_fallback",
+    });
+    expect(acts.some((a) => (a.details as any)?.source === "question_response_wake_fallback")).toBe(true);
+
+    // D4: the answer is what the woken agent's prompt is built from.
+    const projection = await materializeLegacyQuestionResponseWakeProjection({
+      db,
+      companyId: seeded.companyId,
+      issueId: seeded.issueId,
+      runId: continuationRunId,
+      agentId: seeded.agentId,
+      interactionId: seeded.interaction.id,
+    });
+    expect(projection?.summaryMarkdown).toContain("What is it for?");
+    expect(projection?.summaryMarkdown).toContain("Internal API");
+    expect(projection?.summaryMarkdown).toContain("Node.js");
+    expect(projection?.summaryMarkdown).toContain("Metrics");
+  });
+
+  it("falls back to the source run's agent when the card has no creating agent", async () => {
+    const seeded = await seed();
+    await db
+      .update(issues)
+      .set({ assigneeAgentId: null, assigneeUserId: "board-user", status: "in_review" })
+      .where(eq(issues.id, seeded.issueId));
+    await db
+      .update(issueThreadInteractions)
+      .set({ createdByAgentId: null })
+      .where(eq(issueThreadInteractions.id, seeded.interaction.id));
+    const continuationRunId = await insertContinuationRun(seeded);
+    const wakeup = vi.fn().mockResolvedValue({ id: continuationRunId, driverKind: "codex" });
+    await questionResponseDeliveryService(db, { heartbeat: { wakeup } as never }).deliver(
+      seeded.interaction.id,
+    );
+    expect(wakeup).toHaveBeenCalledWith(seeded.agentId, expect.anything());
+  });
+
+  it("records target_unavailable when nothing identifies an agent to wake", async () => {
+    const seeded = await seed();
+    await db
+      .update(issues)
+      .set({ assigneeAgentId: null, assigneeUserId: "board-user", status: "in_review" })
+      .where(eq(issues.id, seeded.issueId));
+    await db
+      .update(issueThreadInteractions)
+      .set({ createdByAgentId: null, sourceRunId: null })
+      .where(eq(issueThreadInteractions.id, seeded.interaction.id));
+    const wakeup = vi.fn();
+    const outcome = await questionResponseDeliveryService(db, {
+      heartbeat: { wakeup } as never,
+    }).deliver(seeded.interaction.id);
+    expect(wakeup).not.toHaveBeenCalled();
+    expect(outcome).toMatchObject({ status: "failed" });
+    const [delivery] = await db.select().from(issueQuestionResponseDeliveries);
+    expect(delivery.lastErrorCode).toBe("question_response_target_unavailable");
+  });
+
+  it("still wakes the current agent assignee and does not reassign (D2)", async () => {
+    const seeded = await seed({ answeredByAgent: "other" });
+    const continuationRunId = await insertContinuationRun(seeded);
+    const wakeup = vi.fn().mockResolvedValue({ id: continuationRunId, driverKind: "codex" });
+    await questionResponseDeliveryService(db, { heartbeat: { wakeup } as never }).deliver(
+      seeded.interaction.id,
+    );
+    expect(wakeup).toHaveBeenCalledTimes(1);
+    const acts = await db.select().from(activityLog);
+    expect(acts.some((a) => (a.details as any)?.source === "question_response_wake_fallback")).toBe(false);
   });
 
   it("never steers into the source run and keeps a skipped wake retryable", async () => {
