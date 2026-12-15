@@ -6535,6 +6535,82 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     }
   });
 
+  it("retries an unrestorable reuse_existing binding in a fresh workspace instead of blocking at release time", async () => {
+    // Regression for the live miss on PEN-2421: the sweep-side automatic
+    // fresh-workspace retry never fired for a real failure, because the
+    // release path escalates ~150ms after the failing run, and the `blocked`
+    // status it writes also hides the issue from the sweep (which only scans
+    // todo/in_progress/in_review). This drives the real run lifecycle, so it
+    // fails if the decision is wired into the sweep alone.
+    const { companyId, agentId, runId, issueId } = await seedQueuedIssueRunFixture();
+    const executionWorkspaceId = randomUUID();
+    const heartbeat = heartbeatService(db);
+    await db.insert(executionWorkspaces).values({
+      id: executionWorkspaceId,
+      companyId,
+      mode: "isolated_workspace",
+      strategyType: "git_worktree",
+      name: "Unrestorable reuse binding",
+      // Archived plus a path that no longer exists: the restore finds nothing
+      // reusable and reports `inherited_workspace_reuse_unavailable`.
+      status: "archived",
+      cwd: path.join(os.tmpdir(), `paperclip-missing-workspace-${executionWorkspaceId}`),
+    });
+    await db
+      .update(issues)
+      .set({ executionWorkspaceId, executionWorkspacePreference: "reuse_existing" })
+      .where(eq(issues.id, issueId));
+
+    await heartbeat.resumeQueuedRuns();
+    await waitForRunToSettle(heartbeat, runId, 10_000);
+    await heartbeat.waitForRunExecutionDrain(runId);
+    await waitForPendingRunFailureReports();
+
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+    expect(run).toMatchObject({ status: "failed", errorCode: "setup_failed" });
+    expect(run?.resultJson?.executionWorkspaceReuse).toMatchObject({
+      reason: "inherited_workspace_reuse_unavailable",
+      executionWorkspaceId,
+    });
+
+    const requested = await waitForValue(
+      async () =>
+        db
+          .select()
+          .from(activityLog)
+          .where(
+            and(
+              eq(activityLog.entityId, issueId),
+              eq(activityLog.action, "issue.fresh_workspace_retry_requested"),
+            ),
+          )
+          .then((rows) => rows[0] ?? null),
+      10_000,
+    );
+    expect(requested?.details).toMatchObject({
+      source: "issue.execution_workspace_reuse_recovery",
+      sourceRunId: runId,
+      previousExecutionWorkspaceId: executionWorkspaceId,
+      failureReason: "inherited_workspace_reuse_unavailable",
+    });
+
+    const [issue] = await db.select().from(issues).where(eq(issues.id, issueId));
+    expect(issue).toMatchObject({ status: "in_progress", assigneeAgentId: agentId });
+    // The binding itself is untouched: only the replacement run abandons it.
+    expect(issue?.executionWorkspaceId).toBe(executionWorkspaceId);
+    expect(
+      await db
+        .select()
+        .from(issueRecoveryActions)
+        .where(
+          and(
+            eq(issueRecoveryActions.companyId, companyId),
+            eq(issueRecoveryActions.sourceIssueId, issueId),
+          ),
+        ),
+    ).toHaveLength(0);
+  });
+
   it("keeps a direct additional-repository connection failure visible without reporting it to Sentry", async () => {
     const { companyId, agentId, runId, issueId } = await seedQueuedIssueRunFixture();
     const home = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-additional-git-connection-"));

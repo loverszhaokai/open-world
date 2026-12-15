@@ -2316,6 +2316,111 @@ export function recoveryService(
     return queued;
   }
 
+  /** Decides the single automatic fresh-workspace replacement for a terminal
+   * run that could not restore the issue's bound `reuse_existing` execution
+   * workspace.
+   *
+   * Both entry points route through this: the stranded sweep below, and the
+   * immediate release-time escalation in `heartbeat.ts`. The release path
+   * matters most — it runs within a few hundred milliseconds of the failing
+   * run and parks the issue in `blocked`, after which the sweep can no longer
+   * see it at all (it only scans `todo` / `in_progress` / `in_review`). Before
+   * this, the automatic attempt therefore never fired for a real failure.
+   *
+   * `not_applicable` means this is not a reuse failure and the caller keeps
+   * its existing behavior; `skip` means the attempt cannot be admitted right
+   * now (another wake owns the issue, the budget blocks it, or the agent is
+   * not invokable) and the caller also keeps its existing behavior. */
+  async function decideAutomaticFreshWorkspaceRetry(input: {
+    issue: typeof issues.$inferSelect;
+    agentId: string;
+    latestRun: LatestIssueRun;
+  }): Promise<
+    | { kind: "not_applicable" }
+    | { kind: "skip" }
+    | { kind: "queued" }
+    | {
+        kind: "escalate";
+        failure: ExecutionWorkspaceReuseFailureEvidence;
+        notice: StrandedRecoveryNoticeSeed;
+      }
+  > {
+    const { issue, agentId, latestRun } = input;
+    const failure =
+      issue.status !== "in_review" &&
+      latestRun?.agentId === agentId &&
+      isUnsuccessfulTerminalIssueRun(latestRun)
+        ? readExecutionWorkspaceReuseFailure(latestRun)
+        : null;
+    if (!latestRun || !failure) return { kind: "not_applicable" };
+
+    if (await hasQueuedIssueWake(issue.companyId, issue.id, agentId)) {
+      return { kind: "skip" };
+    }
+    if (await isInvocationBudgetBlocked(issue, agentId)) {
+      return { kind: "skip" };
+    }
+    // Parity with the sweep, which only reaches its reuse branch for an
+    // invokable assignee. Queueing a replacement run for an agent that cannot
+    // be invoked would leave the issue `in_progress` with nothing to run it.
+    const agent = await getAgent(agentId);
+    if (
+      !agent ||
+      agent.companyId !== issue.companyId ||
+      isAgentAwaitingSetup(agent) ||
+      !(await isAgentInvokable(agent))
+    ) {
+      return { kind: "skip" };
+    }
+
+    if (
+      !(await hasAutomaticFreshWorkspaceAttempt(
+        issue.companyId,
+        issue.id,
+        agentId,
+      ))
+    ) {
+      const queued = await enqueueAutomaticFreshWorkspaceRetry({
+        issue,
+        agentId,
+        sourceRunId: latestRun.id,
+        failure,
+      });
+      return queued ? { kind: "queued" } : { kind: "skip" };
+    }
+
+    // The automatic attempt is spent: either it never reached dispatch or it
+    // hit the same unrestorable binding again. The caller parks the issue with
+    // the original workspace id and failure reason on the thread.
+    return {
+      kind: "escalate",
+      failure,
+      notice: {
+        body: automaticFreshWorkspaceEscalationBody(failure),
+        title: "Execution workspace could not be restored",
+        tone: "danger",
+      },
+    };
+  }
+
+  /** Release-time entry point for {@link decideAutomaticFreshWorkspaceRetry}:
+   * the escalation adapter holds the full issue and run rows but not the
+   * sweep's resolved recovery agent, so the assignee is resolved here. The
+   * reuse branch never applies to `in_review`, where the owner is the review
+   * participant rather than the assignee. */
+  async function admitAutomaticFreshWorkspaceRetry(input: {
+    issue: typeof issues.$inferSelect;
+    latestRun: LatestIssueRun;
+  }) {
+    const agentId = input.issue.assigneeAgentId;
+    if (!agentId) return { kind: "not_applicable" as const };
+    return decideAutomaticFreshWorkspaceRetry({
+      issue: input.issue,
+      agentId,
+      latestRun: input.latestRun,
+    });
+  }
+
   async function enqueueInitialAssignedTodoDispatch(
     issue: typeof issues.$inferSelect,
     agentId: string,
@@ -5259,56 +5364,27 @@ export function recoveryService(
       // fails every attempt the same way, so no retry of the same binding can
       // help. Admit one fresh-workspace attempt — the same replacement a
       // person gets from Retry — before the issue is parked in `blocked`.
-      const executionWorkspaceReuseFailure =
-        issue.status !== "in_review" &&
-        latestRun?.agentId === agentId &&
-        isUnsuccessfulTerminalIssueRun(latestRun)
-          ? readExecutionWorkspaceReuseFailure(latestRun)
-          : null;
-      if (latestRun && executionWorkspaceReuseFailure) {
-        if (await hasQueuedIssueWake(issue.companyId, issue.id, agentId)) {
+      const executionWorkspaceReuseDecision =
+        await decideAutomaticFreshWorkspaceRetry({
+          issue,
+          agentId,
+          latestRun,
+        });
+      if (latestRun && executionWorkspaceReuseDecision.kind !== "not_applicable") {
+        if (executionWorkspaceReuseDecision.kind === "queued") {
+          result.freshWorkspaceRetried += 1;
+          result.issueIds.push(issue.id);
+          continue;
+        }
+        if (executionWorkspaceReuseDecision.kind === "skip") {
           result.skipped += 1;
           continue;
         }
-        if (await isInvocationBudgetBlocked(issue, agentId)) {
-          result.skipped += 1;
-          continue;
-        }
-        if (
-          !(await hasAutomaticFreshWorkspaceAttempt(
-            issue.companyId,
-            issue.id,
-            agentId,
-          ))
-        ) {
-          const queued = await enqueueAutomaticFreshWorkspaceRetry({
-            issue,
-            agentId,
-            sourceRunId: latestRun.id,
-            failure: executionWorkspaceReuseFailure,
-          });
-          if (queued) {
-            result.freshWorkspaceRetried += 1;
-            result.issueIds.push(issue.id);
-          } else {
-            result.skipped += 1;
-          }
-          continue;
-        }
-        // The automatic attempt is spent: either it never reached dispatch or
-        // it hit the same unrestorable binding again. Park it with the
-        // original workspace id and failure reason on the thread.
         const updated = await escalateStrandedAssignedIssue({
           issue,
           previousStatus: issue.status as StrandedPreviousStatus,
           latestRun,
-          notice: {
-            body: automaticFreshWorkspaceEscalationBody(
-              executionWorkspaceReuseFailure,
-            ),
-            title: "Execution workspace could not be restored",
-            tone: "danger",
-          },
+          notice: executionWorkspaceReuseDecision.notice,
         });
         if (updated) {
           result.escalated += 1;
@@ -6889,6 +6965,7 @@ export function recoveryService(
     buildRunOutputSilence,
     escalateStrandedRecoveryIssueInPlace,
     escalateStrandedAssignedIssue,
+    admitAutomaticFreshWorkspaceRetry,
     recordWatchdogDecision,
     scanSilentActiveRuns,
     reconcileStrandedAssignedIssues,
