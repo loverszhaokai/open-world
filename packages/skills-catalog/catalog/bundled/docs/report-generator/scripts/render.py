@@ -16,7 +16,7 @@ STATUS={'observed':'观测事实','supported':'证据支持','hypothesis':'待�
 # Any other source URL is rendered as plain text so the report stays self-contained and passes report delivery lint.
 # IN_APP_LINKS stays False until PEN-2413 is deployed on 3201: the live deliver-report.mjs validateVisual()
 # only accepts the two https hosts below, so emitting an in-app href today makes it reject the whole report.
-# Flip to True once `node -e "import('…/skills/paperclip/scripts/deliver-report.mjs')"` exports isInAppPath.
+# Flip to True once the host deliver-report.mjs module exports isInAppPath.
 IN_APP_LINKS=False
 LINK_HOSTS=('growth.nb-internal.com','static.particlenews.com')
 def linkable(url):

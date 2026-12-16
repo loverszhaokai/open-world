@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "packageName": "@paperclipai/skills-catalog",
   "packageVersion": "0.3.1",
-  "generatedAt": "2026-12-15T01:58:01.422Z",
+  "generatedAt": "2026-12-16T22:36:24.086Z",
   "skills": [
     {
       "id": "paperclipai:bundled:docs:doc-maintenance",
@@ -159,8 +159,8 @@
         {
           "path": "scripts/render.py",
           "kind": "script",
-          "sizeBytes": 15414,
-          "sha256": "b8315fcaca52379d45123e855afe63a2aa3c75f9a4d4ae35359624a1b3d218a2"
+          "sizeBytes": 15379,
+          "sha256": "62dd3c29cb3ffe780e77583510e906261ece35c9cd2e7d8cd2066447482327da"
         },
         {
           "path": "scripts/test_invariants.py",
@@ -193,7 +193,7 @@
           "sha256": "dcedb50f86aeb3f0ac5a34975786d3e9f0d8d8b400a9159ecdc8ce8a29689a05"
         }
       ],
-      "contentHash": "sha256:5b92f14443d3e4a8e30abab620fedb4a6d2546ee7bb73f8905acbba29b663d76"
+      "contentHash": "sha256:cf7eb6ad511ce8183a6d2db8ed3370c66eb2e3fdd5ba3df5ac8cfda658b9e5ba"
     },
     {
       "id": "paperclipai:bundled:paperclip-operations:issue-triage",
