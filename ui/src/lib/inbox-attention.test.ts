@@ -148,3 +148,21 @@ describe("Inbox attention ordering", () => {
     });
   });
 });
+
+describe("Inbox explicit activity sorting", () => {
+  it.each(["oldest_first", "newest_first"] as const)("orders roots and children with %s regardless of unread state or priority", (mode) => {
+    const rows = [
+      issue("old", "low", { updatedAt: new Date("2026-01-01") }),
+      issue("new", "critical", { isUnreadForMe: true, updatedAt: new Date("2026-01-03") }),
+      issue("child-old", "low", { parentId: "old", updatedAt: new Date("2026-01-02") }),
+      issue("child-new", "critical", { parentId: "old", updatedAt: new Date("2026-01-04") }),
+    ];
+    const [section] = buildAttentionInboxSections(
+      getInboxWorkItems({ issues: rows, approvals: [] }), null, "none", {}, true, new Set(), undefined, mode,
+    );
+    expect(section!.displayItems.map((item) => item.kind === "issue" && item.issue.id))
+      .toEqual(mode === "oldest_first" ? ["old", "new"] : ["new", "old"]);
+    expect(section!.childrenByIssueId.get("old")!.map((row) => row.id))
+      .toEqual(mode === "oldest_first" ? ["child-old", "child-new"] : ["child-new", "child-old"]);
+  });
+});

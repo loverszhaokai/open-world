@@ -1,3 +1,4 @@
+import type { InboxSortMode } from "../lib/inbox-attention";
 import { buildAttentionInboxSections, pinnedInboxAttentionTiers } from "../lib/inbox-attention";
 import { issueFacetPath } from "../lib/issue-facet-filters";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -792,6 +793,7 @@ function StreamlinedInbox({
   );
   const [groupBy, setGroupBy] = useState<InboxWorkItemGroupBy>(() => loadInboxWorkItemGroupBy());
   const [blockedGroupBy, setBlockedGroupBy] = useState<BlockedInboxGroupBy>("none");
+  const [inboxSortMode, setInboxSortMode] = useState<InboxSortMode>("unread_first");
   const [blockedSortBy, setBlockedSortBy] = useState<BlockedInboxSort>("most_recent");
   const [visibleIssueColumns, setVisibleIssueColumns] = useState<InboxIssueColumn[]>(
     () => loadInboxCollectionPreferences(selectedCompanyId).columns,
@@ -1502,7 +1504,7 @@ function StreamlinedInbox({
   );
   const freshGroupedSections = useMemo<InboxGroupedSection[]>(() => [
     ...buildAttentionInboxSections(
-      filteredWorkItems, needsMeSection, groupBy, inboxWorkspaceGrouping, nestingEnabled, readItems,
+      filteredWorkItems, needsMeSection, groupBy, inboxWorkspaceGrouping, nestingEnabled, readItems, undefined, inboxSortMode,
     ),
     ...buildGroupedInboxSections(
       getInboxWorkItems({ issues: archivedSearchIssues, approvals: [] }),
@@ -1517,6 +1519,7 @@ function StreamlinedInbox({
       { keyPrefix: "other-search:", searchSection: "other", nestingEnabled },
     ),
   ], [
+    inboxSortMode,
     archivedSearchIssues,
     filteredWorkItems,
     groupBy,
@@ -1548,6 +1551,7 @@ function StreamlinedInbox({
   const inboxSortViewIdentity = useMemo(
     () =>
       JSON.stringify([
+        inboxSortMode,
         selectedCompanyId,
         tab,
         groupBy,
@@ -1558,6 +1562,7 @@ function StreamlinedInbox({
         issueFilters,
       ]),
     [
+      inboxSortMode,
       allApprovalFilter,
       allCategoryFilter,
       groupBy,
@@ -1591,7 +1596,7 @@ function StreamlinedInbox({
     const stableTierSections = [
       ...buildAttentionInboxSections(
         filteredWorkItems, needsMeSection, groupBy, inboxWorkspaceGrouping, nestingEnabled, readItems,
-        pinnedInboxAttentionTiers(orderPinRef.current, nowMs),
+        pinnedInboxAttentionTiers(orderPinRef.current, nowMs), inboxSortMode,
       ),
       ...freshGroupedSections.filter((section) => section.searchSection !== "none"),
     ];
@@ -1601,7 +1606,7 @@ function StreamlinedInbox({
     // orderCommitToken forces re-adoption at a commit boundary; inboxSortViewIdentity
     // forces it on a view change even when the fresh sections keep their identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [freshGroupedSections, inboxSortViewIdentity, orderCommitToken, filteredWorkItems, needsMeSection, groupBy, inboxWorkspaceGrouping, nestingEnabled, readItems]);
+  }, [inboxSortMode, freshGroupedSections, inboxSortViewIdentity, orderCommitToken, filteredWorkItems, needsMeSection, groupBy, inboxWorkspaceGrouping, nestingEnabled, readItems]);
 
   const inboxSortAttention = useInboxSortAttention({
     viewIdentity: inboxSortViewIdentity,
@@ -2651,6 +2656,29 @@ function StreamlinedInbox({
             </>
           ) : showGeneralIssueToolbarControls ? (
             <>
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button type="button" variant="outline" size="sm" aria-label="Sort inbox">
+                    <ArrowUpDown className="h-3.5 w-3.5" />
+                    {inboxSortMode === "oldest_first" ? "Oldest activity first" : inboxSortMode === "newest_first" ? "Newest activity first" : "Unread first"}
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-48 p-2">
+                  {([
+                    ["oldest_first", "Oldest activity first"],
+                    ["newest_first", "Newest activity first"],
+                    ["unread_first", "Unread first"],
+                  ] as const).map(([value, label]) => (
+                    <button key={value} type="button" aria-pressed={inboxSortMode === value}
+                      className="flex w-full items-center justify-between rounded-sm px-2 py-1.5 text-sm hover:bg-accent"
+                      onClick={() => setInboxSortMode(value)}>
+                      {label}
+                      {inboxSortMode === value && <Check className="h-3.5 w-3.5" />}
+                    </button>
+                  ))}
+                </PopoverContent>
+              </Popover>
+
               <Button
                 type="button"
                 variant="outline"
