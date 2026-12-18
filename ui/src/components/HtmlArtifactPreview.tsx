@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
-import { HTML_PREVIEW_OPEN_LINK, htmlPreviewInAppTarget, htmlPreviewLinkTarget, htmlPreviewSandboxDocument } from "@/lib/html-preview";
+import { HTML_PREVIEW_ESCAPE, HTML_PREVIEW_OPEN_LINK, htmlPreviewInAppTarget, htmlPreviewLinkTarget, htmlPreviewSandboxDocument } from "@/lib/html-preview";
 
 // Browsers keep the click's activation for ~5s and noopener opens don't consume
 // it, so a script could otherwise turn one click into many tabs.
@@ -14,7 +14,14 @@ export function HtmlArtifactPreview({ html, title }: { html: string; title: stri
     // login, no opener/referrer); the frames keep no popup or navigation rights.
     function openLink(event: MessageEvent) {
       const artifact = frameRef.current?.contentWindow?.[0];
-      if (!artifact || event.source !== artifact || event.data?.type !== HTML_PREVIEW_OPEN_LINK) return;
+      if (!artifact || event.source !== artifact) return;
+      if (event.data?.type === HTML_PREVIEW_ESCAPE) {
+        if (document.activeElement === frameRef.current) {
+          frameRef.current?.dispatchEvent(new CustomEvent("paperclip:preview-escape", { bubbles: true }));
+        }
+        return;
+      }
+      if (event.data?.type !== HTML_PREVIEW_OPEN_LINK) return;
       const url = htmlPreviewLinkTarget(event.data.href) ?? htmlPreviewInAppTarget(event.data.href);
       // Only a real click in this preview: artifact scripts can post this message at
       // any time, and typing or clicking elsewhere on the host also grants activation.

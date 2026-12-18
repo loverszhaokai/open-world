@@ -1,7 +1,7 @@
 import { MarkdownWordStreaming, rehypeStreamingWords } from "./MarkdownWordStreaming";
 import { isValidElement, memo, useContext, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, ExternalLink, WrapText } from "lucide-react";
+import { Check, Copy, ExternalLink, FileText, WrapText } from "lucide-react";
 import Markdown, { defaultUrlTransform, type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cn } from "../lib/utils";
@@ -34,6 +34,7 @@ import {
   type WorkspaceFileRefResolver,
 } from "../lib/remark-workspace-file-refs";
 import { remarkSoftBreaks } from "../lib/remark-soft-breaks";
+import { parseDocumentAnnotationHash } from "../lib/document-annotation-hash";
 import { StatusIcon } from "./StatusIcon";
 import { WorkspaceFileLink } from "./WorkspaceFileLink";
 import { ExternalObjectStatusIcon } from "./ExternalObjectStatusIcon";
@@ -173,6 +174,7 @@ function MarkdownIssueLink({
   const identifier = data?.identifier ?? issuePathId;
   const title = data?.title ?? identifier;
   const status = data?.status;
+  const documentTarget = parseDocumentAnnotationHash(href.slice(href.indexOf("#")));
   const issueLabel = title !== identifier ? `Issue ${identifier}: ${title}` : `Issue ${identifier}`;
 
   // Until the fetch settles we don't yet know whether this viewer can read the
@@ -200,10 +202,12 @@ function MarkdownIssueLink({
       // underlined link, optically centered with the body text.
       className={cn("paperclip-markdown-issue-ref", "font-normal underline")}
       title={title}
-      aria-label={issueLabel}
+      aria-label={documentTarget ? undefined : issueLabel}
     >
-      {status ? (
-        <StatusIcon status={status} size="md" className="relative -top-px mr-1 inline-block h-4 w-4 align-middle" />
+      {documentTarget ? (
+        <FileText aria-hidden="true" className="relative -top-px mr-1 inline-block h-4 w-4 align-middle" />
+      ) : status ? (
+        <StatusIcon issue={data} status={status} size="md" className="relative -top-px mr-1 inline-block h-4 w-4 align-middle" />
       ) : null}
       {children}
     </Link>

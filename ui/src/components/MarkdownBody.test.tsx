@@ -103,6 +103,16 @@ describe("MarkdownBody", () => {
     ], { linkIssueReferences: true });
     expect(html).toContain('href="/issues/PAP-1271#document-output"');
     expect(html).not.toContain("PAP-1271%23document-output");
+    expect(html).toContain("lucide-file-text");
+    expect(html).not.toContain("lucide-circle-check");
+  });
+
+  it("keeps the document icon while the linked task runs", () => {
+    const html = renderMarkdown("[Structure](/PAP/issues/PAP-1271#document-structure)", [
+      { identifier: "PAP-1271", status: "in_progress" },
+    ], { linkIssueReferences: true });
+    expect(html).toContain("lucide-file-text");
+    expect(html).not.toContain("task-progress-spinner");
   });
 
   it("renders markdown images without a resolver", () => {

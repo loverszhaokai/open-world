@@ -1,3 +1,4 @@
+import { signalThreadVisible } from "../hooks/useInitialIssueReady";
 import { TaskChatShimmerScope } from "@/components/task-chat/TaskChatShimmer";
 import { CommentSubmissionUnknownError } from "../lib/comment-submit-result";
 import {
@@ -2552,7 +2553,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
   const pendingReminderInputs = useMemo(() => pendingComposerInputs.filter(input =>
     !isInputDismissed(input) && !(input.kind === "durable" && input.interaction.kind === "ask_user_questions")),
   [pendingComposerInputs, isInputDismissed]);
-  const [dismissError, setDismissError] = useState<string | null>(null);
+  const [dismissError, setDismissError] = useState<{ key: string; message: string } | null>(null);
   const latestUserComment = useMemo(() => comments
     .filter(comment => !comment.deletedAt && comment.authorUserId && !comment.authorAgentId && !comment.createdByRunId)
     .reduce<(typeof comments)[number] | null>((latest, comment) =>
@@ -2887,7 +2888,10 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                   setTakeoverMode("normal");
                 }
               } catch (error) {
-                setDismissError(error instanceof Error ? error.message : "Unable to dismiss this request. Try again.");
+                setDismissError({
+                  key: selectedPendingInput.key,
+                  message: error instanceof Error ? error.message : "Unable to dismiss this request. Try again.",
+                });
               }
             })();
           },
@@ -3024,6 +3028,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
   }, [historyRevealed, historyKey]);
   useEffect(() => {
     if (!historyRevealed || !issueId) return;
+    signalThreadVisible();
     // Counts are read when the history first reveals (what the first paint had to render),
     // so they are intentionally left out of the deps.
     scheduleIssueDetailPaintMeasure(ISSUE_DETAIL_CONTENT_PAINT_MARK, ISSUE_DETAIL_CONTENT_MEASURE, {
@@ -3274,7 +3279,9 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                 {prepareInitialContent ? (
                   <>
                     {composerAccessory}
-                    {dismissError ? <p role="alert" className="text-sm text-destructive">{dismissError}</p> : null}
+                    {dismissError && composerTakeover?.id === dismissError.key && currentPendingKeys.has(dismissError.key) ? (
+                      <p role="alert" className="text-sm text-destructive">{dismissError.message}</p>
+                    ) : null}
                     {tailTurnStatus ? (
                       <TaskChatTurnStatusIsland model={tailTurnStatus} />
                     ) : null}

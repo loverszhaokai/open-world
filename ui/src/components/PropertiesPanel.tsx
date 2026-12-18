@@ -330,6 +330,24 @@ function ResizablePropertiesPanel({
     restoreTimerRef.current = window.setTimeout(finishRestore, RESTORE_FALLBACK_DELAY);
   }, [clearRestoreTimer, finishRestore]);
 
+  useEffect(() => {
+    if (!panelVisible || !maximized) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      handleRestore();
+    };
+    const onPreviewEscape = (event: Event) => {
+      if (asideRef.current?.contains(event.target as Node)) handleRestore();
+    };
+    window.addEventListener("keydown", onEscape);
+    window.addEventListener("paperclip:preview-escape", onPreviewEscape);
+    return () => {
+      window.removeEventListener("keydown", onEscape);
+      window.removeEventListener("paperclip:preview-escape", onPreviewEscape);
+    };
+  }, [panelVisible, maximized, handleRestore]);
+
   // Deep-link maximize (LOOA-2181): the request may predate this mount (the
   // hash routes before the panel content commits), so it lives in context and
   // is consumed here once the panel is actually visible and laid out —

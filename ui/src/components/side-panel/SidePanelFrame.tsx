@@ -167,9 +167,9 @@ export function SidePanelWindowControls({
           variant="ghost"
           size="icon-sm"
           className="h-(--side-panel-tab-height) w-(--side-panel-tab-height) text-muted-foreground hover:text-foreground focus-visible:text-foreground"
-          onClick={onToggle}
-          aria-label="Close side panel"
-          title="Close side panel"
+          onClick={() => maximized ? onMaximizedChange(false) : onToggle()}
+          aria-label={maximized ? "Exit full screen" : "Close side panel"}
+          title={maximized ? "Exit full screen (Esc)" : "Close side panel"}
         >
           <X aria-hidden />
         </Button>

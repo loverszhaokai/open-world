@@ -12,6 +12,20 @@ import { IssueStatusBadge } from "./StatusBadge";
  * size prop.
  */
 describe("StatusIcon", () => {
+  it("shows a scheduled check until execution starts, then returns to a clock", () => {
+    const issue = { monitorNextCheckAt: "2030-01-01T18:30:00Z" };
+    const icon = (running: boolean) => renderToStaticMarkup(
+      <StatusIcon status="in_progress" issue={issue} running={running} />
+    );
+    expect(icon(false)).toContain("lucide-clock");
+    expect(icon(false)).toContain("Scheduled check");
+    expect(icon(false)).not.toContain("animate-spin");
+    expect(icon(true)).toContain("motion-safe:animate-spin");
+    expect(icon(true)).not.toContain("lucide-clock");
+    expect(renderToStaticMarkup(<StatusIcon status="done" issue={issue} />)).toContain("lucide-circle-check");
+    expect(renderToStaticMarkup(<StatusIcon status="in_progress" issue={{ activeRun: { status: "queued" } }} />)).not.toContain("animate-spin");
+  });
+
   it("renders the unified glyph (24-unit viewBox), not a bespoke ring", () => {
     const html = renderToStaticMarkup(<StatusIcon status="in_progress" />);
     expect(html).toContain('viewBox="0 0 24 24"');

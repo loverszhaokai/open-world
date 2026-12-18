@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInitialIssueReady } from "./useInitialIssueReady";
 import { accessApi } from "../api/access";
 import { ApiError } from "../api/client";
 import { inboxDismissalsApi } from "../api/inboxDismissals";
@@ -302,17 +303,18 @@ export function useInboxBadge(companyId: string | null | undefined) {
     retry: false,
   });
 
+  const loadBadgeDetails = useInitialIssueReady() && !!companyId;
   const dashboardQueryKey = queryKeys.dashboard(companyId!);
   const sharedDashboard = useSharedPollingQuery({
     companyId,
     resourceKey: "dashboard",
     queryKey: dashboardQueryKey,
-    enabled: !!companyId,
+    enabled: loadBadgeDetails,
   });
   const { data: dashboard, dataUpdatedAt: dashboardUpdatedAt } = useQuery({
     queryKey: dashboardQueryKey,
     queryFn: () => dashboardApi.summary(companyId!),
-    enabled: !!companyId,
+    enabled: loadBadgeDetails,
   });
   usePublishSharedQueryData(sharedDashboard, dashboard, dashboardUpdatedAt);
 
@@ -322,12 +324,12 @@ export function useInboxBadge(companyId: string | null | undefined) {
     companyId,
     resourceKey: "inbox:mine-issues",
     queryKey: mineIssuesQueryKey,
-    enabled: !!companyId,
+    enabled: loadBadgeDetails,
   });
   const { data: mineIssuesRaw = [], dataUpdatedAt: mineIssuesUpdatedAt } = useQuery({
     queryKey: mineIssuesQueryKey,
     queryFn: () => fetchMineInboxIssues(companyId!),
-    enabled: !!companyId,
+    enabled: loadBadgeDetails,
     refetchOnWindowFocus: false,
     staleTime: INBOX_BADGE_HOT_PATH_STALE_MS,
   });
@@ -381,7 +383,7 @@ export function useInboxBadge(companyId: string | null | undefined) {
   const { data: heartbeatRuns = [] } = useQuery({
     queryKey: [...queryKeys.heartbeats(companyId!), "limit", INBOX_BADGE_HEARTBEAT_RUN_LIMIT],
     queryFn: () => heartbeatsApi.list(companyId!, undefined, INBOX_BADGE_HEARTBEAT_RUN_LIMIT, { summary: true }),
-    enabled: !!companyId,
+    enabled: loadBadgeDetails,
     refetchOnWindowFocus: false,
     staleTime: INBOX_BADGE_HOT_PATH_STALE_MS,
   });

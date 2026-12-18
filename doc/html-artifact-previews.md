@@ -2,8 +2,10 @@
 
 HTML attachments and workspace `.html`/`.htm` files open rendered by default.
 The eye and code icons beside Download switch between the report and its original
-source. Download always returns the original file. Empty and oversized attachments
-use the existing text-viewer states and limits.
+source. Download always returns the original file. The task side panel previews HTML
+attachments up to 2 MiB and other text attachments up to 512 KiB. It checks both
+the declared size and the streamed bytes. Larger files remain downloadable.
+Workspace file limits are unchanged.
 
 The shared `HtmlArtifactPreview` uses `srcdoc` in an iframe with
 `sandbox="allow-scripts"`. **Never add `allow-same-origin`.** Its opaque origin

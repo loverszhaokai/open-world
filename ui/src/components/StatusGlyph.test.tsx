@@ -64,10 +64,12 @@ describe("StatusGlyph", () => {
     }
   });
 
-  it("animates only in-progress task icons and respects reduced motion", () => {
+  it("requires a running execution to animate an in-progress icon", () => {
     for (const status of Object.keys(taskStatusIconVar)) {
       const html = renderToStaticMarkup(<StatusGlyph status={status} />);
-      expect(html.includes("motion-safe:animate-spin")).toBe(status === "in_progress");
+      expect(html).not.toContain("animate-spin");
+      const running = renderToStaticMarkup(<StatusGlyph status={status} execution="running" />);
+      expect(running.includes("motion-safe:animate-spin")).toBe(status === "in_progress");
     }
   });
 

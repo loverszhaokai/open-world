@@ -170,6 +170,24 @@ describe("PropertiesPanel", () => {
       expect(aside.style.width).toBe("360px");
     });
 
+    it.each(["keyboard", "preview"])("restores on %s Escape without closing content", async (source) => {
+      await renderPanel({ taskDetailLayout: true });
+      container.querySelector<HTMLButtonElement>('[aria-label="Maximize side panel"]')!.click();
+      await flushReact();
+      expect(container.querySelector('[data-maximized="true"]')).not.toBeNull();
+      if (source === "keyboard") {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      } else {
+        container.querySelector('[data-testid="panel-content"]')!.dispatchEvent(
+          new CustomEvent("paperclip:preview-escape", { bubbles: true }),
+        );
+      }
+      await flushReact();
+      expect(container.querySelector('[data-maximized="true"]')).toBeNull();
+      expect(container.querySelector('[data-testid="panel-content"]')).not.toBeNull();
+      expect(mockSetPanelVisible).not.toHaveBeenCalled();
+    });
+
     it("removes the left divider only while the sidebar is maximized", async () => {
       await renderPanel({ taskDetailLayout: true });
       const aside = container.querySelector("aside")!;

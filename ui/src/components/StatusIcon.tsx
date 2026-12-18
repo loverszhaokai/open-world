@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { IssueBlockerAttention } from "@paperclipai/shared";
+import { deriveMonitorState, formatMonitorAbsoluteFull, type MonitorIssueLike } from "../lib/issue-monitor";
 import { cn } from "../lib/utils";
 import { StatusGlyph, type StatusGlyphSize } from "./StatusGlyph";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -12,6 +13,8 @@ export function statusLabel(status: string): string {
 }
 
 interface StatusIconProps {
+  issue?: MonitorIssueLike & { activeRun?: { status: string } | null };
+  running?: boolean;
   status: string;
   externalConversationState?: "active" | "waiting" | null;
   blockerAttention?: IssueBlockerAttention | null;
@@ -84,16 +87,24 @@ export function getStatusIconLabel(status: string, externalConversationState?: "
  * glyph — the blocked shape recoloured blue — while the full blocked reason
  * still rides on the accessible label.
  */
-export function StatusIcon({ status, externalConversationState, blockerAttention, onChange, className, glyphContainerClassName, showLabel, size = "md" }: StatusIconProps) {
+export function StatusIcon({ status, issue, running, externalConversationState, blockerAttention, onChange, className, glyphContainerClassName, showLabel, size = "md" }: StatusIconProps) {
   const [open, setOpen] = useState(false);
   const displayStatus = status === "in_review" && externalConversationState === "waiting" ? "idle" : status;
   const isCoveredBlocked = status === "blocked" && blockerAttention?.state === "covered";
-  const ariaLabel = getStatusIconLabel(status, externalConversationState, blockerAttention);
+  const active = status === "in_progress" && (running ?? issue?.activeRun?.status === "running");
+  const monitor = status === "in_progress" && issue && !active ? deriveMonitorState(issue) : null;
+  const scheduled = monitor && monitor.state !== "cleared" && monitor.nextCheckAt
+    && issue?.executionState?.monitor?.status !== "triggered"
+    && Number.isFinite(new Date(monitor.nextCheckAt).getTime()) ? monitor.nextCheckAt : null;
+  const ariaLabel = active ? "Running" : scheduled
+    ? `Scheduled check · ${formatMonitorAbsoluteFull(scheduled)}`
+    : getStatusIconLabel(status, externalConversationState, blockerAttention);
   const glyphStatus = isCoveredBlocked ? "in_queue" : displayStatus;
 
   const glyphIcon = (
     <StatusGlyph
       status={glyphStatus}
+      execution={active ? "running" : scheduled ? "scheduled" : undefined}
       size={size}
       className={cn(onChange && !showLabel && "cursor-pointer", className)}
       title={ariaLabel}

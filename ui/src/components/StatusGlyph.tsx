@@ -6,6 +6,7 @@ import {
   CircleDashed,
   CircleDot,
   CircleMinus,
+  Clock,
   createLucideIcon,
   type LucideIcon,
 } from "lucide-react";
@@ -18,13 +19,12 @@ import { taskStatusIconVar, taskStatusIconVarDefault } from "../lib/status-color
  * `viewBox="0 0 24 24"` so they scale proportionally at any size), so the whole
  * set reads as one consistent icon family:
  *
- *   backlog → circle-dashed · todo → circle · in_progress → animated open circle ·
+ *   backlog → circle-dashed · todo → circle · in_progress → open circle ·
  *   in_review → circle-dot · done → circle-check · blocked → circle-minus ·
  *   cancelled → ban · in_queue → circle-minus (blocked recoloured blue).
  *
- * The in-progress animation represents task workflow status, independently of
- * run execution. It remains between runs until the task status changes; live
- * indicators and run details report whether an agent is currently executing.
+ * A verified run animates the arc. Scheduled work uses a clock and an
+ * unknown execution state leaves the workflow glyph still.
  *
  * Colour comes from the `--status-task-icon-*` CSS vars (AA-tuned, mode-aware;
  * see `index.css`). The glyph paints in `currentColor`, and the component
@@ -71,6 +71,7 @@ const STATUS_ICON: Record<string, LucideIcon> = {
 const STATUS_ICON_DEFAULT = CircleDashed;
 
 interface StatusGlyphProps {
+  execution?: "running" | "scheduled";
   status: string;
   /** sm 14 / md 16 / lg 20. Default `md`. */
   size?: StatusGlyphSize;
@@ -79,9 +80,10 @@ interface StatusGlyphProps {
   title?: string;
 }
 
-export function StatusGlyph({ status, size = "md", className, title }: StatusGlyphProps) {
+export function StatusGlyph({ status, execution, size = "md", className, title }: StatusGlyphProps) {
   const px = SIZE_PX[size];
-  const Icon = STATUS_ICON[status] ?? STATUS_ICON_DEFAULT;
+  const progress = status === "in_progress" ? execution : undefined;
+  const Icon = progress === "scheduled" ? Clock : STATUS_ICON[status] ?? STATUS_ICON_DEFAULT;
   const cssVar = taskStatusIconVar[status] ?? taskStatusIconVarDefault;
   const a11y = title
     ? ({ role: "img", "aria-label": title } as const)
@@ -89,7 +91,7 @@ export function StatusGlyph({ status, size = "md", className, title }: StatusGly
   return (
     <Icon
       size={px}
-      className={cn("inline-block shrink-0 align-middle", status === "in_progress" && "motion-safe:animate-spin", className)}
+      className={cn("inline-block shrink-0 align-middle", progress === "running" && "motion-safe:animate-spin", className)}
       style={{ color: `var(${cssVar})` } as CSSProperties}
       {...a11y}
     >

@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { buildRoutineMentionHref, buildSkillMentionHref } from "@paperclipai/shared";
 import { companySkillsApi } from "../api/companySkills";
 import { routinesApi } from "../api/routines";
+import { useInitialIssueReady } from "../hooks/useInitialIssueReady";
 import { useCompany } from "./CompanyContext";
 import { queryKeys } from "../lib/queryKeys";
 
@@ -51,19 +52,20 @@ const EditorAutocompleteContext = createContext<EditorAutocompleteContextValue>(
 
 export function EditorAutocompleteProvider({ children }: { children: ReactNode }) {
   const { selectedCompanyId } = useCompany();
+  const loadCommands = useInitialIssueReady() && Boolean(selectedCompanyId);
   const { data: companySkills = [] } = useQuery({
     queryKey: selectedCompanyId
       ? queryKeys.companySkills.list(selectedCompanyId)
       : ["company-skills", "__none__"],
     queryFn: () => companySkillsApi.list(selectedCompanyId!),
-    enabled: Boolean(selectedCompanyId),
+    enabled: loadCommands,
   });
   const { data: routines = [] } = useQuery({
     queryKey: selectedCompanyId
       ? queryKeys.routines.list(selectedCompanyId)
       : ["routines", "__none__", "__all-projects__"],
     queryFn: () => routinesApi.list(selectedCompanyId!),
-    enabled: Boolean(selectedCompanyId),
+    enabled: loadCommands,
   });
 
   const value = useMemo<EditorAutocompleteContextValue>(() => ({

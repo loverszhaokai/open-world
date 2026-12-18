@@ -3403,6 +3403,17 @@ describe.each([true, false])("Unanswered question history (conversationMode=%s)"
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("Dismissal could not be saved");
   });
 
+  it("clears a failed dismissal after another tab dismisses the same request", async () => {
+    const { genericPendingRequestConfirmationInteraction: review } = await import("@/fixtures/issueThreadInteractionFixtures");
+    const onDismissInteraction = vi.fn().mockRejectedValue(new Error("Dismissal could not be saved"));
+    render(<TaskChatThread {...props} comments={[]} interactions={[review]} onDismissInteraction={onDismissInteraction} />);
+    await dismiss();
+    expect(container.textContent).toContain("Dismissal could not be saved");
+    render(<TaskChatThread {...props} comments={[]} interactions={[{ ...review, dismissedAt: new Date() }]} onDismissInteraction={onDismissInteraction} />);
+    expect(container.textContent).not.toContain("Dismissal could not be saved");
+    expect(onDismissInteraction).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the newly opened request visible when an earlier dismissal finishes saving", async () => {
     const { genericPendingRequestConfirmationInteraction } = await import("@/fixtures/issueThreadInteractionFixtures");
     const first = { ...genericPendingRequestConfirmationInteraction, id: "first-review", title: "First review" };

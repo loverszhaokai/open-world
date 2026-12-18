@@ -4,7 +4,7 @@ import { queryKeys } from "@/lib/queryKeys";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { TaskAttachmentPanel, TextAttachmentPreview, readTextPreview, TEXT_PREVIEW_MAX_BYTES } from "./TaskAttachmentPanel";
+import { TaskAttachmentPanel, TextAttachmentPreview, readTextPreview, HTML_PREVIEW_MAX_BYTES, TEXT_PREVIEW_MAX_BYTES } from "./TaskAttachmentPanel";
 import { isTextAttachment } from "@/lib/issue-attachments";
 import { readTaskSidePanelState, taskPanelAttachmentTab, writeTaskSidePanelState } from "@/lib/task-side-panel-state";
 vi.mock("@/components/MarkdownBody", () => ({ MarkdownBody: ({ children }: { children: string }) => <article data-rendered>{children}</article> }));
@@ -24,6 +24,32 @@ describe("text attachment tabs", () => {
     expect(host.querySelector("a")?.textContent).toBe("Download file");
     expect(fetch).not.toHaveBeenCalled();
     await act(async () => root.unmount()); client.clear();
+  });
+
+  it("renders embedded HTML reports above the text limit and enforces the HTML cap", async () => {
+    const html = "<!doctype html><p>Report</p>".padEnd(585366);
+    const fetch = vi.fn(async () => new Response(html));
+    vi.stubGlobal("fetch", fetch);
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+    const file = { originalFilename: "report.html", contentType: "text/html", contentPath: "/api/attachments/report/content" };
+    client.setQueryData(queryKeys.issues.attachments("task"), [
+      { ...file, id: "report", byteSize: html.length },
+      { ...file, id: "huge", byteSize: HTML_PREVIEW_MAX_BYTES + 1 },
+    ]);
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const open = (id: string) => act(async () => root.render(
+      <QueryClientProvider client={client}><TaskAttachmentPanel issueId="task" attachmentId={id} /></QueryClientProvider>,
+    ));
+    await open("report");
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    expect(host.querySelector("iframe")?.srcdoc).toContain("Report");
+    await open("huge");
+    expect(host.textContent).toContain("too large");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await act(async () => root.unmount());
+    client.clear();
+    await expect(readTextPreview(new Response("x".repeat(HTML_PREVIEW_MAX_BYTES + 1)), HTML_PREVIEW_MAX_BYTES)).rejects.toThrow("too large");
   });
 
   it("classifies text without treating PDF or images as text", () => {
