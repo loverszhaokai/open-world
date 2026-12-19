@@ -2,7 +2,7 @@ import type { Issue } from "@paperclipai/shared";
 import type { InboxOrderPin } from "./inboxOrderPin";
 import { INBOX_ARCHIVE_CONFIRMATION_GRACE_MS } from "./inboxArchiveCache";
 import {
-  buildGroupedInboxSections, getInboxWorkItemKey,
+  buildGroupedInboxSections, getInboxWorkItemKey, issueLastActivityTimestamp,
   type InboxGroupedSection, type InboxWorkItem, type InboxWorkItemGroupBy,
   type InboxWorkspaceGroupingOptions,
 } from "./inbox";
@@ -55,6 +55,8 @@ function longestWaitingFirst(a: number | null, b: number | null, aKey: string, b
   return aKey < bKey ? -1 : aKey > bKey ? 1 : 0;
 }
 
+export type InboxSortMode = "unread_first" | "oldest_first" | "newest_first";
+
 /** Unread wins when a task is both unread and waiting on the viewer. */
 export function buildAttentionInboxSections(
   items: InboxWorkItem[],
@@ -64,10 +66,27 @@ export function buildAttentionInboxSections(
   nestingEnabled: boolean,
   readItems: ReadonlySet<string>,
   pinnedTiers: ReadonlyMap<string, number> = new Map(),
+  sortMode: InboxSortMode = "unread_first",
 ): InboxGroupedSection[] {
   const needsKeys = new Set(needsMe?.displayItems.map(getInboxWorkItemKey));
   const unique = new Map(items.map((item) => [getInboxWorkItemKey(item), item]));
   for (const item of needsMe?.displayItems ?? []) unique.set(getInboxWorkItemKey(item), item);
+  if (sortMode !== "unread_first") {
+    const direction = sortMode === "oldest_first" ? 1 : -1;
+    return buildGroupedInboxSections([...unique.values()], groupBy, workspaceGrouping, { nestingEnabled })
+      .map((section) => ({
+        ...section,
+        displayItems: [...section.displayItems].sort((a, b) =>
+          direction * ((a.kind === "issue" ? issueLastActivityTimestamp(a.issue) : a.timestamp)
+            - (b.kind === "issue" ? issueLastActivityTimestamp(b.issue) : b.timestamp))
+          || getInboxWorkItemKey(a).localeCompare(getInboxWorkItemKey(b))),
+        childrenByIssueId: new Map([...section.childrenByIssueId].map(([id, children]) => [
+          id, [...children].sort((a, b) =>
+            direction * (issueLastActivityTimestamp(a) - issueLastActivityTimestamp(b))
+            || a.id.localeCompare(b.id)),
+        ])),
+      }));
+  }
   const buckets: InboxWorkItem[][] = [[], [], []];
   for (const item of unique.values()) {
     const key = getInboxWorkItemKey(item);

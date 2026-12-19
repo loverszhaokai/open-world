@@ -24,6 +24,7 @@ export const HTML_PREVIEW_CSP = [
 /** Hosts the trusted page opens in a new tab when an artifact link is clicked (PEN-1601).
  * Keep in sync with LINK_HOSTS in skills/paperclip/scripts/deliver-report.mjs (authoring lint). */
 export const HTML_PREVIEW_LINK_HOSTS: readonly string[] = ["growth.nb-internal.com", "static.particlenews.com"];
+export const HTML_PREVIEW_ESCAPE = "paperclip:html-preview-escape";
 export const HTML_PREVIEW_OPEN_LINK = "paperclip:html-preview-open-link";
 
 /** Exact HTTPS allowlist check for a link an artifact asked the host to open.
@@ -57,7 +58,7 @@ export function htmlPreviewInAppTarget(href: unknown, origin: string = window.lo
 // Runs in the artifact frame before its markup. The sandbox has no popup or
 // navigation rights, so clicked absolute https links and in-app /PEN/… paths are handed to the trusted
 // host, which re-validates them (artifact scripts can post anything).
-const LINK_BROKER = `<script>addEventListener("click",function(e){var t=e.target,a=t&&t.closest&&t.closest("a[href]");if(!a)return;var h=a.getAttribute("href"),u;try{u=new URL(h)}catch(_){if(!/^\\/[^\\/\\\\]/.test(h))return;u=0}if(u&&u.protocol!=="https:")return;e.preventDefault();parent.parent.postMessage({type:"${HTML_PREVIEW_OPEN_LINK}",href:h},"*")},true)</script>`;
+const LINK_BROKER = `<script>addEventListener("keydown",function(e){if(e.key==="Escape"&&!e.defaultPrevented&&!e.isComposing)parent.parent.postMessage({type:"${HTML_PREVIEW_ESCAPE}"},"*")});addEventListener("click",function(e){var t=e.target,a=t&&t.closest&&t.closest("a[href]");if(!a)return;var h=a.getAttribute("href"),u;try{u=new URL(h)}catch(_){if(!/^\\/[^\\/\\\\]/.test(h))return;u=0}if(u&&u.protocol!=="https:")return;e.preventDefault();parent.parent.postMessage({type:"${HTML_PREVIEW_OPEN_LINK}",href:h},"*")},true)</script>`;
 
 export function htmlPreviewDocument(html: string) {
   // Install the policy before ANY untrusted markup is parsed. Do not parse the

@@ -88,6 +88,20 @@ describe("side-panel shell controls", () => {
     expect(onToggle).toHaveBeenCalledOnce();
   });
 
+  it("restores the maximized panel with X without closing its content", async () => {
+    const onToggle = vi.fn();
+    const onMaximizedChange = vi.fn();
+    await act(async () => root.render(
+      <TooltipProvider>
+        <SidePanelWindowControls maximized onMaximizedChange={onMaximizedChange}
+          onToggle={onToggle} closeControl="close" />
+      </TooltipProvider>,
+    ));
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Exit full screen"]')?.click());
+    expect(onMaximizedChange).toHaveBeenCalledWith(false);
+    expect(onToggle).not.toHaveBeenCalled();
+  });
+
   it("keeps the task-detail frame borderless except for its docked left edge", async () => {
     await act(async () => root.render(
       <SidePanelFrame header={<div>Tabs</div>} footer={<div>Actions</div>} headerSize="task-detail">
