@@ -80,7 +80,7 @@ export function SidePanelFrame({
         )}
       >
         {contentMode === "prose" ? (
-          <div data-side-panel-prose-content="true" className="mx-auto w-full max-w-4xl px-6 py-4">
+          <div data-side-panel-prose-content="true" className="w-full min-w-0 px-6 py-4">
             {children}
           </div>
         ) : children}

@@ -114,7 +114,7 @@ describe("side-panel shell controls", () => {
     expect(container.querySelector("footer")?.className).toContain("border-t");
   });
 
-  it("keeps the prose scrollbar on the full-width viewport while centering its content", async () => {
+  it("keeps the prose scrollbar on the viewport and lets prose use the full panel width", async () => {
     await act(async () => root.render(
       <SidePanelFrame contentMode="prose">Document body</SidePanelFrame>,
     ));
@@ -123,8 +123,10 @@ describe("side-panel shell controls", () => {
     expect(viewport.className).toContain("overflow-auto");
     expect(viewport.className).not.toContain("max-w-4xl");
     expect(viewport.className).not.toContain("mx-auto");
-    expect(prose.className).toContain("mx-auto");
-    expect(prose.className).toContain("max-w-4xl");
+    // PEN-2710: wide report tables were clipped by a max-w-4xl cap when the panel was maximized.
+    expect(prose.className).toContain("w-full");
+    expect(prose.className).toContain("min-w-0");
+    expect(prose.className).not.toMatch(/\bmax-w-/);
   });
 
   it("shows the prose scrollbar only while scroll activity is recent", async () => {
