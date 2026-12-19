@@ -149,6 +149,7 @@ import {
 } from "../execution-workspace-policy.js";
 import { readContinuationAttempt } from "../recovery/index.js";
 import { allowsIssueInteractionWake, wakeChatConversationsConflict } from "../../modules/run-dispatch/index.js";
+import { shouldDeferBlockedWake } from "../../modules/run-dispatch/domain/policy.js";
 import { withAgentStartLock } from "../agent-start-lock.js";
 import {
   evaluateAgentInvokability,
@@ -3668,6 +3669,61 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           const dependencyReadiness = await issuesSvc
             .listDependencyReadiness(issue.companyId, [issue.id], tx)
             .then((rows) => rows.get(issue.id) ?? null);
+
+          // PEN-3501: a blocked issue's assignee is not woken by agent chatter or
+          // repair signals; the receipt keeps the comment ids so the unblock wake
+          // can hand them over. Humans, card answers, new assignees, mentions and
+          // issue_blockers_resolved still run.
+          if (!activeExecutionRun && issue.assigneeAgentId === agentId) {
+            const blockedWakeReason = readNonEmptyString(enrichedContextSnapshot.wakeReason) ?? reason;
+            let isRepeatAssignment = false;
+            if (issue.status === "blocked" && blockedWakeReason === "issue_assigned") {
+              isRepeatAssignment = await tx
+                .select({ id: heartbeatRuns.id })
+                .from(heartbeatRuns)
+                .where(and(
+                  eq(heartbeatRuns.companyId, issue.companyId),
+                  eq(heartbeatRuns.agentId, agentId),
+                  sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${issue.id}`,
+                ))
+                .limit(1)
+                .then((rows) => rows.length > 0);
+            }
+            if (shouldDeferBlockedWake({
+              issueStatus: issue.status,
+              wakeReason: blockedWakeReason,
+              requestedByUser: opts.requestedByActorType === "user",
+              isInteractionContinuation: hasInteractionContinuationWakeContext(enrichedContextSnapshot) ||
+                Boolean(readNonEmptyString(enrichedContextSnapshot.interactionId)),
+              isRepeatAssignment,
+              noUnresolvedBlockers: !dependencyReadiness || dependencyReadiness.isDependencyReady,
+            })) {
+              await recordExecutionWait(tx as unknown as Db, {
+                issueId: issue.id,
+                coalesce: false,
+                condition: { blockedWakeDeferred: true, wakeReason: blockedWakeReason },
+                request: {
+                  ...durableReceiptFields,
+                  companyId: agent.companyId,
+                  agentId,
+                  source,
+                  triggerDetail,
+                  reason: "blocked_wake_deferred",
+                  payload: {
+                    ...(payload ?? {}),
+                    issueId,
+                    deferredWakeReason: blockedWakeReason,
+                    ...(wakeCommentId ? { deferredCommentId: wakeCommentId } : {}),
+                  },
+                  requestedByActorType: opts.requestedByActorType ?? null,
+                  requestedByActorId: opts.requestedByActorId ?? null,
+                  idempotencyKey: opts.idempotencyKey ?? null,
+                  finishedAt: new Date(),
+                },
+              });
+              return { kind: "skipped" as const };
+            }
+          }
 
           // Blocked descendants should stay idle until the final blocker resolves.
           // Human comment/mention wakes are the exception: they may run in a

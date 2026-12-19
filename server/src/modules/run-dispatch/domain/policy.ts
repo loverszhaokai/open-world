@@ -714,3 +714,39 @@ export function decideQueuedRunStaleness(
 
   return { stale: false };
 }
+
+/** Wake reasons that must not start a full run while the assignee's issue is blocked (PEN-3501). */
+export const BLOCKED_DEFERRABLE_WAKE_REASONS: ReadonlySet<string> = new Set([
+  "issue_unblock_requested",
+  "issue_commented",
+  "issue_disposition_repair",
+  "issue_children_completed",
+  "issue_assigned",
+]);
+
+export type BlockedWakeFacts = {
+  issueStatus: string | null;
+  wakeReason: string | null;
+  /** The wake's requester is an authenticated human (comment author or card answer). */
+  requestedByUser: boolean;
+  /** The wake carries an interaction/card answer continuation. */
+  isInteractionContinuation: boolean;
+  /** issue_assigned only: this agent already has a prior run on the issue (repeat assignment). */
+  isRepeatAssignment: boolean;
+  /** issue_children_completed only: no unresolved blockers remain after this child. */
+  noUnresolvedBlockers: boolean;
+};
+
+/**
+ * True when a wake for a blocked issue should be recorded and deferred rather
+ * than starting a run. Human comments/answers, reassignment to a new agent,
+ * mentions (a different wake reason) and issue_blockers_resolved always run.
+ */
+export function shouldDeferBlockedWake(facts: BlockedWakeFacts): boolean {
+  if (facts.issueStatus !== "blocked") return false;
+  if (!facts.wakeReason || !BLOCKED_DEFERRABLE_WAKE_REASONS.has(facts.wakeReason)) return false;
+  if (facts.requestedByUser || facts.isInteractionContinuation) return false;
+  if (facts.wakeReason === "issue_assigned") return facts.isRepeatAssignment;
+  if (facts.wakeReason === "issue_children_completed") return !facts.noUnresolvedBlockers;
+  return true;
+}
