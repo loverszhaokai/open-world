@@ -3044,6 +3044,43 @@ function quietNotifyKindCondition() {
   return sql<boolean>`COALESCE(${issueComments.notifyKind}, 'result') IN ('progress', 'routine')`;
 }
 
+// A run that ended having posted only `progress` comments on the task never
+// delivered a result; light the task once, when that run ends after the user
+// last touched it (③-D). A `routine` or unmarked/`result` comment from the same
+// run means the agent did report, so no signal. Fast-response receipts and
+// system notices are platform-written and do not count either way.
+const ENDED_RUN_STATUSES = ["succeeded", "interrupted", "failed", "cancelled", "timed_out"];
+
+function missingResultSignalCondition(companyId: string, after: SQL) {
+  const endedStatuses = sql.join(ENDED_RUN_STATUSES.map((status) => sql`${status}`), sql`, `);
+  // Drive from this task's progress comments, then their run: starting from
+  // heartbeat_runs scans every ended run in the company for each issue.
+  return sql<boolean>`EXISTS (
+    SELECT 1
+    FROM issue_comments pc
+    JOIN heartbeat_runs mr ON mr.id = pc.created_by_run_id
+    WHERE pc.issue_id = ${issues.id}
+      AND pc.company_id = ${companyId}
+      AND pc.deleted_at IS NULL
+      AND pc.author_agent_id IS NOT NULL
+      AND pc.notify_kind = 'progress'
+      AND mr.company_id = ${companyId}
+      AND mr.status IN (${endedStatuses})
+      AND mr.finished_at > ${after}
+      AND NOT EXISTS (
+        SELECT 1
+        FROM issue_comments mc
+        WHERE mc.issue_id = ${issues.id}
+          AND mc.company_id = ${companyId}
+          AND mc.created_by_run_id = mr.id
+          AND mc.deleted_at IS NULL
+          AND mc.origin <> 'fast_response'
+          AND COALESCE(mc.author_type, '') <> 'system'
+          AND COALESCE(mc.notify_kind, 'result') <> 'progress'
+      )
+  )`;
+}
+
 function commentMentionsUserCondition(userId: string) {
   return sql<boolean>`POSITION(${`](user://${userId})`} IN ${issueComments.body}) > 0`;
 }
@@ -3142,6 +3179,7 @@ function explicitlyMarkedUnreadCondition(companyId: string, userId: string) {
  *   of you light immediately; fast-response receipts never light;
  * - agent comments marked `progress` or `routine` never light (③); unmarked
  *   and `result` comments light as above;
+ * - a run that ended with only `progress` comments lights once (missing result);
  * - system notices never light (②④);
  * - entering in_review lights only when the review waits on you (①);
  * - a task you created lights once per real completion by someone else (⑤);
@@ -3179,6 +3217,7 @@ function unreadForUserCondition(companyId: string, userId: string) {
             )
           )
       )
+      OR ${missingResultSignalCondition(companyId, myLastTouchAt)}
       OR (
         ${awaitingUserReviewCondition(userId)}
         AND ${statusTransitionByOtherAfterCondition(companyId, userId, "in_review", myLastTouchAt)}

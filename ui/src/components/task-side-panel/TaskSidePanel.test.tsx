@@ -464,6 +464,16 @@ describe("TaskSidePanel", () => {
     expect(container.textContent).toContain("Document report");
   });
 
+  it("lets a document tab use the full panel width", async () => {
+    fixture.documents = [issueDocument("report", "Report")];
+    await render(panel({ documentDeepLink: { documentKey: "report", requestId: 1 } }));
+    const prose = container.querySelector<HTMLElement>('[data-side-panel-prose-content="true"]')!;
+    // PEN-2710: wide report tables were clipped by a max-w-4xl cap when the panel was maximized.
+    expect(prose.className).toContain("w-full");
+    expect(prose.className).toContain("min-w-0");
+    expect(prose.className).not.toMatch(/\bmax-w-/);
+  });
+
   it("uses the approved pre-rebase tab appearance for Streamlined UI", async () => {
     await render(panel({ streamlinedTabs: true }));
     const propertiesTab = container.querySelector<HTMLElement>('[data-side-panel-tab-target="properties"]');
