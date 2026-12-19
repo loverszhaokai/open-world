@@ -334,6 +334,10 @@ function ResizablePropertiesPanel({
     if (!panelVisible || !maximized) return;
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      // Editors that don't preventDefault (InlineEditor, row title inputs) and
+      // popups own the first Esc; a second one exits full screen.
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="dialog"], [role="listbox"], [role="menu"]')) return;
       event.preventDefault();
       handleRestore();
     };
