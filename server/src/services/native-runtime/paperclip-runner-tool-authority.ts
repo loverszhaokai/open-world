@@ -34,6 +34,7 @@ import { buildLowTrustSourceTrust, isLowTrustQuarantined, LOW_TRUST_QUARANTINED_
 import { handoffPlanContext } from "./handoff-plan-context.js";
 import { callCreateSkillTool, callUpdateSkillTool } from "../skill-tools.js";
 import { callProjectTool } from "../project-tools.js";
+import { projectTaskRoutingService } from "../project-task-routing.js";
 import { isConnectorTool, executeConnectorTool, type ConnectorAssignment } from "../connector-runtime.js";
 import { resolveNativeRuntimeMcpSnapshot } from "./runtime-context.js";
 import { connectionIntentService } from "../connection-intents.js";
@@ -1412,9 +1413,14 @@ export class PaperclipRunnerToolAuthority {
     }
     const assigneeUserId = input.assigneeUserId == null ? null : requiredString(input.assigneeUserId);
     if (assigneeUserId && input.assigneeActorId != null) throw badRequest("Choose one agent or person assignee");
-    const assigneeAgentId = assigneeUserId ? null : input.assigneeActorId == null ? this.binding.agentId : requiredString(input.assigneeActorId);
-    if (assigneeAgentId) {
-      const assignee = await agentService(this.db).getById(assigneeAgentId);
+    // PEN-1387: native runs have never been able to create an unassigned task,
+    // so an omitted or null agent means "not chosen". That goes to the project
+    // owner when the task's project has a runnable one, else to the caller.
+    const requestedAssigneeAgentId = assigneeUserId || input.assigneeActorId == null
+      ? null
+      : requiredString(input.assigneeActorId);
+    if (requestedAssigneeAgentId) {
+      const assignee = await agentService(this.db).getById(requestedAssigneeAgentId);
       if (!assignee || assignee.companyId !== this.binding.companyId) throw new Error("paperclip_runner_agent_not_found");
     }
     const priority = input.priority === "critical" || input.priority === "high"
@@ -1441,6 +1447,37 @@ export class PaperclipRunnerToolAuthority {
           resource: { type: "project", companyId: this.binding.companyId, projectId } });
         if (!access.allowed) throw forbidden("Project is unavailable to this Muse run");
       }
+      const routing = projectTaskRoutingService(tx);
+      const routingProject = await routing.resolveRoutingProject({ companyId: this.binding.companyId, projectId, parentIssueId });
+      let assigneeAgentId = assigneeUserId ? null : requestedAssigneeAgentId ?? this.binding.agentId;
+      let assigneeDefaultedFromProjectOwner = false;
+      if (requestedAssigneeAgentId) {
+        await routing.assertTeamDelegationAllowed({
+          project: routingProject, actorAgentId: this.binding.agentId, targetAgentId: requestedAssigneeAgentId,
+        });
+      } else if (!assigneeUserId) {
+        const ownerDefault = await routing.resolveOwnerDefault(routingProject);
+        // Like the HTTP routes, never hand a subtask back to an agent that
+        // created an open ancestor: that would delegate the work back up.
+        const delegatesBack = ownerDefault.kind === "owner" && parentIssueId
+          ? Boolean(await issueService(tx).findOpenAncestorCreatedByAgent(parentIssueId, ownerDefault.agentId))
+          : false;
+        if (ownerDefault.kind === "owner" && ownerDefault.agentId !== this.binding.agentId && !delegatesBack) {
+          // The default never widens access: without permission to assign the
+          // owner, the caller keeps the task as before.
+          const ownerScope = { projectId, parentIssueId, assigneeAgentId: ownerDefault.agentId, assigneeUserId: null };
+          const ownerDecision = await authorizationService(tx).decide({
+            actor: this.#privacyActor(context.run),
+            action: "tasks:assign",
+            resource: { type: "issue", companyId: this.binding.companyId, ...ownerScope },
+            scope: ownerScope,
+          });
+          if (ownerDecision.allowed) {
+            assigneeAgentId = ownerDefault.agentId;
+            assigneeDefaultedFromProjectOwner = true;
+          }
+        }
+      }
       const scope = { projectId, parentIssueId, assigneeAgentId, assigneeUserId };
       const decision = await authorizationService(tx).decide({
         actor: this.#privacyActor(context.run),
@@ -1459,11 +1496,11 @@ export class PaperclipRunnerToolAuthority {
         run: { companyId: this.binding.companyId, executionPolicy: context.run.contextSnapshot?.executionPolicy },
       });
       if (trust.kind === "denied") throw forbidden(trust.detail);
-      return { projectId, trust };
+      return { projectId, trust, assigneeAgentId, assigneeDefaultedFromProjectOwner };
     };
     let publication: Awaited<ReturnType<typeof persistActivity>>["publication"] | null = null;
     const result = await this.#withMutationReceipt("create_task", idempotencyKey, input, async (tx, context) => {
-      const { projectId, trust } = await authorizeCreate(tx, context);
+      const { projectId, trust, assigneeAgentId, assigneeDefaultedFromProjectOwner } = await authorizeCreate(tx, context);
       const conversation = Boolean(context.issue.conversationAgentId);
       const existingChild = await tx.select().from(issues).where(and(
         eq(issues.companyId, this.binding.companyId),
@@ -1551,7 +1588,8 @@ export class PaperclipRunnerToolAuthority {
           agentId: this.binding.agentId, runId: this.binding.runId, issueId: child.id,
           action: "issue.created", entityType: "issue", entityId: child.id,
           details: { identifier: child.identifier, title: child.title, parentId: child.parentId,
-            assigneeAgentId: child.assigneeAgentId, assigneeUserId: child.assigneeUserId, status: childStatus, source: "paperclip_runner_protocol" },
+            assigneeAgentId: child.assigneeAgentId, assigneeUserId: child.assigneeUserId, status: childStatus, source: "paperclip_runner_protocol",
+            ...(assigneeDefaultedFromProjectOwner && child.assigneeAgentId ? { assigneeDefaultedFrom: "project_owner" } : {}) },
         });
         publication = activity.publication;
       }
@@ -1655,6 +1693,17 @@ export class PaperclipRunnerToolAuthority {
           assigneeUserId: action === "tasks:assign" ? assigneeUserId : target.assigneeUserId, status: target.status,
         }, scope: { issueId: taskId, projectId: target.projectId, parentIssueId: target.parentId, assigneeAgentId, assigneeUserId } });
         if (!decision.allowed) throw forbidden(decision.explanation);
+      }
+      if (assigneeAgentId) {
+        const routing = projectTaskRoutingService(tx);
+        await routing.assertTeamDelegationAllowed({
+          project: await routing.resolveRoutingProject({
+            companyId: this.binding.companyId, projectId: target.projectId, parentIssueId: target.parentId,
+          }),
+          actorAgentId: this.binding.agentId,
+          targetAgentId: assigneeAgentId,
+          issue: target,
+        });
       }
       if (assigneeAgentId) await assertAssignableAgent(tx, this.binding.companyId, assigneeAgentId, { kind: "work" });
       if (assigneeUserId) await this.#assertCompanyPerson(tx, assigneeUserId);

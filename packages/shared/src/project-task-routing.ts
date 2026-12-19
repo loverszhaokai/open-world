@@ -54,7 +54,8 @@ export type TeamDelegationRelation =
   | "own_team"
   | "manager_chain"
   | "same_team"
-  | "team_leader";
+  | "team_leader"
+  | "return_to_delegator";
 
 export type TeamDelegationDecision =
   | { allowed: true; relation: TeamDelegationRelation }
@@ -84,11 +85,16 @@ export function evaluateTeamDelegation(input: {
   targetAgentId: string;
   agents: readonly AgentEligibilityAgent[];
   projectOwnerAgentId?: string | null;
+  /** The agent who handed this task to the actor; it can always go back to them. */
+  delegatorAgentId?: string | null;
 }): TeamDelegationDecision {
   const { actorAgentId, targetAgentId, agents } = input;
   if (actorAgentId === targetAgentId) return { allowed: true, relation: "self" };
   if (input.projectOwnerAgentId && targetAgentId === input.projectOwnerAgentId) {
     return { allowed: true, relation: "project_owner" };
+  }
+  if (input.delegatorAgentId && targetAgentId === input.delegatorAgentId) {
+    return { allowed: true, relation: "return_to_delegator" };
   }
   const byId = new Map(agents.map((agent) => [agent.id, agent]));
   const targetManagers = managerChain(targetAgentId, byId);

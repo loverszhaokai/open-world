@@ -100,6 +100,17 @@ describe("evaluateTeamDelegation", () => {
     expect(decide("buyer1", "analyst", "analyst")).toEqual({ allowed: true, relation: "project_owner" });
   });
 
+  it("lets a receiving leader hand the task back to the ordinary member who sent it", () => {
+    expect(evaluateTeamDelegation({ actorAgentId: "paidLead", targetAgentId: "analyst", agents: ORG }))
+      .toMatchObject({ allowed: false, teamLeaderAgentId: "organicLead" });
+    expect(evaluateTeamDelegation({
+      actorAgentId: "paidLead",
+      targetAgentId: "analyst",
+      agents: ORG,
+      delegatorAgentId: "analyst",
+    })).toEqual({ allowed: true, relation: "return_to_delegator" });
+  });
+
   it("does not loop on a reporting cycle", () => {
     const agents = [agent("a", "b"), agent("b", "a"), agent("c", null)];
     expect(evaluateTeamDelegation({ actorAgentId: "c", targetAgentId: "a", agents })).toEqual({

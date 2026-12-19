@@ -115,7 +115,7 @@ export const createTaskAction = {
               "string",
               "null"
             ],
-            "description": "Optional agent assignee. Omit to assign the current agent.",
+            "description": "Optional agent assignee. Omit to assign the project owner when the task's project has one, else the current agent.",
             "maxLength": 20000
           },
           "status": {

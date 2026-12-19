@@ -1,6 +1,6 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { activityLog, agents } from "@paperclipai/db";
+import { activityLog, agents, issues, projects } from "@paperclipai/db";
 import {
   evaluateTeamDelegation,
   getAgentWorkEligibility,
@@ -39,6 +39,17 @@ type Candidate = { agentId: string | null; userId: string | null; source: Assign
 
 /** Most recent activity rows read to find who handed the task over. */
 const CHALLENGE_HISTORY_LIMIT = 200;
+/** Activity for a challenge that asked the handler to decide instead of moving the task. */
+export const ASSIGNMENT_CHALLENGED_ACTION = "issue.assignment_challenged";
+const CHALLENGE_INTERACTION_KEY_PREFIX = "assignment-challenge:";
+/** Ancestors walked to find a project for a subtask that has none. */
+const MAX_ANCESTOR_DEPTH = 16;
+
+export interface RoutingProject {
+  id: string;
+  companyId: string;
+  leadAgentId: string | null;
+}
 
 function readRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -71,23 +82,111 @@ export function projectTaskRoutingService(db: Db) {
   }
 
   /**
+   * The project that routes a task: its own, else the nearest ancestor's. A
+   * subtask created without a projectId still belongs to its parent's project.
+   */
+  async function resolveRoutingProject(input: {
+    companyId: string;
+    projectId: string | null | undefined;
+    parentIssueId: string | null | undefined;
+  }): Promise<RoutingProject | null> {
+    let projectId = input.projectId ?? null;
+    let parentId = input.parentIssueId ?? null;
+    const seen = new Set<string>();
+    while (!projectId && parentId && !seen.has(parentId) && seen.size < MAX_ANCESTOR_DEPTH) {
+      seen.add(parentId);
+      const parent = await db
+        .select({ companyId: issues.companyId, projectId: issues.projectId, parentId: issues.parentId })
+        .from(issues)
+        .where(eq(issues.id, parentId))
+        .then((rows) => rows[0] ?? null);
+      if (!parent || parent.companyId !== input.companyId) return null;
+      projectId = parent.projectId;
+      parentId = parent.parentId;
+    }
+    if (!projectId) return null;
+    const project = await db
+      .select({ id: projects.id, companyId: projects.companyId, leadAgentId: projects.leadAgentId })
+      .from(projects)
+      .where(eq(projects.id, projectId))
+      .then((rows) => rows[0] ?? null);
+    return project?.companyId === input.companyId ? project : null;
+  }
+
+  async function loadReassignmentHistory(issue: { id: string; companyId: string }) {
+    return db
+      .select({
+        actorType: activityLog.actorType,
+        actorId: activityLog.actorId,
+        agentId: activityLog.agentId,
+        details: activityLog.details,
+      })
+      .from(activityLog)
+      .where(
+        and(
+          eq(activityLog.companyId, issue.companyId),
+          eq(activityLog.entityType, "issue"),
+          eq(activityLog.entityId, issue.id),
+          inArray(activityLog.action, ["issue.updated", ASSIGNMENT_CHALLENGED_ACTION]),
+        ),
+      )
+      .orderBy(desc(activityLog.createdAt))
+      .limit(CHALLENGE_HISTORY_LIMIT);
+  }
+
+  /**
+   * Who handed the task to `assigneeAgentId`: the actor of the latest
+   * reassignment to them (challenge returns do not count), else the creator.
+   */
+  function findDelegator(
+    rows: Awaited<ReturnType<typeof loadReassignmentHistory>>,
+    issue: ChallengeIssue,
+    assigneeAgentId: string,
+  ): Candidate | null {
+    for (const row of rows) {
+      const reassignment = readRecord(readRecord(row.details)?.reassignment);
+      // A challenge return is not a delegation: following it would bounce the
+      // task straight back to whoever challenged it.
+      if (!reassignment || reassignment.kind === "challenge") continue;
+      if (readString(reassignment.toAgentId) !== assigneeAgentId) continue;
+      if (row.actorType === "agent") {
+        return { agentId: readString(row.agentId) ?? readString(row.actorId), userId: null, source: "delegator" };
+      }
+      if (row.actorType === "user") return { agentId: null, userId: readString(row.actorId), source: "delegator" };
+      return null;
+    }
+    if (issue.createdByAgentId) return { agentId: issue.createdByAgentId, userId: null, source: "delegator" };
+    if (issue.createdByUserId) return { agentId: null, userId: issue.createdByUserId, source: "delegator" };
+    return null;
+  }
+
+  /**
    * Agents handing work to other agents inside a project with an owner must go
    * through team leaders. Projects without an owner keep the old behaviour.
+   * When `issue` is given and the actor is its assignee, handing it back to
+   * whoever delegated it is always allowed.
    */
   async function assertTeamDelegationAllowed(input: {
     project: ProjectOwnerSource | null | undefined;
     actorAgentId: string;
     targetAgentId: string | null;
+    issue?: (ChallengeIssue & { assigneeAgentId: string | null }) | null;
   }): Promise<TeamDelegationRelation | null> {
-    const { project, actorAgentId, targetAgentId } = input;
+    const { project, actorAgentId, targetAgentId, issue } = input;
     if (!project?.leadAgentId || !targetAgentId) return null;
     const companyAgents = await loadCompanyAgents(project.companyId);
-    const decision = evaluateTeamDelegation({
+    const evaluate = (delegatorAgentId: string | null) => evaluateTeamDelegation({
       actorAgentId,
       targetAgentId,
       agents: companyAgents,
       projectOwnerAgentId: project.leadAgentId,
+      delegatorAgentId,
     });
+    let decision = evaluate(null);
+    if (!decision.allowed && issue && issue.assigneeAgentId === actorAgentId) {
+      const delegator = findDelegator(await loadReassignmentHistory(issue), issue, actorAgentId);
+      decision = evaluate(delegator?.agentId ?? null);
+    }
     if (decision.allowed) return decision.relation;
     const leader = companyAgents.find((agent) => agent.id === decision.teamLeaderAgentId);
     throw unprocessable(
@@ -114,56 +213,18 @@ export function projectTaskRoutingService(db: Db) {
     challengerAgentId: string;
   }): Promise<AssignmentChallengeResolution> {
     const { issue, project, challengerAgentId } = input;
-    const rows = await db
-      .select({
-        actorType: activityLog.actorType,
-        actorId: activityLog.actorId,
-        agentId: activityLog.agentId,
-        details: activityLog.details,
-      })
-      .from(activityLog)
-      .where(
-        and(
-          eq(activityLog.companyId, issue.companyId),
-          eq(activityLog.entityType, "issue"),
-          eq(activityLog.entityId, issue.id),
-          eq(activityLog.action, "issue.updated"),
-        ),
-      )
-      .orderBy(desc(activityLog.createdAt))
-      .limit(CHALLENGE_HISTORY_LIMIT);
-
+    const rows = await loadReassignmentHistory(issue);
     const priorHandlers: Array<{ agentId: string | null; userId: string | null }> = [];
-    let delegator: Candidate | null = null;
-    let foundHandoff = false;
     for (const row of rows) {
-      const details = readRecord(row.details);
-      const challenge = readRecord(details?.assignmentChallenge);
+      const challenge = readRecord(readRecord(row.details)?.assignmentChallenge);
       if (challenge && readString(challenge.challengerAgentId) === challengerAgentId) {
         priorHandlers.push({
           agentId: readString(challenge.handlerAgentId),
           userId: readString(challenge.handlerUserId),
         });
       }
-      const reassignment = readRecord(details?.reassignment);
-      // A challenge return is not a delegation: following it would bounce the
-      // task straight back to whoever challenged it.
-      if (foundHandoff || !reassignment || reassignment.kind === "challenge") continue;
-      if (readString(reassignment.toAgentId) !== challengerAgentId) continue;
-      foundHandoff = true;
-      if (row.actorType === "agent") {
-        delegator = { agentId: readString(row.agentId) ?? readString(row.actorId), userId: null, source: "delegator" };
-      } else if (row.actorType === "user") {
-        delegator = { agentId: null, userId: readString(row.actorId), source: "delegator" };
-      }
     }
-    if (!foundHandoff) {
-      delegator = issue.createdByAgentId
-        ? { agentId: issue.createdByAgentId, userId: null, source: "delegator" }
-        : issue.createdByUserId
-          ? { agentId: null, userId: issue.createdByUserId, source: "delegator" }
-          : null;
-    }
+    const delegator = findDelegator(rows, issue, challengerAgentId);
 
     const companyAgents = await loadCompanyAgents(issue.companyId);
     const byId = new Map(companyAgents.map((agent) => [agent.id, agent]));
@@ -204,7 +265,7 @@ export function projectTaskRoutingService(db: Db) {
     };
   }
 
-  return { resolveOwnerDefault, assertTeamDelegationAllowed, resolveAssignmentChallenge };
+  return { resolveOwnerDefault, resolveRoutingProject, assertTeamDelegationAllowed, resolveAssignmentChallenge };
 }
 
 export function assignmentChallengeComment(input: {
@@ -219,5 +280,60 @@ export function assignmentChallengeComment(input: {
     "",
     `${handler} decides what happens next: do it, give it to someone on their own team, or pass it to another team's leader. ` +
       "The same challenge cannot be sent to them twice.",
+  ].join("\n");
+}
+
+/** One open challenge request per challenger and handler on a task. */
+export function assignmentChallengeInteractionKey(input: {
+  issueId: string;
+  resolution: AssignmentChallengeResolution;
+}) {
+  const handler = input.resolution.handlerAgentId
+    ? `agent:${input.resolution.handlerAgentId}`
+    : `user:${input.resolution.handlerUserId}`;
+  return `${CHALLENGE_INTERACTION_KEY_PREFIX}${input.issueId}:${input.resolution.challengerAgentId}:${handler}`;
+}
+
+export function isAssignmentChallengeInteractionKey(key: string | null | undefined) {
+  return typeof key === "string" && key.startsWith(CHALLENGE_INTERACTION_KEY_PREFIX);
+}
+
+export function assignmentChallengeRequestPayload(input: {
+  resolution: AssignmentChallengeResolution;
+  reason: string;
+  challengerName: string;
+  reviewStageActive: boolean;
+}) {
+  return {
+    version: 1 as const,
+    prompt: `${input.challengerName} challenged this assignment and asks you to take it back.`,
+    acceptLabel: input.reviewStageActive ? "I'll rearrange the review" : "Take it back",
+    rejectLabel: `Keep it with ${input.challengerName}`,
+    rejectRequiresReason: true,
+    detailsMarkdown: [
+      `**Reason:** ${input.reason}`,
+      "",
+      input.reviewStageActive
+        ? "A review stage is active, so the task stays where it is. Accepting records that you will change the reviewers."
+        : "Accepting hands the task to you; you can then do it, give it to your own team, or pass it to another team's leader. " +
+          "Rejecting keeps it with the challenger, who cannot challenge it to you again.",
+    ].join("\n"),
+  };
+}
+
+export function assignmentChallengeRequestComment(input: {
+  resolution: AssignmentChallengeResolution;
+  reason: string;
+  reviewStageActive: boolean;
+}) {
+  const handler = input.resolution.handlerName ?? "the person who assigned it";
+  return [
+    `**Assignment challenged.** Asked ${handler} to decide; the task stays with me until they answer.`,
+    "",
+    `Reason: ${input.reason}`,
+    "",
+    input.reviewStageActive
+      ? "A review stage is active, so its status and reviewers are unchanged."
+      : `${handler} can take it back or keep it with me. I cannot send it to them a second time.`,
   ].join("\n");
 }
